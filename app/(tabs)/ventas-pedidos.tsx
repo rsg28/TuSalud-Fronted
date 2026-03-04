@@ -1,0 +1,73 @@
+import { StyleSheet, View, TouchableOpacity } from 'react-native';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { VentasPedidos } from '@/components/ventas/VentasPedidos';
+import { Notification } from '@/components/notification';
+import { useRouter } from 'expo-router';
+import { useVentasContext } from '@/contexts/VentasContext';
+import { getSafeContentPaddingTop } from '@/constants/layout';
+import { useIsDesktop } from '@/hooks/use-is-web';
+
+export default function VentasPedidosScreen() {
+  const router = useRouter();
+  const isDesktop = useIsDesktop();
+  const {
+    notificacionCotizacionAprobada,
+    cerrarNotificacionAprobacion,
+  } = useVentasContext();
+
+  return (
+    <ThemedView style={styles.container}>
+      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+      {notificacionCotizacionAprobada && (
+        <TouchableOpacity
+          style={styles.notificationWrapper}
+          onPress={() => {
+            router.push('/(tabs)/ventas-facturas');
+            cerrarNotificacionAprobacion();
+          }}
+          activeOpacity={1}
+        >
+          <Notification
+            type="success"
+            message="Cotización aprobada"
+            subText={`Pedido ${notificacionCotizacionAprobada.pedidoNumero} - Toca para ir a Facturas`}
+            visible
+            autoHide
+            duration={5000}
+            onClose={cerrarNotificacionAprobacion}
+          />
+        </TouchableOpacity>
+      )}
+      <View style={styles.header}>
+        <ThemedText type="title" style={styles.title}>Pedidos</ThemedText>
+        <ThemedText style={styles.subtitle}>Pedidos de clientes</ThemedText>
+      </View>
+      <View style={styles.content}>
+        <VentasPedidos
+          onNavigateToCotizaciones={() => router.push('/(tabs)/ventas-cotizaciones')}
+          onNavigateToFacturas={() => router.push('/(tabs)/ventas-facturas')}
+        />
+      </View>
+      </View>
+    </ThemedView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  inner: { flex: 1 },
+  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
+  notificationWrapper: {
+    position: 'absolute',
+    top: getSafeContentPaddingTop(),
+    left: 20,
+    right: 20,
+    zIndex: 1000,
+    alignItems: 'center',
+  },
+  header: { paddingHorizontal: 20, paddingTop: getSafeContentPaddingTop(), paddingBottom: 16 },
+  title: { marginBottom: 4 },
+  subtitle: { fontSize: 14, opacity: 0.7 },
+  content: { flex: 1, paddingHorizontal: 20 },
+});
