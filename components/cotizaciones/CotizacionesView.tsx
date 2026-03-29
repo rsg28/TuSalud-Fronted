@@ -10,6 +10,8 @@ import {
   Pressable,
   RefreshControl,
   ActivityIndicator,
+  Alert,
+  Platform,
 } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -18,22 +20,59 @@ import { useVentasContext } from '@/contexts/VentasContext';
 import { useRouter } from 'expo-router';
 import { usePedidos } from '@/hooks/usePedidos';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
+import ExcelJS from 'exceljs';
 import type { Cotizacion } from '@/constants/ventasData';
 
 type RolCotizaciones = 'cliente' | 'vendedor';
 type FiltroTipo = 'TODAS' | 'RECIBIDAS' | 'ENVIADAS' | 'BORRADOR';
 
 /** Etiqueta principal y sub para la card: Recibida/Borrador/Enviada y sub (Aprobada, Al cliente, etc.) */
-function getCardLabel(cot: Cotizacion): { main: string; sub: string; color: string; bgColor: string } {
+function getCardLabel(
+  cot: Cotizacion,
+  rol: RolCotizaciones
+): { main: string; sub: string; color: string; bgColor: string } {
   const estado = (cot.estado || 'BORRADOR') as string;
   if (estado === 'BORRADOR') {
     return { main: 'Borrador', sub: '', color: '#6b7280', bgColor: '#6b728018' };
   }
   if (['ENVIADA', 'ENVIADA_AL_CLIENTE', 'ENVIADA_AL_MANAGER'].includes(estado)) {
-    const sub = estado === 'ENVIADA_AL_MANAGER' ? 'Al manager' : estado === 'ENVIADA_AL_CLIENTE' ? 'Al cliente' : 'Enviada';
+    // ENVIADA se usa para "pendiente" y se diferencia por creador_tipo:
+    // - Para el VENDEDOR: creador_tipo=CLIENTE → Recibida del cliente
+    // - Para el CLIENTE: creador_tipo=CLIENTE → Enviada al vendedor
+    if (estado === 'ENVIADA' && cot.creador_tipo === 'CLIENTE') {
+      if (rol === 'vendedor') {
+        return { main: 'Recibida', sub: 'Del cliente', color: '#6366f1', bgColor: '#6366f118' };
+      }
+      // rol === 'cliente': yo la envié al vendedor
+      return { main: 'Enviada', sub: 'Al vendedor', color: '#6366f1', bgColor: '#6366f118' };
+    }
+    // Para el cliente, ocultamos los detalles del flujo interno (manager);
+    // solo ve "Enviada" genérico hasta que la reciba explícitamente.
+    if (rol === 'cliente') {
+      const subCliente =
+        estado === 'ENVIADA_AL_CLIENTE'
+          ? 'Del vendedor'
+          : estado === 'ENVIADA' && cot.creador_tipo === 'VENDEDOR'
+            ? 'Del vendedor'
+            : '';
+      return { main: 'Enviada', sub: subCliente, color: '#6366f1', bgColor: '#6366f118' };
+    }
+
+    const sub =
+      estado === 'ENVIADA_AL_MANAGER'
+        ? 'Al manager'
+        : estado === 'ENVIADA_AL_CLIENTE'
+          ? 'Al cliente'
+          : 'Enviada';
     return { main: 'Enviada', sub, color: '#6366f1', bgColor: '#6366f118' };
   }
   if (estado === 'APROBADA_POR_MANAGER') {
+    // Para el cliente, no mostramos el detalle del manager;
+    // se mantiene como "Enviada" genérica.
+    if (rol === 'cliente') {
+      return { main: 'Enviada', sub: '', color: '#6366f1', bgColor: '#6366f118' };
+    }
+    // Para el vendedor, sí se ve como recibida/aprobada por el manager
     return { main: 'Recibida', sub: 'Aprobada por manager', color: '#16a34a', bgColor: '#16a34a18' };
   }
   if (['APROBADA', 'RECHAZADA'].includes(estado)) {
@@ -65,7 +104,11 @@ function getEstadoRecibida(estado: Cotizacion['estado']): { label: string; color
 function getEstadoEnviada(estado: Cotizacion['estado'], cot?: Cotizacion): { label: string; color: string; bgColor: string } {
   const est = (estado || 'BORRADOR') as string;
   if (est === 'ENVIADA_AL_MANAGER') return { label: 'Al manager', color: '#6366f1', bgColor: '#6366f118' };
-  if (est === 'ENVIADA_AL_CLIENTE' || est === 'ENVIADA') return { label: 'Al cliente', color: '#6366f1', bgColor: '#6366f118' };
+  if (est === 'ENVIADA') {
+    if (cot?.creador_tipo === 'CLIENTE') return { label: 'Al vendedor', color: '#6366f1', bgColor: '#6366f118' };
+    return { label: 'Pendiente', color: '#6366f1', bgColor: '#6366f118' };
+  }
+  if (est === 'ENVIADA_AL_CLIENTE') return { label: 'Al cliente', color: '#6366f1', bgColor: '#6366f118' };
   if (est === 'APROBADA_POR_MANAGER') return { label: 'Aprobada por manager', color: '#16a34a', bgColor: '#16a34a18' };
   if (cot?.solicitud_manager_pendiente) return { label: 'En revisión (manager)', color: '#6366f1', bgColor: '#6366f118' };
   switch (est) {
@@ -76,6 +119,130 @@ function getEstadoEnviada(estado: Cotizacion['estado'], cot?: Cotizacion): { lab
     default:
       return { label: 'Pendiente', color: '#f59e0b', bgColor: '#f59e0b18' };
   }
+}
+
+/** Genera el Excel "Formato default" para una cotización, con estilos bonitos usando exceljs. */
+async function buildExcelCotizacionDefault(
+  detalle: {
+    id: number;
+    numero_cotizacion?: string;
+    pedido_numero?: string;
+    pedido_id?: number;
+    total?: number;
+    estado?: string;
+    fecha?: string;
+  },
+  items: Array<{ nombre: string; cantidad: number; precio_final: number }>,
+  cot: Cotizacion
+): Promise<ExcelJS.Workbook> {
+  const wb = new ExcelJS.Workbook();
+
+  // Colores base
+  const primary = 'FF0EA5E9'; // sky-500
+  const primaryDark = 'FF0F172A'; // slate-900
+  const borderSoft = 'FFE2E8F0'; // slate-200
+
+  // Helpers de estilos
+  const applyHeaderCellStyle = (cell: ExcelJS.Cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: primary } };
+    cell.border = {
+      top: { style: 'thin', color: { argb: primaryDark } },
+      left: { style: 'thin', color: { argb: primaryDark } },
+      bottom: { style: 'thin', color: { argb: primaryDark } },
+      right: { style: 'thin', color: { argb: primaryDark } },
+    };
+  };
+
+  const applyDataCellStyle = (cell: ExcelJS.Cell) => {
+    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: borderSoft } },
+      left: { style: 'thin', color: { argb: borderSoft } },
+      bottom: { style: 'thin', color: { argb: borderSoft } },
+      right: { style: 'thin', color: { argb: borderSoft } },
+    };
+  };
+
+  const resumenRows = [
+    ['Cotización', detalle.numero_cotizacion || `#${detalle.id}`],
+    ['Pedido', detalle.pedido_numero || detalle.pedido_id || '—'],
+    ['Cliente', (detalle as any).cliente_nombre || '—'],
+    ['Estado', detalle.estado],
+    ['Fecha', detalle.fecha || '—'],
+    ['Total', `S/ ${Number(detalle.total || cot.total).toFixed(2)}`],
+  ];
+
+  const resumenSheet = wb.addWorksheet('Resumen');
+  resumenSheet.columns = [
+    { header: '', key: 'label', width: 18 },
+    { header: '', key: 'value', width: 40 },
+  ];
+
+  resumenSheet.mergeCells('A1:B1');
+  const titleCell = resumenSheet.getCell('A1');
+  titleCell.value = 'TuSalud - Cotización';
+  titleCell.font = { bold: true, size: 16, color: { argb: 'FFFFFFFF' } };
+  titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: primary } };
+
+  resumenSheet.mergeCells('A2:B2');
+  const subtitleCell = resumenSheet.getCell('A2');
+  subtitleCell.value = 'Detalle de la cotización para el pedido seleccionado';
+  subtitleCell.font = { size: 11, color: { argb: primaryDark } };
+  subtitleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  resumenSheet.getRow(3).height = 6;
+
+  let currentRow = 4;
+  for (const [label, value] of resumenRows) {
+    const row = resumenSheet.getRow(currentRow);
+    row.getCell(1).value = label;
+    row.getCell(2).value = value;
+    row.getCell(1).font = { bold: true, color: { argb: primaryDark } };
+    row.getCell(2).font = { color: { argb: primaryDark } };
+    applyDataCellStyle(row.getCell(1));
+    applyDataCellStyle(row.getCell(2));
+    currentRow += 1;
+  }
+
+  const itemsSheet = wb.addWorksheet('Ítems');
+  itemsSheet.columns = [
+    { header: 'Examen', key: 'nombre', width: 40 },
+    { header: 'Cantidad', key: 'cantidad', width: 12 },
+    { header: 'Precio unitario', key: 'precio', width: 18 },
+    { header: 'Subtotal', key: 'subtotal', width: 18 },
+  ];
+
+  itemsSheet.mergeCells('A1:D1');
+  const itemsTitle = itemsSheet.getCell('A1');
+  itemsTitle.value = 'Ítems de la cotización';
+  itemsTitle.font = { bold: true, size: 14, color: { argb: primaryDark } };
+  itemsTitle.alignment = { horizontal: 'left', vertical: 'middle' };
+
+  itemsSheet.getRow(2).height = 4;
+
+  const headerRow = itemsSheet.getRow(3);
+  headerRow.values = ['Examen', 'Cantidad', 'Precio unitario', 'Subtotal'];
+  headerRow.height = 20;
+  headerRow.eachCell((cell) => applyHeaderCellStyle(cell));
+
+  let rowIndex = 4;
+  for (const it of items) {
+    const subtotal = (it.precio_final || 0) * (it.cantidad || 0);
+    const row = itemsSheet.getRow(rowIndex);
+    row.getCell(1).value = it.nombre;
+    row.getCell(2).value = it.cantidad;
+    row.getCell(3).value = Number(it.precio_final || 0);
+    row.getCell(3).numFmt = '"S/ "0.00';
+    row.getCell(4).value = subtotal;
+    row.getCell(4).numFmt = '"S/ "0.00';
+    row.eachCell((cell) => applyDataCellStyle(cell));
+    rowIndex += 1;
+  }
+
+  return wb;
 }
 
 interface CotizacionesViewProps {
@@ -100,6 +267,7 @@ export function CotizacionesView({ rol }: CotizacionesViewProps) {
     error,
     listarCotizaciones,
     obtenerCotizacion,
+    obtenerItemsCotizacion,
     actualizarEstado,
     actualizarCotizacion,
     eliminarCotizacion,
@@ -325,6 +493,63 @@ export function CotizacionesView({ rol }: CotizacionesViewProps) {
     }
   };
 
+  /** Formatos de exportación a Excel para cotizaciones. Añade aquí nuevos formatos cuando los necesites. */
+  const FORMATOS_EXPORTAR_COTIZACION: { id: string; label: string }[] = [
+    { id: 'default', label: 'Formato default' },
+  ];
+
+  const exportarCotizacionAExcel = useCallback(
+    async (cot: Cotizacion, formatoId: string) => {
+      if (Platform.OS !== 'web') {
+        Alert.alert(
+          'Disponible en web',
+          'Por ahora la exportación a Excel está disponible solo en la versión web.'
+        );
+        return;
+      }
+      try {
+        const [detalle, items] = await Promise.all([
+          obtenerCotizacion(cot.id),
+          obtenerItemsCotizacion(cot.id),
+        ]);
+
+        const safeNumero = (detalle.numero_cotizacion || `cotizacion-${detalle.id}`).replace(
+          /[^a-zA-Z0-9_-]/g,
+          '_'
+        );
+
+        let wb: ExcelJS.Workbook;
+        switch (formatoId) {
+          case 'default':
+            wb = await buildExcelCotizacionDefault(detalle, items as any[], cot);
+            break;
+          default:
+            wb = await buildExcelCotizacionDefault(detalle, items as any[], cot);
+        }
+
+        const buffer = await wb.xlsx.writeBuffer();
+        const blob = new Blob([buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${safeNumero}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        console.error('[Cotizaciones] Error exportando Excel', e);
+        Alert.alert(
+          'No se pudo exportar',
+          'Ocurrió un problema al generar el archivo Excel de la cotización.'
+        );
+      }
+    },
+    [obtenerCotizacion, obtenerItemsCotizacion]
+  );
+
   const showContent = !error && !(loading && cotizaciones.length === 0 && pedidos.length === 0);
 
   return (
@@ -431,7 +656,7 @@ export function CotizacionesView({ rol }: CotizacionesViewProps) {
               }
               router.push({ pathname: '/ver-cotizacion', params: { cotizacionId: String(cot.id) } });
             };
-            const cardLabel = getCardLabel(cot);
+            const cardLabel = getCardLabel(cot, rol);
             const badgeLabel = cardLabel.sub ? `${cardLabel.main} · ${cardLabel.sub}` : cardLabel.main;
             const handleBorrar = () => {
               setEliminarError(null);
@@ -473,6 +698,30 @@ export function CotizacionesView({ rol }: CotizacionesViewProps) {
                         color={primaryColor}
                       />
                     </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
+                    onPress={() => {
+                      if (Platform.OS === 'web') {
+                        // En web usamos directamente el formato default (Alert con múltiples opciones no funciona igual).
+                        exportarCotizacionAExcel(cot, 'default');
+                      } else {
+                        Alert.alert(
+                          'Exportar a Excel',
+                          'Elige el formato a generar',
+                          [
+                            { text: 'Cancelar', style: 'cancel' },
+                            ...FORMATOS_EXPORTAR_COTIZACION.map((fmt) => ({
+                              text: fmt.label,
+                              onPress: () => exportarCotizacionAExcel(cot, fmt.id),
+                            })),
+                          ]
+                        );
+                      }
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="download-outline" size={20} color={primaryColor} />
+                  </TouchableOpacity>
                     {!isCliente && (
                       <TouchableOpacity
                         style={[styles.cardBtnIcon, styles.cardBtnIconDanger]}
@@ -627,6 +876,12 @@ export function CotizacionesView({ rol }: CotizacionesViewProps) {
             <ThemedText style={styles.modalTitle}>Eliminar cotización</ThemedText>
             <ThemedText style={styles.modalSubtitle}>
               ¿Eliminar la cotización {cotizacionAEliminar?.numero_cotizacion}? Esta acción no se puede deshacer.
+              {cotizacionAEliminar && !cotizacionAEliminar.es_complementaria && (
+                <>
+                  {'\n\n'}
+                  Al ser la cotización principal, al borrarla también se borrarán todas las cotizaciones subsidiarias.
+                </>
+              )}
             </ThemedText>
             {eliminarError && (
               <ThemedText style={[styles.modalSubtitle, { color: '#dc2626', marginTop: 8 }]}>{eliminarError}</ThemedText>

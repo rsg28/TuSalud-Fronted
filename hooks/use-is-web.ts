@@ -1,3 +1,4 @@
+import { useState, useEffect } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import {
   getSafeContentPaddingTop,
@@ -19,11 +20,40 @@ export function useIsWeb(): boolean {
 /**
  * En web: true si el ancho del viewport >= BREAKPOINT_DESKTOP (pantalla tipo PC).
  * En móvil (iOS/Android): siempre false.
- * Útil para aplicar estilos que solo queremos en PC (ej. contenedor más ancho, grids de más columnas).
+ * En web asumimos desktop en el primer frame para que la primera pintada no se vea apretada;
+ * luego useEffect corrige si el viewport es realmente móvil.
  */
 export function useIsDesktop(): boolean {
   const { width } = useWindowDimensions();
-  return Platform.OS === 'web' && width >= BREAKPOINT_DESKTOP;
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (Platform.OS !== 'web') return false;
+    return true;
+  });
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const update = () => {
+      if (typeof window !== 'undefined' && typeof window.innerWidth === 'number') {
+        setIsDesktop(window.innerWidth >= BREAKPOINT_DESKTOP);
+      }
+    };
+    update();
+    requestAnimationFrame(update);
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    if (typeof window !== 'undefined' && typeof window.innerWidth === 'number') {
+      setIsDesktop(window.innerWidth >= BREAKPOINT_DESKTOP);
+    } else {
+      setIsDesktop(width >= BREAKPOINT_DESKTOP);
+    }
+  }, [width]);
+
+  if (Platform.OS !== 'web') return false;
+  return isDesktop;
 }
 
 /**
@@ -48,10 +78,35 @@ export function useWebContainerStyle():
   | { width: '100%'; alignSelf: 'stretch'; flex: 1 }
   | undefined {
   const { width } = useWindowDimensions();
+  const [effectiveWidth, setEffectiveWidth] = useState<number>(() => {
+    if (Platform.OS !== 'web') return width;
+    return BREAKPOINT_DESKTOP;
+  });
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const update = () => {
+      if (typeof window !== 'undefined') {
+        setEffectiveWidth(window.innerWidth);
+      }
+    };
+    update();
+    requestAnimationFrame(update);
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    setEffectiveWidth(
+      typeof window !== 'undefined' ? window.innerWidth : width
+    );
+  }, [width]);
+
   if (Platform.OS !== 'web') {
     return undefined;
   }
-  if (width < BREAKPOINT_DESKTOP) {
+  if (effectiveWidth < BREAKPOINT_DESKTOP) {
     return {
       maxWidth: maxContentWidth,
       width: '100%',

@@ -1,6 +1,7 @@
 import { StyleSheet, View, ScrollView, Animated, TouchableOpacity } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useRef, useState, useCallback, useEffect } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -11,8 +12,7 @@ import { useVentasContext } from '@/contexts/VentasContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
 import { useFacturas } from '@/hooks/useFacturas';
-import { getSafeContentPaddingTop, getSafeContentPaddingBottom } from '@/constants/layout';
-import { useIsDesktop } from '@/hooks/use-is-web';
+import { getSafeContentPaddingBottom } from '@/constants/layout';
 
 function isNetworkError(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e);
@@ -23,7 +23,6 @@ export default function DashboardScreen() {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
   const accentColor = useThemeColor({}, 'accent');
-  const isDesktop = useIsDesktop();
   const { isVendedor, isCliente, isManager, userType, user } = useUser();
   const { pedidos: pedidosVentas, getPacientesPorPedido } = useVentasContext();
   const { listarMisPedidos, listarPedidos } = usePedidos();
@@ -395,71 +394,49 @@ export default function DashboardScreen() {
     </>
   );
 
-  const paddingTop = getSafeContentPaddingTop();
   const paddingBottom = getSafeContentPaddingBottom();
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+    <TuSaludTabScaffold maxContentWidth={960}>
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={[
           styles.content,
           isCliente && styles.contentCliente,
-          { paddingTop, paddingBottom },
+          { paddingTop: 0, paddingBottom },
         ]}
         showsVerticalScrollIndicator={false}
       >
         <Animated.View style={{ opacity: titleOpacity }}>
           {isCliente ? (
-            <View style={styles.clienteWelcome}>
-              <ThemedText
-                type="title"
-                style={styles.clienteTitle}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                ¡Hola, {getUserName()}!
-              </ThemedText>
-            </View>
+            <TuSaludTabScreenHeader title="Bienvenido" subtitle="Tu panel de cliente" />
           ) : (
-            <>
-              <ThemedText type="title" style={styles.title}>
-                Bienvenido
-              </ThemedText>
-              <ThemedText style={styles.greeting}>
-                ¡Hola, {getUserName()}!
-              </ThemedText>
-            </>
+            <TuSaludTabScreenHeader title="Bienvenido" subtitle="Resumen y accesos rápidos" />
           )}
         </Animated.View>
 
-        {isVendedor && renderVendedorDashboard()}
-        {isCliente && renderClienteDashboard()}
-        {isManager && renderManagerDashboard()}
+        <View style={styles.scrollBody}>
+          {isVendedor && renderVendedorDashboard()}
+          {isCliente && renderClienteDashboard()}
+          {isManager && renderManagerDashboard()}
+        </View>
       </ScrollView>
-      </View>
-      </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   scrollView: {
     flex: 1,
     backgroundColor: 'transparent',
   },
   content: {
-    padding: 20,
-    gap: 24,
+    paddingTop: 0,
   },
-  title: {
-    marginTop: 0,
-    marginBottom: 8,
+  scrollBody: {
+    paddingHorizontal: 20,
+    gap: 24,
+    paddingTop: 8,
   },
   greeting: {
     fontSize: 16,
@@ -644,21 +621,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     opacity: 0.9,
   },
-  clienteWelcome: { marginBottom: 8, alignItems: 'center' },
-  clienteWelcomeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    flexWrap: 'nowrap',
-  },
-  clienteWelcomeIcon: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  clienteTitle: { marginBottom: 0, fontSize: 24, fontWeight: '700' },
   clienteSection: { marginBottom: 0 },
   clienteSectionHeader: {
     flexDirection: 'row',

@@ -9,6 +9,8 @@ import {
   RefreshControl,
   ActivityIndicator,
   TextInput,
+  Alert,
+  Platform,
 } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -16,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { useRouter } from 'expo-router';
 import { useFacturas } from '@/hooks/useFacturas';
+import ExcelJS from 'exceljs';
 import { useUser } from '@/contexts/UserContext';
 import type { Factura } from '@/constants/ventasData';
 
@@ -23,6 +26,131 @@ const ESTADO_COLORS: Record<string, { color: string; bgColor: string }> = {
   PENDIENTE: { color: '#f59e0b', bgColor: '#f59e0b18' },
   PAGADA: { color: '#16a34a', bgColor: '#16a34a18' },
 };
+
+/** Genera el Excel "Formato default" para una factura, con estilos bonitos usando exceljs. */
+async function buildExcelFacturaDefault(
+  detalle: {
+    id: number;
+    numero_factura?: string;
+    pedido_numero?: string;
+    pedido_id?: number;
+    total?: number;
+    estado?: string;
+    fecha?: string;
+    cliente_nombre?: string;
+    items?: Array<{ descripcion?: string; nombre?: string; cantidad: number; precio_unitario: number }>;
+    [k: string]: unknown;
+  },
+  f: Factura
+): Promise<ExcelJS.Workbook> {
+  const wb = new ExcelJS.Workbook();
+
+  // Colores base
+  const primary = 'FF0EA5E9'; // sky-500
+  const primaryDark = 'FF0F172A'; // slate-900
+  const borderSoft = 'FFE2E8F0'; // slate-200
+
+  const applyHeaderCellStyle = (cell: ExcelJS.Cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: primary } };
+    cell.border = {
+      top: { style: 'thin', color: { argb: primaryDark } },
+      left: { style: 'thin', color: { argb: primaryDark } },
+      bottom: { style: 'thin', color: { argb: primaryDark } },
+      right: { style: 'thin', color: { argb: primaryDark } },
+    };
+  };
+
+  const applyDataCellStyle = (cell: ExcelJS.Cell) => {
+    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: borderSoft } },
+      left: { style: 'thin', color: { argb: borderSoft } },
+      bottom: { style: 'thin', color: { argb: borderSoft } },
+      right: { style: 'thin', color: { argb: borderSoft } },
+    };
+  };
+
+  const resumenRows = [
+    ['Factura', detalle.numero_factura || `#${detalle.id}`],
+    ['Pedido', detalle.pedido_numero || detalle.pedido_id || '—'],
+    ['Cliente', detalle.cliente_nombre || '—'],
+    ['Estado', detalle.estado],
+    ['Fecha', detalle.fecha || '—'],
+    ['Total', `S/ ${Number(detalle.total || f.total).toFixed(2)}`],
+  ];
+
+  const resumenSheet = wb.addWorksheet('Resumen');
+  resumenSheet.columns = [
+    { header: '', key: 'label', width: 18 },
+    { header: '', key: 'value', width: 40 },
+  ];
+
+  resumenSheet.mergeCells('A1:B1');
+  const titleCell = resumenSheet.getCell('A1');
+  titleCell.value = 'TuSalud - Factura';
+  titleCell.font = { bold: true, size: 16, color: { argb: 'FFFFFFFF' } };
+  titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: primary } };
+
+  resumenSheet.mergeCells('A2:B2');
+  const subtitleCell = resumenSheet.getCell('A2');
+  subtitleCell.value = 'Detalle de la factura para el pedido seleccionado';
+  subtitleCell.font = { size: 11, color: { argb: primaryDark } };
+  subtitleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  resumenSheet.getRow(3).height = 6;
+
+  let currentRow = 4;
+  for (const [label, value] of resumenRows) {
+    const row = resumenSheet.getRow(currentRow);
+    row.getCell(1).value = label;
+    row.getCell(2).value = value;
+    row.getCell(1).font = { bold: true, color: { argb: primaryDark } };
+    row.getCell(2).font = { color: { argb: primaryDark } };
+    applyDataCellStyle(row.getCell(1));
+    applyDataCellStyle(row.getCell(2));
+    currentRow += 1;
+  }
+
+  const itemsSheet = wb.addWorksheet('Ítems');
+  itemsSheet.columns = [
+    { header: 'Descripción', key: 'descripcion', width: 40 },
+    { header: 'Cantidad', key: 'cantidad', width: 12 },
+    { header: 'Precio unitario', key: 'precio', width: 18 },
+    { header: 'Subtotal', key: 'subtotal', width: 18 },
+  ];
+
+  itemsSheet.mergeCells('A1:D1');
+  const itemsTitle = itemsSheet.getCell('A1');
+  itemsTitle.value = 'Ítems de la factura';
+  itemsTitle.font = { bold: true, size: 14, color: { argb: primaryDark } };
+  itemsTitle.alignment = { horizontal: 'left', vertical: 'middle' };
+
+  itemsSheet.getRow(2).height = 4;
+
+  const headerRow = itemsSheet.getRow(3);
+  headerRow.values = ['Descripción', 'Cantidad', 'Precio unitario', 'Subtotal'];
+  headerRow.height = 20;
+  headerRow.eachCell((cell) => applyHeaderCellStyle(cell));
+
+  let rowIndex = 4;
+  for (const it of detalle.items || []) {
+    const subtotal = (it.precio_unitario || 0) * (it.cantidad || 0);
+    const row = itemsSheet.getRow(rowIndex);
+    row.getCell(1).value = it.descripcion || it.nombre || '';
+    row.getCell(2).value = it.cantidad;
+    row.getCell(3).value = Number(it.precio_unitario || 0);
+    row.getCell(3).numFmt = '"S/ "0.00';
+    row.getCell(4).value = subtotal;
+    row.getCell(4).numFmt = '"S/ "0.00';
+    row.eachCell((cell) => applyDataCellStyle(cell));
+    rowIndex += 1;
+  }
+
+  return wb;
+}
 
 export function VentasFacturas() {
   const router = useRouter();
@@ -137,6 +265,55 @@ export function VentasFacturas() {
       setMarcandoPagada(false);
     }
   }, [modalFactura, isVendedor, actualizarFactura, cargarDatos]);
+
+  /** Formatos de exportación a Excel para facturas. Añade aquí nuevos formatos cuando los necesites. */
+  const FORMATOS_EXPORTAR_FACTURA: { id: string; label: string }[] = [
+    { id: 'default', label: 'Formato default' },
+  ];
+
+  const exportarFacturaAExcel = useCallback(
+    async (f: Factura, formatoId: string) => {
+      if (Platform.OS !== 'web') {
+        Alert.alert(
+          'Disponible en web',
+          'Por ahora la exportación a Excel está disponible solo en la versión web.'
+        );
+        return;
+      }
+      try {
+        const detalle = await obtenerFactura(f.id);
+
+        let wb: ExcelJS.Workbook;
+        switch (formatoId) {
+          case 'default':
+            wb = await buildExcelFacturaDefault(detalle, f);
+            break;
+          default:
+            wb = await buildExcelFacturaDefault(detalle, f);
+        }
+
+        const buffer = await wb.xlsx.writeBuffer();
+        const blob = new Blob([buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const safeNumero = (detalle.numero_factura || `factura-${detalle.id}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+        a.download = `${safeNumero}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch {
+        Alert.alert(
+          'No se pudo exportar',
+          'Ocurrió un problema al generar el archivo Excel de la factura.'
+        );
+      }
+    },
+    [obtenerFactura]
+  );
 
   return (
     <View style={styles.container}>
@@ -262,6 +439,30 @@ export function VentasFacturas() {
                     activeOpacity={0.7}
                   >
                     <Ionicons name="eye-outline" size={22} color={primaryColor} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
+                    onPress={() => {
+                      if (Platform.OS === 'web') {
+                        // En web usamos directamente el formato default.
+                        exportarFacturaAExcel(f, 'default');
+                      } else {
+                        Alert.alert(
+                          'Exportar a Excel',
+                          'Elige el formato a generar',
+                          [
+                            { text: 'Cancelar', style: 'cancel' },
+                            ...FORMATOS_EXPORTAR_FACTURA.map((fmt) => ({
+                              text: fmt.label,
+                              onPress: () => exportarFacturaAExcel(f, fmt.id),
+                            })),
+                          ]
+                        );
+                      }
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="download-outline" size={20} color={primaryColor} />
                   </TouchableOpacity>
                   {isVendedor && (
                     <TouchableOpacity

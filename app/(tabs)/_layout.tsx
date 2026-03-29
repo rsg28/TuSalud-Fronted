@@ -4,12 +4,26 @@ import { View, StyleSheet, TouchableOpacity, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { HapticTab } from '@/components/haptic-tab';
+import {
+  TAB_BAR_BACKGROUND_DARK,
+  TAB_BAR_BACKGROUND_LIGHT,
+  TAB_BAR_BORDER_DARK,
+  TAB_BAR_BORDER_LIGHT,
+  TAB_SCENE_BACKGROUND_DARK,
+  TAB_SCENE_BACKGROUND_LIGHT,
+} from '@/constants/layout';
 import { Colors } from '@/constants/theme';
 import { useUser } from '@/contexts/UserContext';
 import { useIsDesktop } from '@/hooks/use-is-web';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 
 export default function TabLayout() {
-  const backgroundColor = Colors.light.background;
+  const colorScheme = useColorScheme() ?? 'light';
+  const isDark = colorScheme === 'dark';
+  const theme = isDark ? Colors.dark : Colors.light;
+  const sceneBackground = isDark ? TAB_SCENE_BACKGROUND_DARK : TAB_SCENE_BACKGROUND_LIGHT;
+  const tabBarBackground = isDark ? TAB_BAR_BACKGROUND_DARK : TAB_BAR_BACKGROUND_LIGHT;
+  const tabBarBorder = isDark ? TAB_BAR_BORDER_DARK : TAB_BAR_BORDER_LIGHT;
   const { isCliente, isManager, isVendedor } = useUser();
   const isDesktop = useIsDesktop();
   const pathname = usePathname();
@@ -106,15 +120,26 @@ export default function TabLayout() {
   const tabs = (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: Colors.light.tint,
+        tabBarActiveTintColor: theme.tint,
+        tabBarInactiveTintColor: theme.tabIconDefault,
         headerShown: false,
         tabBarButton: HapticTab,
         tabBarStyle: {
-          backgroundColor,
+          backgroundColor: tabBarBackground,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: tabBarBorder,
           display: renderSidebar ? 'none' : 'flex',
+          ...(Platform.OS === 'ios'
+            ? {
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: -3 },
+                shadowOpacity: 0.07,
+                shadowRadius: 8,
+              }
+            : { elevation: 10 }),
         },
         sceneStyle: {
-          backgroundColor,
+          backgroundColor: sceneBackground,
         },
       }}
     >
@@ -251,12 +276,20 @@ export default function TabLayout() {
 
   if (renderSidebar) {
     return (
-      <View style={[styles.container, styles.desktopContainer, { backgroundColor }]}>
-        <View style={styles.sidebar}>
+      <View style={[styles.container, styles.desktopContainer, { backgroundColor: sceneBackground }]}>
+        <View
+          style={[
+            styles.sidebar,
+            {
+              backgroundColor: tabBarBackground,
+              borderRightColor: tabBarBorder,
+            },
+          ]}
+        >
           {desktopItems.map((item) => {
             const isActive = pathname === item.path;
-            const color = isActive ? Colors.light.tint : Colors.light.icon;
-            const bg = isActive ? `${Colors.light.tint}15` : 'transparent';
+            const color = isActive ? theme.tint : theme.icon;
+            const bg = isActive ? `${theme.tint}18` : 'transparent';
             return (
               <TouchableOpacity
                 key={item.key}
@@ -268,13 +301,13 @@ export default function TabLayout() {
             );
           })}
         </View>
-        <View style={styles.desktopContent}>{tabs}</View>
+        <View style={[styles.desktopContent, { backgroundColor: sceneBackground }]}>{tabs}</View>
       </View>
     );
   }
 
   return (
-    <View style={[styles.container, { backgroundColor }]}>
+    <View style={[styles.container, { backgroundColor: sceneBackground }]}>
       {tabs}
     </View>
   );
@@ -293,7 +326,6 @@ const styles = StyleSheet.create({
     paddingBottom: 16,
     paddingHorizontal: 12,
     borderRightWidth: StyleSheet.hairlineWidth,
-    borderRightColor: '#e2e8f0',
     gap: 8,
   },
   sidebarItem: {

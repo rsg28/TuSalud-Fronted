@@ -1,6 +1,6 @@
-import { StyleSheet, View, ScrollView, Animated, TouchableOpacity, TextInput, Modal } from 'react-native';
+import { StyleSheet, View, Animated, TouchableOpacity, TextInput } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 import { useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
@@ -22,7 +22,6 @@ type Usuario = {
 export default function GestionUsuariosScreen() {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
-  const accentColor = useThemeColor({}, 'accent');
   const backgroundColor = useThemeColor({}, 'background');
   const textColor = useThemeColor({}, 'text');
   const borderColor = useThemeColor({}, 'border');
@@ -80,8 +79,6 @@ export default function GestionUsuariosScreen() {
   // Estado para menú desplegable
   const [menuAbierto, setMenuAbierto] = useState<string | null>(null);
   
-  // Animaciones
-  const titleOpacity = useRef(new Animated.Value(0)).current;
   const filtersOpacity = useRef(new Animated.Value(0)).current;
   const resultsOpacity = useRef(new Animated.Value(0)).current;
   const [hasAnimated, setHasAnimated] = useState(false);
@@ -89,16 +86,10 @@ export default function GestionUsuariosScreen() {
   useFocusEffect(
     useCallback(() => {
       if (!hasAnimated) {
-        titleOpacity.setValue(0);
         filtersOpacity.setValue(0);
         resultsOpacity.setValue(0);
 
         Animated.sequence([
-          Animated.timing(titleOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
           Animated.timing(filtersOpacity, {
             toValue: 1,
             duration: 300,
@@ -113,11 +104,10 @@ export default function GestionUsuariosScreen() {
           setHasAnimated(true);
         });
       } else {
-        titleOpacity.setValue(1);
         filtersOpacity.setValue(1);
         resultsOpacity.setValue(1);
       }
-    }, [hasAnimated, titleOpacity, filtersOpacity, resultsOpacity])
+    }, [hasAnimated, filtersOpacity, resultsOpacity])
   );
 
   // Filtrar usuarios
@@ -160,19 +150,12 @@ export default function GestionUsuariosScreen() {
   };
 
   return (
-    <ThemedView style={styles.container}>
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
-        <Animated.View style={{ opacity: titleOpacity }}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-              <Ionicons name="arrow-back" size={24} color={primaryColor} />
-            </TouchableOpacity>
-            <ThemedText type="title" style={styles.title}>
-              Gestión de Usuarios
-            </ThemedText>
-          </View>
-        </Animated.View>
-
+    <>
+      <TuSaludScreenShell
+        title="Gestión de usuarios"
+        onBack={() => router.back()}
+        contentContainerStyle={styles.shellContent}
+      >
         <Animated.View style={[styles.filtersContainer, { opacity: filtersOpacity }]}>
           <ThemedText style={styles.filtersTitle}>Filtros de Búsqueda</ThemedText>
           
@@ -313,9 +296,8 @@ export default function GestionUsuariosScreen() {
             </View>
           )}
         </Animated.View>
-      </ScrollView>
-      
-      {/* Overlay para cerrar menú al tocar fuera */}
+      </TuSaludScreenShell>
+
       {menuAbierto && (
         <TouchableOpacity
           style={styles.overlay}
@@ -323,35 +305,14 @@ export default function GestionUsuariosScreen() {
           onPress={() => setMenuAbierto(null)}
         />
       )}
-    </ThemedView>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  scrollView: {
-    flex: 1,
-    backgroundColor: 'transparent',
-  },
-  content: {
-    padding: 20,
-    paddingTop: 60,
-    paddingBottom: 40,
+  shellContent: {
     gap: 24,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  backButton: {
-    marginRight: 12,
-    padding: 4,
-  },
-  title: {
-    flex: 1,
+    paddingBottom: 40,
   },
   filtersContainer: {
     gap: 16,

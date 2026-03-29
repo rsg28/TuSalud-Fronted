@@ -1,11 +1,11 @@
 import { StyleSheet, View, ScrollView, Animated, TouchableOpacity, TextInput } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { Notification } from '@/components/notification';
 import { useRef, useState, useCallback, useEffect } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useThemeColor } from '@/hooks/use-theme-color';
-import { useIsDesktop } from '@/hooks/use-is-web';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -21,10 +21,7 @@ export default function ReservarExamenesScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const primaryColor = useThemeColor({}, 'primary');
-  const isDesktop = useIsDesktop();
-  const accentColor = useThemeColor({}, 'accent');
   const [hasAnimated, setHasAnimated] = useState(false);
-  const titleOpacity = useRef(new Animated.Value(0)).current;
   const contentOpacity = useRef(new Animated.Value(0)).current;
 
   // Estados
@@ -110,25 +107,16 @@ export default function ReservarExamenesScreen() {
   useFocusEffect(
     useCallback(() => {
       if (!hasAnimated) {
-        titleOpacity.setValue(0);
         contentOpacity.setValue(0);
-        Animated.sequence([
-          Animated.timing(titleOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(contentOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-        ]).start(() => setHasAnimated(true));
+        Animated.timing(contentOpacity, {
+          toValue: 1,
+          duration: 320,
+          useNativeDriver: true,
+        }).start(() => setHasAnimated(true));
       } else {
-        titleOpacity.setValue(1);
         contentOpacity.setValue(1);
       }
-    }, [hasAnimated, titleOpacity, contentOpacity])
+    }, [hasAnimated, contentOpacity])
   );
 
   // Obtener especialidades únicas
@@ -186,20 +174,11 @@ export default function ReservarExamenesScreen() {
   const examenesSeleccionados = examenes.filter(e => selectedExamenes.includes(e.id));
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+    <TuSaludTabScaffold maxContentWidth={960}>
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
-        <Animated.View style={{ opacity: titleOpacity }}>
-          <ThemedText type="title" style={styles.title}>
-            Reservar Exámenes
-          </ThemedText>
-          <ThemedText style={styles.subtitle}>
-            Selecciona los exámenes que deseas reservar
-          </ThemedText>
-        </Animated.View>
+        <TuSaludTabScreenHeader title="Reservar exámenes" subtitle="Selecciona los exámenes que deseas reservar" />
 
-        <Animated.View style={{ opacity: contentOpacity }}>
-          {/* Barra de búsqueda */}
+        <Animated.View style={[styles.scrollInner, { opacity: contentOpacity }]}>
           <View style={styles.searchContainer}>
             <Ionicons name="search-outline" size={20} color="#999" style={styles.searchIcon} />
             <TextInput
@@ -343,17 +322,11 @@ export default function ReservarExamenesScreen() {
           />
         </View>
       )}
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   notificationContainer: {
     position: 'absolute',
     top: 60,
@@ -367,19 +340,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
   content: {
-    padding: 20,
-    paddingTop: 80,
+    paddingTop: 0,
     gap: 20,
-    paddingBottom: 100, // Espacio para el botón flotante
+    paddingBottom: 100,
   },
-  title: {
-    marginTop: 0,
-    marginBottom: 8,
-  },
-  subtitle: {
-    fontSize: 14,
-    opacity: 0.7,
-    marginBottom: 16,
+  scrollInner: {
+    paddingHorizontal: 20,
+    gap: 16,
   },
   searchContainer: {
     flexDirection: 'row',

@@ -7,6 +7,24 @@ import { Platform } from 'react-native';
 
 export const isWeb = Platform.OS === 'web';
 
+/**
+ * Pestañas (tabs): lienzo neutro, sin el gradiente azulado de las pantallas stack.
+ * Las tarjetas blancas destacan sobre este fondo; el stack sigue con tono "agua" en TuSaludScreenShell.
+ */
+export const TAB_CANVAS_GRADIENT_LIGHT = ['#fafafa', '#f4f4f5', '#f2f3f5'] as const;
+
+/** Fondo de la escena de navegación (tabs) en claro — coherente con el centro del gradiente. */
+export const TAB_SCENE_BACKGROUND_LIGHT = '#f3f4f6';
+
+/** Barra inferior de tabs en claro: blanca, separada del lienzo con un borde fino. */
+export const TAB_BAR_BACKGROUND_LIGHT = '#ffffff';
+export const TAB_BAR_BORDER_LIGHT = '#e4e4e8';
+
+/** Pestañas en modo oscuro: escena y barra ligeramente distintas para dar profundidad. */
+export const TAB_SCENE_BACKGROUND_DARK = '#1e293b';
+export const TAB_BAR_BACKGROUND_DARK = '#0f172a';
+export const TAB_BAR_BORDER_DARK = '#334155';
+
 /** Ancho m?ximo del contenido en web - vista m?vil o ventana estrecha (px). */
 export const maxContentWidth = 720;
 

@@ -3,28 +3,30 @@ import { api } from '@/services/api';
 import { storage } from '@/services/storage';
 import type { Empresa } from '@/hooks/useEmpresas';
 
+const EMPRESA_ME = '/api/usuarios/me/empresa';
+
 export function useEmpresaUsuario() {
-  const getEmpresaUsuario = useCallback(async (userId: number): Promise<Empresa | null> => {
+  /** Usa el usuario del JWT; no depende del id guardado en el dispositivo. */
+  const getEmpresaUsuario = useCallback(async (): Promise<Empresa | null> => {
     const token = await storage.getToken();
     if (!token) throw new Error('Debes iniciar sesión');
-    const res = await api.request<{ empresa: Empresa | null }>(`/api/usuarios/${userId}/empresa`, { token });
+    const res = await api.request<{ empresa: Empresa | null }>(EMPRESA_ME, { token });
     return res.empresa ?? null;
   }, []);
 
-  const deleteEmpresaUsuario = useCallback(async (userId: number): Promise<void> => {
+  const deleteEmpresaUsuario = useCallback(async (): Promise<void> => {
     const token = await storage.getToken();
     if (!token) throw new Error('Debes iniciar sesión');
-    await api.request(`/api/usuarios/${userId}/empresa`, { method: 'DELETE', token });
+    await api.request(EMPRESA_ME, { method: 'DELETE', token });
   }, []);
 
   const setEmpresaUsuario = useCallback(
     async (
-      userId: number,
       body: { empresa_id: number } | { razon_social: string; ruc?: string; direccion?: string; contacto?: string }
     ): Promise<Empresa> => {
       const token = await storage.getToken();
       if (!token) throw new Error('Debes iniciar sesión');
-      const res = await api.request<{ empresa: Empresa }>(`/api/usuarios/${userId}/empresa`, {
+      const res = await api.request<{ empresa: Empresa }>(EMPRESA_ME, {
         method: 'POST',
         token,
         body: body as Record<string, unknown>,

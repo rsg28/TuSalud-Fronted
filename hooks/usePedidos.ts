@@ -24,6 +24,7 @@ export interface Pedido {
   sede_nombre?: string;
   vendedor_id?: number | null;
   vendedor_nombre?: string | null;
+  cliente_usuario_id?: number | null;
   estado: EstadoPedido;
   total_empleados?: number;
   fecha_creacion?: string;

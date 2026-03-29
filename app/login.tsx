@@ -4,14 +4,17 @@ import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useState, useEffect, useRef } from 'react';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/hooks/useAuth';
 import { useIsDesktop } from '@/hooks/use-is-web';
+import { Notification } from '@/components/notification';
 
 export default function LoginScreen() {
+  const params = useLocalSearchParams<{ notif?: string }>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPasswordUpdatedNotif, setShowPasswordUpdatedNotif] = useState(false);
   const colorScheme = useColorScheme();
   const backgroundColor = useThemeColor({}, 'background');
   const textColor = useThemeColor({}, 'text');
@@ -61,6 +64,11 @@ export default function LoginScreen() {
     return () => backHandler.remove();
   }, []);
 
+  useEffect(() => {
+    const notif = typeof params.notif === 'string' ? params.notif : (params.notif as string[])?.[0];
+    if (notif === 'password_updated') setShowPasswordUpdatedNotif(true);
+  }, [params.notif]);
+
   const handleLogin = async () => {
     // Validación básica
     if (!email.trim() || !password) {
@@ -92,6 +100,18 @@ export default function LoginScreen() {
 
   return (
     <ThemedView style={styles.container}>
+      {showPasswordUpdatedNotif && (
+        <View style={styles.notificationWrapper} pointerEvents="none">
+          <Notification
+            type="success"
+            message="Contraseña actualizada"
+            visible
+            autoHide
+            duration={3000}
+            onClose={() => setShowPasswordUpdatedNotif(false)}
+          />
+        </View>
+      )}
       <KeyboardAvoidingView
         behavior={Platform.OS === 'web' ? undefined : Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.keyboardView}
@@ -137,6 +157,15 @@ export default function LoginScreen() {
                   autoCapitalize="none"
                   autoComplete="password"
                 />
+                <TouchableOpacity
+                  style={styles.forgotPasswordLink}
+                  onPress={() => router.push('/olvidar-contrasena')}
+                  activeOpacity={0.7}
+                >
+                  <ThemedText style={[styles.forgotPasswordText, { color: primaryColor }]}>
+                    ¿Olvidaste tu contraseña?
+                  </ThemedText>
+                </TouchableOpacity>
               </Animated.View>
 
               {error && (
@@ -193,6 +222,14 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+  notificationWrapper: {
+    position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as any,
+    top: 10,
+    left: 20,
+    right: 20,
+    zIndex: 1000,
+    alignItems: 'center',
+  },
   keyboardView: {
     flex: 1,
   },
@@ -240,6 +277,14 @@ const styles = StyleSheet.create({
   },
   inputContainer: {
     gap: 10,
+  },
+  forgotPasswordLink: {
+    alignSelf: 'flex-end',
+    marginTop: 6,
+  },
+  forgotPasswordText: {
+    fontSize: 14,
+    fontWeight: '500',
   },
   label: {
     fontSize: 15,

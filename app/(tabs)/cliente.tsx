@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { StyleSheet, View, TouchableOpacity } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
-import { getSafeContentPaddingTop } from '@/constants/layout';
-import { useIsDesktop } from '@/hooks/use-is-web';
+import { Notification } from '@/components/notification';
 import { ClientePacientes } from '@/components/cliente/ClientePacientes';
 import { CotizacionesView } from '@/components/cotizaciones/CotizacionesView';
 import { ClientePagos } from '@/components/cliente/ClientePagos';
@@ -15,8 +15,8 @@ type TabCliente = 'pacientes' | 'cotizaciones' | 'pagos' | 'revision';
 
 export default function ClienteScreen() {
   const primaryColor = useThemeColor({}, 'primary');
-  const isDesktop = useIsDesktop();
   const [activeTab, setActiveTab] = useState<TabCliente>('pacientes');
+  const [importError, setImportError] = useState<string | null>(null);
 
   const tabs: { key: TabCliente; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
     { key: 'pacientes', label: 'Pacientes', icon: 'people-outline' },
@@ -26,16 +26,20 @@ export default function ClienteScreen() {
   ];
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
-      <View style={styles.header}>
-        <ThemedText type="title" style={styles.title}>
-          Mi Empresa
-        </ThemedText>
-        <ThemedText style={styles.subtitle}>
-          Gestiona empleados, cotizaciones y pagos
-        </ThemedText>
-      </View>
+    <TuSaludTabScaffold maxContentWidth={960}>
+      {importError && (
+        <View style={styles.importErrorNotification} pointerEvents="box-none">
+          <Notification
+            type="error"
+            message={importError}
+            visible
+            autoHide
+            duration={5000}
+            onClose={() => setImportError(null)}
+          />
+        </View>
+      )}
+      <TuSaludTabScreenHeader title="Mi empresa" subtitle="Empleados, cotizaciones y pagos" />
 
       <View style={[styles.tabsRow, { borderColor: primaryColor + '30' }]}>
         {tabs.map((tab) => (
@@ -68,23 +72,26 @@ export default function ClienteScreen() {
       </View>
 
       <View style={styles.content}>
-        {activeTab === 'pacientes' && <ClientePacientes />}
+        {activeTab === 'pacientes' && <ClientePacientes onImportError={setImportError} />}
         {activeTab === 'cotizaciones' && <CotizacionesView rol="cliente" />}
         {activeTab === 'pagos' && <ClientePagos />}
         {activeTab === 'revision' && <ClienteRevision />}
       </View>
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
-  header: { paddingHorizontal: 20, paddingTop: getSafeContentPaddingTop(), paddingBottom: 16 },
-  title: { marginBottom: 4 },
-  subtitle: { fontSize: 14, opacity: 0.7 },
+  importErrorNotification: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 9999,
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
   tabsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',

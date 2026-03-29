@@ -1,112 +1,236 @@
 import { useRouter } from 'expo-router';
-import { StyleSheet, View, ScrollView, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, TouchableOpacity } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
+import { useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
+import { maxContentWidthDesktop, contentPaddingWeb } from '@/constants/layout';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 
-const HOW_TO_STEPS = [
-  { step: 1, icon: 'people-outline' as const, title: 'Realiza tu pedido', desc: 'En "Realizar pedido" agrega los empleados de tu empresa y asigna los exámenes. Puedes crear un nuevo pedido o importar datos desde un archivo (.txt o .csv).' },
-  { step: 2, icon: 'document-text-outline' as const, title: 'Cotizaciones', desc: 'En la pestaña Cotizaciones puedes recibir propuestas del equipo de ventas o enviar tu propia cotización con los precios que propones. Aprueba o rechaza según corresponda.' },
-  { step: 3, icon: 'receipt-outline' as const, title: 'Pagos', desc: 'Una vez aprobada la cotización, genera la factura. En la pestaña Pagos verás las facturas pendientes y podrás gestionar el pago.' },
-  { step: 4, icon: 'clipboard-outline' as const, title: 'Revisión', desc: 'En la sección Revisión sigue el avance de los exámenes de tus empleados: cuántos están completados y cuántos pendientes por pedido.' },
+type StepItem = {
+  step: number;
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  desc: string;
+};
+
+const HOW_TO_STEPS: StepItem[] = [
+  {
+    step: 1,
+    icon: 'people-outline',
+    title: 'Realiza tu pedido',
+    desc:
+      'Desde Realizar pedido registra a los trabajadores y la sede donde se harán los exámenes. Puedes cargar datos manualmente o importar desde archivo (CSV, Excel o, cuando esté disponible, PDF). Asigna exámenes del catálogo o según perfiles EMO.',
+  },
+  {
+    step: 2,
+    icon: 'document-text-outline',
+    title: 'Cotizaciones',
+    desc:
+      'En la pestaña Cotizaciones revisa las propuestas del equipo comercial o envía tu propia cotización con los montos que consideres. Aprueba o rechaza cada propuesta; el pedido avanza según el acuerdo.',
+  },
+  {
+    step: 3,
+    icon: 'receipt-outline',
+    title: 'Facturación y pagos',
+    desc:
+      'Cuando la cotización esté acordada, se generará la factura correspondiente. En Pagos encontrarás el estado de cada documento y podrás dar seguimiento al pago según lo acordado con tu asesor.',
+  },
+  {
+    step: 4,
+    icon: 'clipboard-outline',
+    title: 'Seguimiento y resultados',
+    desc:
+      'En Revisión consulta el avance de los exámenes por pedido: completados, pendientes y próximos pasos. Así mantienes visibilidad del proceso ocupacional de tu personal.',
+  },
+];
+
+const CONSEJOS_MANUAL: string[] = [
+  'Si aún no vinculaste tu empresa, hazlo desde Perfil → Modificar empresa para alinear pedidos y datos de facturación.',
+  'Los exámenes pueden depender del puesto y del tipo de evaluación médica (EMO). Consulta la pantalla de sugerencias para orientarte.',
+  'Si importas un archivo con formato EMO, el sistema intentará resolver perfiles y exámenes base según la sede elegida.',
 ];
 
 export default function ComoUsarScreen() {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
   const accentColor = useThemeColor({}, 'accent');
+  const cardBackground = useThemeColor({}, 'cardBackground');
+  const isDesktop = useIsDesktop();
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-      </View>
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.intro}>
-          <View style={[styles.introIcon, { backgroundColor: accentColor + '25' }]}>
-            <Ionicons name="help-buoy-outline" size={36} color={accentColor} />
-          </View>
-          <ThemedText style={styles.introTitle}>¿Cómo usar esta aplicación?</ThemedText>
-          <ThemedText style={styles.introSubtitle}>
-            Sigue estos pasos para gestionar los exámenes de tu empresa
+    <TuSaludScreenShell
+      onBack={() => router.back()}
+      maxContentWidth={maxContentWidthDesktop}
+      showsVerticalScrollIndicator={isDesktop}
+      contentContainerStyle={[styles.contentExtra, isDesktop && styles.contentDesktop]}
+    >
+      <View style={[styles.pageInner, isDesktop && styles.pageInnerDesktop]}>
+        <View style={[styles.hero, isDesktop && styles.heroDesktop]}>
+          <ThemedText style={[styles.heroTitle, { color: accentColor }]}>
+            Manual rápido para empresas (cliente)
+          </ThemedText>
+          <ThemedText style={styles.heroSubtitle}>
+            Flujo habitual en TuSalud: pedido, cotización, facturación y seguimiento de exámenes ocupacionales.
           </ThemedText>
         </View>
 
-        {HOW_TO_STEPS.map((item, idx) => (
-          <View key={item.step} style={[styles.stepCard, idx < HOW_TO_STEPS.length - 1 && styles.stepCardBorder]}>
-            <View style={[styles.stepNum, { backgroundColor: primaryColor }]}>
-              <ThemedText style={styles.stepNumText}>{item.step}</ThemedText>
-            </View>
-            <View style={styles.stepContent}>
-              <View style={[styles.stepIcon, { backgroundColor: primaryColor + '15' }]}>
-                <Ionicons name={item.icon} size={24} color={primaryColor} />
+        <View style={styles.sectionLabelWrap}>
+          <ThemedText style={[styles.sectionLabel, { color: primaryColor }]}>Flujo principal</ThemedText>
+        </View>
+
+        <View style={[styles.stepsGrid, isDesktop && styles.stepsGridDesktop]}>
+          {HOW_TO_STEPS.map((item, idx) => (
+            <View
+              key={item.step}
+              style={[
+                styles.stepCard,
+                isDesktop && styles.stepCardDesktop,
+                { borderColor: primaryColor + '22' },
+                isDesktop && { backgroundColor: cardBackground },
+                !isDesktop && idx < HOW_TO_STEPS.length - 1 && styles.stepCardBorderMobile,
+                isDesktop && styles.stepCardElevated,
+              ]}
+            >
+              <View style={styles.stepCardTop}>
+                <View style={[styles.stepNum, { backgroundColor: primaryColor }]}>
+                  <ThemedText style={styles.stepNumText}>{item.step}</ThemedText>
+                </View>
+                <View style={[styles.stepIcon, { backgroundColor: primaryColor + '15' }]}>
+                  <Ionicons name={item.icon} size={24} color={primaryColor} />
+                </View>
               </View>
-              <View style={styles.stepText}>
-                <ThemedText style={styles.stepTitle}>{item.title}</ThemedText>
-                <ThemedText style={styles.stepDesc}>{item.desc}</ThemedText>
-              </View>
+              <ThemedText style={[styles.stepTitle, { color: primaryColor }]}>{item.title}</ThemedText>
+              <ThemedText style={styles.stepDesc}>{item.desc}</ThemedText>
             </View>
+          ))}
+        </View>
+
+        <View
+          style={[
+            styles.consejosBox,
+            {
+              borderColor: primaryColor + '30',
+              backgroundColor: primaryColor + '08',
+              borderLeftWidth: 4,
+              borderLeftColor: primaryColor,
+            },
+            styles.consejosElevated,
+          ]}
+        >
+          <View style={styles.consejosHeader}>
+            <Ionicons name="bulb-outline" size={22} color={primaryColor} />
+            <ThemedText style={[styles.consejosTitle, { color: primaryColor }]}>Consejos y buenas prácticas</ThemedText>
           </View>
-        ))}
-      </ScrollView>
-    </ThemedView>
+          {CONSEJOS_MANUAL.map((text, i) => (
+            <View key={i} style={styles.consejoRow}>
+              <View style={[styles.consejoBullet, { backgroundColor: primaryColor }]} />
+              <ThemedText style={styles.consejoText}>{text}</ThemedText>
+            </View>
+          ))}
+          <TouchableOpacity
+            style={[
+              styles.linkSugerencias,
+              { borderColor: primaryColor + '50', backgroundColor: cardBackground },
+              styles.linkSugerenciasRaised,
+            ]}
+            onPress={() => router.push('/sugerencias-examenes')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="medical-outline" size={20} color={primaryColor} />
+            <ThemedText style={[styles.linkSugerenciasText, { color: primaryColor }]}>
+              Abrir sugerencias de exámenes y perfiles EMO
+            </ThemedText>
+            <Ionicons name="chevron-forward" size={20} color={primaryColor} />
+          </TouchableOpacity>
+        </View>
+      </View>
+    </TuSaludScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollView: { flex: 1, backgroundColor: 'transparent' },
-  content: { padding: 20, paddingBottom: 40 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 60,
-    paddingBottom: 12,
-    gap: 12,
+  contentExtra: { paddingBottom: 40 },
+  contentDesktop: {
+    paddingHorizontal: contentPaddingWeb,
+    paddingBottom: 48,
+    alignItems: 'stretch',
   },
-  backBtn: { padding: 4 },
-  headerTitle: { flex: 1 },
-  intro: {
-    alignItems: 'center',
-    marginBottom: 32,
+  pageInner: { width: '100%' },
+  pageInnerDesktop: {
+    maxWidth: maxContentWidthDesktop,
+    width: '100%',
+    alignSelf: 'center',
   },
-  introIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 18,
+  hero: {
+    marginBottom: 20,
+    width: '100%',
   },
-  introTitle: {
-    fontSize: 22,
-    fontWeight: '700',
-    marginBottom: 8,
-    textAlign: 'center',
+  heroDesktop: {
+    marginBottom: 24,
   },
-  introSubtitle: {
+  heroTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    marginBottom: 10,
+    letterSpacing: -0.3,
+  },
+  heroSubtitle: {
     fontSize: 15,
-    opacity: 0.75,
-    textAlign: 'center',
+    opacity: 0.78,
     lineHeight: 22,
   },
-  stepCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 18,
-    paddingVertical: 20,
+  sectionLabelWrap: {
+    marginBottom: 14,
   },
-  stepCardBorder: {
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+  sectionLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    opacity: 0.95,
+  },
+  stepsGrid: {
+    width: '100%',
+    marginBottom: 28,
+  },
+  stepsGridDesktop: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 16,
+    justifyContent: 'flex-start',
+    alignContent: 'flex-start',
+  },
+  stepCard: {
+    paddingVertical: 18,
+    width: '100%',
+  },
+  stepCardDesktop: {
+    width: '48%',
+    flexGrow: 0,
+    flexShrink: 0,
+    paddingVertical: 20,
+    paddingHorizontal: 20,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginBottom: 0,
+  },
+  stepCardElevated: {
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.09,
+    shadowRadius: 14,
+    elevation: 4,
+  },
+  stepCardBorderMobile: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(0,0,0,0.08)',
+  },
+  stepCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 12,
   },
   stepNum: {
     width: 36,
@@ -120,12 +244,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
-  stepContent: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 16,
-  },
   stepIcon: {
     width: 48,
     height: 48,
@@ -133,15 +251,77 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  stepText: { flex: 1 },
   stepTitle: {
     fontSize: 17,
     fontWeight: '700',
-    marginBottom: 6,
+    marginBottom: 8,
   },
   stepDesc: {
     fontSize: 14,
-    opacity: 0.75,
-    lineHeight: 20,
+    opacity: 0.78,
+    lineHeight: 22,
+  },
+  consejosBox: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 18,
+    marginBottom: 8,
+  },
+  consejosElevated: {
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 4,
+  },
+  consejosHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 14,
+  },
+  consejosTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  consejoRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    marginBottom: 12,
+  },
+  consejoBullet: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginTop: 8,
+  },
+  consejoText: {
+    flex: 1,
+    fontSize: 14,
+    opacity: 0.85,
+    lineHeight: 21,
+  },
+  linkSugerencias: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  linkSugerenciasRaised: {
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  linkSugerenciasText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

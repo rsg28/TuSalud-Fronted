@@ -10,14 +10,13 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import type { Cotizacion } from '@/constants/ventasData';
 import { useBandejaManager } from '@/hooks/useBandejaManager';
-import { getSafeContentPaddingTop } from '@/constants/layout';
-import { useIsDesktop } from '@/hooks/use-is-web';
 
 function getBadgeLabel(estado: Cotizacion['estado']): { label: string; color: string; bgColor: string } {
   if (estado === 'ENVIADA_AL_MANAGER') {
@@ -32,7 +31,6 @@ function getBadgeLabel(estado: Cotizacion['estado']): { label: string; color: st
 export default function BandejaEntradaScreen() {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
-  const isDesktop = useIsDesktop();
   const { cotizaciones, loading, error, listar } = useBandejaManager();
 
   const [buscarTexto, setBuscarTexto] = useState('');
@@ -78,16 +76,11 @@ export default function BandejaEntradaScreen() {
   const showContent = !error && !(loading && cotizaciones.length === 0);
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
-      <View style={[styles.header, { borderBottomColor: primaryColor + '15' }]}>
-        <ThemedText type="title" style={[styles.title, { color: '#000' }]}>
-          Bandeja de entrada
-        </ThemedText>
-        <ThemedText style={styles.subtitle}>
-          Cotizaciones que requieren tu revisión de precios y exámenes
-        </ThemedText>
-      </View>
+    <TuSaludTabScaffold maxContentWidth={960}>
+      <TuSaludTabScreenHeader
+        title="Bandeja de entrada"
+        subtitle="Cotizaciones que requieren tu revisión de precios y exámenes"
+      />
 
       {error && (
         <View style={[styles.errorBox, { borderColor: primaryColor + '40' }]}>
@@ -173,23 +166,11 @@ export default function BandejaEntradaScreen() {
           </ScrollView>
         </>
       )}
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
-  header: {
-    paddingHorizontal: 20,
-    paddingTop: getSafeContentPaddingTop(),
-    paddingBottom: 16,
-    borderBottomWidth: 1,
-  },
-  title: { marginBottom: 6 },
-  subtitle: { fontSize: 14, opacity: 0.75 },
   errorBox: {
     padding: 16,
     borderRadius: 12,

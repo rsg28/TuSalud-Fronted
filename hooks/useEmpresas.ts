@@ -46,7 +46,8 @@ export function useEmpresas() {
     try {
       const token = await storage.getToken();
       if (!token) throw new Error('Debes iniciar sesión');
-      const res = await api.request<{ empresas: Empresa[] }>('/api/empresas', {
+      // Ruta explícita: evita redirects con / y que /:id interprete mal el path.
+      const res = await api.request<{ empresas?: Empresa[] }>('/api/empresas/todas', {
         token,
         query: {
           search: filters?.search,
@@ -54,7 +55,8 @@ export function useEmpresas() {
           tipo_persona: filters?.tipo_persona,
         },
       });
-      return res.empresas;
+      const list = res?.empresas;
+      return Array.isArray(list) ? list : [];
     } catch (err: any) {
       const errorMessage = err?.message || 'Error al obtener empresas';
       setError(errorMessage);

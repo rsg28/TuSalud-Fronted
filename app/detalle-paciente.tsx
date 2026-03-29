@@ -1,6 +1,6 @@
-import { StyleSheet, View, ScrollView, Animated, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, Animated } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 import { useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -27,7 +27,6 @@ type PacienteDetalle = {
   codigo_trabajador?: string;
   centro_costo?: string;
   departamento?: string;
-  provincia?: string;
   distrito?: string;
   nacionalidad?: string;
   ubigeo?: string;
@@ -39,14 +38,15 @@ export default function DetallePacienteScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const primaryColor = useThemeColor({}, 'primary');
+  const cardBackground = useThemeColor({}, 'cardBackground');
+  const borderSoft = useThemeColor({ light: '#E8E8E8' }, 'border');
   const [hasAnimated, setHasAnimated] = useState(false);
   const titleOpacity = useRef(new Animated.Value(0)).current;
 
-  // Datos del paciente (en producción vendrían del backend)
   const paciente: PacienteDetalle = {
-    id: params.id as string || '1',
+    id: (params.id as string) || '1',
     tipo_documento: 'DNI',
-    dni: params.dni as string || '12345678',
+    dni: (params.dni as string) || '12345678',
     apellido_paterno: 'Pérez',
     apellido_materno: 'González',
     nombre: 'Juan',
@@ -68,21 +68,33 @@ export default function DetallePacienteScreen() {
     nacionalidad: 'Peruana',
     ubigeo: '150131',
     direccion: 'Av. Principal 123',
-    empresa: params.empresa as string || 'Empresa ABC S.A.',
+    empresa: (params.empresa as string) || 'Empresa ABC S.A.',
   };
 
   useFocusEffect(
     useCallback(() => {
       if (!hasAnimated) {
         titleOpacity.setValue(0);
-        Animated.timing(titleOpacity, { toValue: 1, duration: 300, useNativeDriver: true }).start(() => setHasAnimated(true));
+        Animated.timing(titleOpacity, { toValue: 1, duration: 300, useNativeDriver: true }).start(() =>
+          setHasAnimated(true)
+        );
       } else {
         titleOpacity.setValue(1);
       }
     }, [hasAnimated, titleOpacity])
   );
 
-  const InfoRow = ({ label, value, icon, isLast }: { label: string; value?: string | number; icon?: keyof typeof Ionicons.glyphMap; isLast?: boolean }) => {
+  const InfoRow = ({
+    label,
+    value,
+    icon,
+    isLast,
+  }: {
+    label: string;
+    value?: string | number;
+    icon?: keyof typeof Ionicons.glyphMap;
+    isLast?: boolean;
+  }) => {
     if (!value) return null;
     return (
       <View style={[styles.infoRow, isLast && styles.infoRowLast]}>
@@ -97,88 +109,98 @@ export default function DetallePacienteScreen() {
 
   const InfoSection = ({ title, children }: { title: string; children: React.ReactNode }) => (
     <View style={styles.section}>
-      <ThemedText type="subtitle" style={styles.sectionTitle}>{title}</ThemedText>
-      <View style={styles.sectionContent}>{children}</View>
+      <ThemedText type="subtitle" style={[styles.sectionTitle, { color: primaryColor }]}>
+        {title}
+      </ThemedText>
+      <View
+        style={[
+          styles.sectionContent,
+          {
+            backgroundColor: cardBackground,
+            borderColor: borderSoft,
+            borderLeftWidth: 4,
+            borderLeftColor: primaryColor,
+          },
+        ]}
+      >
+        {children}
+      </View>
     </View>
   );
 
-  const nombreCompleto = `${paciente.nombre || ''} ${paciente.apellido_paterno || ''} ${paciente.apellido_materno || ''}`.trim();
+  const nombreCompleto =
+    `${paciente.nombre || ''} ${paciente.apellido_paterno || ''} ${paciente.apellido_materno || ''}`.trim();
+  const dniLine = paciente.dni ? `${paciente.tipo_documento ?? 'Doc.'}: ${paciente.dni}` : 'Sin documento';
 
   return (
-    <ThemedView style={styles.container}>
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
-        <Animated.View style={{ opacity: titleOpacity }}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-              <Ionicons name="arrow-back" size={24} color={primaryColor} />
-            </TouchableOpacity>
+    <TuSaludScreenShell
+      title={nombreCompleto || 'Paciente'}
+      headerSubtitle={<ThemedText style={styles.headerDoc}>{dniLine}</ThemedText>}
+      onBack={() => router.back()}
+    >
+      <Animated.View style={{ opacity: titleOpacity }}>
+        <View
+          style={[
+            styles.profileHeader,
+            {
+              backgroundColor: cardBackground,
+              borderColor: primaryColor + '22',
+              borderLeftWidth: 4,
+              borderLeftColor: primaryColor,
+            },
+          ]}
+        >
+          <View style={[styles.avatarContainer, { backgroundColor: primaryColor + '20' }]}>
+            <Ionicons name="person" size={40} color={primaryColor} />
           </View>
-          <View style={styles.profileHeader}>
-            <View style={[styles.avatarContainer, { backgroundColor: primaryColor + '20' }]}>
-              <Ionicons name="person" size={40} color={primaryColor} />
-            </View>
-            <View style={styles.profileInfo}>
-              <ThemedText type="title" style={styles.title}>
-                {nombreCompleto || 'Paciente'}
-              </ThemedText>
-              <ThemedText style={styles.subtitle}>
-                {paciente.dni ? `DNI: ${paciente.dni}` : 'Sin DNI'}
-              </ThemedText>
-            </View>
-          </View>
-        </Animated.View>
-
-        <View>
-          <InfoSection title="Información Personal">
-            <InfoRow label="Tipo de Documento" value={paciente.tipo_documento} icon="document-text" />
-            <InfoRow label="DNI" value={paciente.dni} icon="card" />
-            <InfoRow label="Sexo" value={paciente.sexo} icon="person" />
-            <InfoRow label="Fecha de Nacimiento" value={paciente.fecha_nacimiento} icon="calendar" />
-            <InfoRow label="Edad" value={paciente.edad?.toString()} icon="time" />
-            <InfoRow label="Estado Civil" value={paciente.estado_civil} icon="heart" />
-            <InfoRow label="Nacionalidad" value={paciente.nacionalidad} icon="flag" isLast />
-          </InfoSection>
-
-          <InfoSection title="Información de Contacto">
-            <InfoRow label="Correo Electrónico" value={paciente.correo_electronico} icon="mail" />
-            <InfoRow label="Celular" value={paciente.celular} icon="call" />
-            <InfoRow label="Teléfono Fijo" value={paciente.telefono_fijo} icon="phone-portrait" />
-            <InfoRow label="Dirección" value={paciente.direccion} icon="location" />
-            <InfoRow label="Departamento" value={paciente.departamento} icon="map" />
-            <InfoRow label="Provincia" value={paciente.provincia} />
-            <InfoRow label="Distrito" value={paciente.distrito} />
-            <InfoRow label="Ubigeo" value={paciente.ubigeo} isLast />
-          </InfoSection>
-
-          <InfoSection title="Información Laboral">
-            <InfoRow label="Empresa" value={paciente.empresa} icon="business" />
-            <InfoRow label="Código de Trabajador" value={paciente.codigo_trabajador} icon="id-card" />
-            <InfoRow label="Centro de Costo" value={paciente.centro_costo} icon="calculator" />
-            <InfoRow label="Profesión" value={paciente.profesion} icon="briefcase" />
-            <InfoRow label="Estudios Académicos" value={paciente.estudios_academicos} icon="school" />
-            <InfoRow label="Seguro de Vida" value={paciente.seguro_vida} icon="shield-checkmark" isLast />
-          </InfoSection>
         </View>
-      </ScrollView>
-    </ThemedView>
+      </Animated.View>
+
+      <View>
+        <InfoSection title="Información personal">
+          <InfoRow label="Tipo de documento" value={paciente.tipo_documento} icon="document-text" />
+          <InfoRow label="DNI" value={paciente.dni} icon="card" />
+          <InfoRow label="Sexo" value={paciente.sexo} icon="person" />
+          <InfoRow label="Fecha de nacimiento" value={paciente.fecha_nacimiento} icon="calendar" />
+          <InfoRow label="Edad" value={paciente.edad?.toString()} icon="time" />
+          <InfoRow label="Estado civil" value={paciente.estado_civil} icon="heart" />
+          <InfoRow label="Nacionalidad" value={paciente.nacionalidad} icon="flag" isLast />
+        </InfoSection>
+
+        <InfoSection title="Información de contacto">
+          <InfoRow label="Correo electrónico" value={paciente.correo_electronico} icon="mail" />
+          <InfoRow label="Celular" value={paciente.celular} icon="call" />
+          <InfoRow label="Teléfono fijo" value={paciente.telefono_fijo} icon="phone-portrait" />
+          <InfoRow label="Dirección" value={paciente.direccion} icon="location" />
+          <InfoRow label="Departamento" value={paciente.departamento} icon="map" />
+          <InfoRow label="Provincia" value={paciente.provincia} />
+          <InfoRow label="Distrito" value={paciente.distrito} />
+          <InfoRow label="Ubigeo" value={paciente.ubigeo} isLast />
+        </InfoSection>
+
+        <InfoSection title="Información laboral">
+          <InfoRow label="Empresa" value={paciente.empresa} icon="business" />
+          <InfoRow label="Código de trabajador" value={paciente.codigo_trabajador} icon="id-card" />
+          <InfoRow label="Centro de costo" value={paciente.centro_costo} icon="calculator" />
+          <InfoRow label="Profesión" value={paciente.profesion} icon="briefcase" />
+          <InfoRow label="Estudios académicos" value={paciente.estudios_academicos} icon="school" />
+          <InfoRow label="Seguro de vida" value={paciente.seguro_vida} icon="shield-checkmark" isLast />
+        </InfoSection>
+      </View>
+    </TuSaludScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollView: { flex: 1, backgroundColor: 'transparent' },
-  content: { padding: 20, paddingTop: 20, paddingBottom: 40 },
-  header: { marginBottom: 20 },
-  backButton: { padding: 8, marginLeft: -8 },
+  headerDoc: { fontSize: 14, opacity: 0.75 },
   profileHeader: {
-    flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#fff',
+    justifyContent: 'center',
     borderRadius: 16,
-    padding: 20,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
     marginBottom: 24,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
@@ -191,34 +213,27 @@ const styles = StyleSheet.create({
     borderRadius: 35,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: 16,
   },
-  profileInfo: { flex: 1 },
-  title: { fontSize: 22, fontWeight: '700', marginBottom: 4 },
-  subtitle: { fontSize: 14, opacity: 0.7 },
   section: { marginBottom: 20 },
-  sectionTitle: { 
-    fontSize: 16, 
-    fontWeight: '700', 
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
     marginBottom: 12,
-    color: '#1A1A1A',
     paddingHorizontal: 4,
   },
-  sectionContent: { 
-    backgroundColor: '#fff', 
-    borderRadius: 16, 
-    padding: 20, 
+  sectionContent: {
+    borderRadius: 16,
+    padding: 20,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
     shadowRadius: 4,
     elevation: 1,
   },
-  infoRow: { 
-    flexDirection: 'row', 
-    alignItems: 'flex-start', 
+  infoRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#F5F5F5',
@@ -228,18 +243,17 @@ const styles = StyleSheet.create({
   },
   infoIcon: { marginRight: 12, marginTop: 2 },
   infoContent: { flex: 1 },
-  infoLabel: { 
-    fontSize: 11, 
-    opacity: 0.6, 
+  infoLabel: {
+    fontSize: 11,
+    opacity: 0.6,
     marginBottom: 6,
     fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
-  infoValue: { 
-    fontSize: 15, 
+  infoValue: {
+    fontSize: 15,
     fontWeight: '500',
-    color: '#1A1A1A',
     lineHeight: 22,
   },
 });

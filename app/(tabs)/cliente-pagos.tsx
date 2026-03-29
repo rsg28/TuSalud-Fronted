@@ -1,33 +1,19 @@
 import { StyleSheet, View } from 'react-native';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { ClientePagos } from '@/components/cliente/ClientePagos';
-import { getSafeContentPaddingTop } from '@/constants/layout';
-import { useIsDesktop } from '@/hooks/use-is-web';
 
 export default function ClientePagosScreen() {
-  const isDesktop = useIsDesktop();
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
-      <View style={styles.header}>
-        <ThemedText type="title" style={styles.title}>Pagos</ThemedText>
-        <ThemedText style={styles.subtitle}>Facturas pendientes y pagadas</ThemedText>
-      </View>
+    <TuSaludTabScaffold maxContentWidth={960}>
+      <TuSaludTabScreenHeader title="Pagos" subtitle="Facturas pendientes y pagadas" />
       <View style={styles.content}>
         <ClientePagos />
       </View>
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
-  header: { paddingHorizontal: 20, paddingTop: getSafeContentPaddingTop(), paddingBottom: 16 },
-  title: { marginBottom: 4 },
-  subtitle: { fontSize: 14, opacity: 0.7 },
   content: { flex: 1, paddingHorizontal: 20 },
 });

@@ -32,11 +32,13 @@ const ESTADOS_SOLO_LECTURA = ['ENVIADA_AL_MANAGER', 'APROBADA_POR_MANAGER', 'ENV
 const ITEMS_POR_PAGINA = 5;
 
 type EstadoCotizacion = 'BORRADOR' | 'ENVIADA' | 'ENVIADA_AL_CLIENTE' | 'ENVIADA_AL_MANAGER' | 'APROBADA_POR_MANAGER' | 'APROBADA' | 'RECHAZADA';
-function getEstadoLabel(estado: string | undefined): { label: string; color: string; bgColor: string } {
+function getEstadoLabel(estado: string | undefined, creadorTipo?: string | null): { label: string; color: string; bgColor: string } {
   switch (estado as EstadoCotizacion) {
     case 'BORRADOR':
       return { label: 'Borrador', color: '#6b7280', bgColor: '#6b728018' };
     case 'ENVIADA':
+      // ENVIADA + creador_tipo=CLIENTE => el vendedor la recibe del cliente
+      if (creadorTipo === 'CLIENTE') return { label: 'Recibida del cliente', color: '#6366f1', bgColor: '#6366f118' };
       return { label: 'Enviada', color: '#6366f1', bgColor: '#6366f118' };
     case 'ENVIADA_AL_MANAGER':
       return { label: 'Enviada al manager', color: '#6366f1', bgColor: '#6366f118' };
@@ -75,6 +77,7 @@ export default function VerCotizacionScreen() {
   const [undoItem, setUndoItem] = useState<{ item: ItemEdit; originalIndex: number } | null>(null);
   const [enviandoAlCliente, setEnviandoAlCliente] = useState(false);
   const [enviandoAlManager, setEnviandoAlManager] = useState(false);
+  const [notasAlManager, setNotasAlManager] = useState('');
   const snackbarAnim = useState(() => new Animated.Value(0))[0];
   const [itemsVisibleCount, setItemsVisibleCount] = useState(ITEMS_POR_PAGINA);
 
@@ -139,8 +142,19 @@ export default function VerCotizacionScreen() {
     () => (cotizacion?.estado ? ESTADOS_SOLO_LECTURA.includes(cotizacion.estado) : true),
     [cotizacion?.estado]
   );
-  const puedeEnviarAlManager = cotizacion?.estado === 'BORRADOR';
+  const puedeEnviarAlManager =
+    cotizacion?.estado === 'BORRADOR' ||
+    (cotizacion?.estado === 'ENVIADA' && cotizacion?.creador_tipo === 'CLIENTE');
   const puedeEnviarAlCliente = cotizacion?.estado === 'APROBADA_POR_MANAGER';
+
+  /** Si algún ítem se desvía más de 20% del precio base, el vendedor debe enviar al manager. Si no, puede ir directo al cliente. Sin precio base (0) no aplicamos la regla. */
+  const requiereAprobacionManager = items.some((item) => {
+    const base = Number(item.precio_base) || 0;
+    const final = Number(item.precio_final) ?? 0;
+    if (base === 0) return false; // Sin base no hay variación porcentual → no exigir manager
+    const variacionPct = Math.abs((final - base) / base);
+    return variacionPct > 0.2;
+  });
 
   const itemsFiltrados = useMemo(() => {
     return items
@@ -219,14 +233,24 @@ export default function VerCotizacionScreen() {
     if (!cotizacionId) return;
     setEnviandoAlManager(true);
     try {
-      await actualizarEstado(cotizacionId, 'ENVIADA_AL_MANAGER');
+      const itemsFormato = items.map((i) => ({
+        examen_id: i.examen_id,
+        nombre: i.nombre,
+        cantidad: i.cantidad,
+        precio_base: i.precio_base,
+        precio_final: i.precio_final,
+      }));
+      await actualizarCotizacion(cotizacionId, { items: itemsFormato });
+      await actualizarEstado(cotizacionId, 'ENVIADA_AL_MANAGER', {
+        notas_manager: notasAlManager.trim() || undefined,
+      });
       setCotizacion((prev) => (prev ? { ...prev, estado: 'ENVIADA_AL_MANAGER' } : null));
     } catch {
       // error en hook
     } finally {
       setEnviandoAlManager(false);
     }
-  }, [cotizacionId, actualizarEstado]);
+  }, [cotizacionId, items, notasAlManager, actualizarCotizacion, actualizarEstado]);
 
   const handleEnviarAlCliente = useCallback(async () => {
     if (!cotizacionId) return;
@@ -240,6 +264,28 @@ export default function VerCotizacionScreen() {
       setEnviandoAlCliente(false);
     }
   }, [cotizacionId, actualizarEstado]);
+
+  /** Enviar directo al cliente (sin pasar por manager): guarda ítems y luego actualiza estado. */
+  const handleEnviarDirectoAlCliente = useCallback(async () => {
+    if (!cotizacionId || items.length === 0) return;
+    setEnviandoAlCliente(true);
+    try {
+      const itemsFormato = items.map((i) => ({
+        examen_id: i.examen_id,
+        nombre: i.nombre,
+        cantidad: i.cantidad,
+        precio_base: i.precio_base,
+        precio_final: i.precio_final,
+      }));
+      await actualizarCotizacion(cotizacionId, { items: itemsFormato });
+      await actualizarEstado(cotizacionId, 'ENVIADA_AL_CLIENTE');
+      setCotizacion((prev) => (prev ? { ...prev, estado: 'ENVIADA_AL_CLIENTE' } : null));
+    } catch {
+      // error en hook
+    } finally {
+      setEnviandoAlCliente(false);
+    }
+  }, [cotizacionId, items, actualizarCotizacion, actualizarEstado]);
 
   if (!cotizacionId) {
     return (
@@ -306,28 +352,42 @@ export default function VerCotizacionScreen() {
         <View style={[styles.infoCard, { borderColor: primaryColor + '25' }]}>
           <View style={styles.infoRow}>
             <View style={styles.infoBlock}>
-              <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cotización</ThemedText>
-              <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.numero_cotizacion}</ThemedText>
+              <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Estado</ThemedText>
+              {cotizacion.estado && (() => {
+                const { label, color, bgColor } = getEstadoLabel(cotizacion.estado, cotizacion.creador_tipo);
+                return (
+                  <View style={[styles.estadoBadgeWrap, { backgroundColor: bgColor }]}>
+                    <ThemedText style={[styles.estadoBadgeText, { color }]}>{label}</ThemedText>
+                  </View>
+                );
+              })()}
             </View>
             <View style={styles.infoBlock}>
               <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cliente</ThemedText>
               <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.cliente_nombre}</ThemedText>
             </View>
-            {pedido && (
-              <View style={styles.infoBlock}>
-                <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Pedido</ThemedText>
-                <ThemedText style={styles.infoValue} numberOfLines={1}>{pedido.numero_pedido}</ThemedText>
-              </View>
-            )}
           </View>
-          {cotizacion.estado && (() => {
-            const { label, color, bgColor } = getEstadoLabel(cotizacion.estado);
-            return (
-              <View style={[styles.estadoBadgeWrap, { backgroundColor: bgColor, borderTopColor: primaryColor + '25' }]}>
-                <ThemedText style={[styles.estadoBadgeText, { color }]}>{label}</ThemedText>
-              </View>
-            );
-          })()}
+          <View style={styles.infoRow}>
+            <View style={styles.infoBlock}>
+              <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cotización</ThemedText>
+              <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.numero_cotizacion}</ThemedText>
+            </View>
+            <View style={styles.infoBlock}>
+              <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Pedido</ThemedText>
+              {pedido ? (
+                <TouchableOpacity
+                  onPress={() => router.push({ pathname: '/detalle-pedido', params: { id: String(pedido.id) } })}
+                  activeOpacity={0.7}
+                >
+                  <ThemedText style={[styles.infoValue, { textDecorationLine: 'underline' }]} numberOfLines={1}>
+                    {pedido.numero_pedido}
+                  </ThemedText>
+                </TouchableOpacity>
+              ) : (
+                <ThemedText style={styles.infoValue} numberOfLines={1}>—</ThemedText>
+              )}
+            </View>
+          </View>
         </View>
 
         <ThemedText style={styles.sectionTitle}>Ítems de la cotización</ThemedText>
@@ -548,29 +608,70 @@ export default function VerCotizacionScreen() {
 
       {!readOnly && items.length > 0 && (
         <View style={[styles.footer, { borderTopColor: primaryColor + '15', paddingBottom: contentPaddingBottom }]}>
-          <TouchableOpacity
-            style={[styles.btnFooter, styles.btnGuardar, { borderColor: primaryColor }]}
-            onPress={handleGuardarCambios}
-          >
-            <Ionicons name="create-outline" size={22} color={primaryColor} />
-            <ThemedText style={[styles.btnFooterText, { color: primaryColor }]}>Guardar cambios</ThemedText>
-          </TouchableOpacity>
           {puedeEnviarAlManager && (
-            <TouchableOpacity
-              style={[styles.btnFooter, styles.btnAprobar, { backgroundColor: primaryColor }]}
-              onPress={handleEnviarAlManager}
-              disabled={enviandoAlManager}
-            >
-              {enviandoAlManager ? (
-                <ActivityIndicator size="small" color="#fff" />
-              ) : (
-                <>
-                  <Ionicons name="send" size={22} color="#fff" />
-                  <ThemedText style={[styles.btnFooterText, styles.btnAprobarText]}>Enviar al manager</ThemedText>
-                </>
-              )}
-            </TouchableOpacity>
+            <View style={styles.footerEnvioRazon}>
+              <ThemedText style={[styles.footerEnvioRazonText, { color: primaryColor }]}>
+                {requiereAprobacionManager
+                  ? 'Al menos un precio se desvía más del 20% del base → enviar al manager.'
+                  : 'Precios dentro del límite → puede enviar directo al cliente.'}
+              </ThemedText>
+            </View>
           )}
+          {puedeEnviarAlManager && requiereAprobacionManager && (
+            <View style={[styles.notasManagerWrap, { borderColor: primaryColor + '30' }]}>
+              <ThemedText style={[styles.notasManagerLabel, { color: primaryColor }]}>Notas al manager (opcional)</ThemedText>
+              <TextInput
+                style={[styles.notasManagerInput, { borderColor: primaryColor + '40' }]}
+                placeholder="Ej: Descuento por volumen acordado con el cliente"
+                placeholderTextColor="#999"
+                value={notasAlManager}
+                onChangeText={setNotasAlManager}
+                multiline
+                numberOfLines={2}
+              />
+            </View>
+          )}
+          <View style={styles.footerActions}>
+            <TouchableOpacity
+              style={[styles.btnFooter, styles.btnGuardar, { borderColor: primaryColor }]}
+              onPress={handleGuardarCambios}
+            >
+              <Ionicons name="create-outline" size={22} color={primaryColor} />
+              <ThemedText style={[styles.btnFooterText, { color: primaryColor }]}>Guardar cambios</ThemedText>
+            </TouchableOpacity>
+            {puedeEnviarAlManager && requiereAprobacionManager && (
+              <TouchableOpacity
+                style={[styles.btnFooter, styles.btnAprobar, { backgroundColor: primaryColor }]}
+                onPress={handleEnviarAlManager}
+                disabled={enviandoAlManager}
+              >
+                {enviandoAlManager ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <Ionicons name="person" size={22} color="#fff" />
+                    <ThemedText style={[styles.btnFooterText, styles.btnAprobarText]}>Enviar al manager</ThemedText>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
+            {puedeEnviarAlManager && !requiereAprobacionManager && (
+              <TouchableOpacity
+                style={[styles.btnFooter, styles.btnAprobar, { backgroundColor: primaryColor }]}
+                onPress={handleEnviarDirectoAlCliente}
+                disabled={enviandoAlCliente}
+              >
+                {enviandoAlCliente ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <Ionicons name="send" size={22} color="#fff" />
+                    <ThemedText style={[styles.btnFooterText, styles.btnAprobarText]}>Enviar al cliente</ThemedText>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
 
@@ -616,20 +717,25 @@ const styles = StyleSheet.create({
   loadingWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingText: { fontSize: 14, opacity: 0.8 },
   infoCard: { borderRadius: 14, padding: 18, borderWidth: 1, marginBottom: 24 },
-  infoRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 20 },
-  infoBlock: { minWidth: 120, flex: 1 },
+  infoRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  infoBlock: { minWidth: 140, flex: 1 },
   infoLabel: { fontSize: 12, fontWeight: '600', opacity: 0.7, marginBottom: 4 },
   infoValue: { fontSize: 15, fontWeight: '600' },
-  estadoBadgeWrap: {
+  infoValueRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  infoEstadoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginTop: 14,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    alignSelf: 'flex-start',
-    borderRadius: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
+    gap: 12,
   },
-  estadoBadgeText: { fontSize: 15, fontWeight: '600' },
+  estadoBadgeWrap: {
+    borderRadius: 999,
+    paddingVertical: 3,
+    paddingHorizontal: 10,
+    alignSelf: 'flex-start',
+  },
+  estadoBadgeText: { fontSize: 13, fontWeight: '600' },
   sectionTitle: { fontSize: 16, fontWeight: '700', marginBottom: 6 },
   sectionTitleSpaced: { marginTop: 8 },
   sectionSubtitle: { fontSize: 14, opacity: 0.7, marginBottom: 12 },
@@ -772,8 +878,33 @@ const styles = StyleSheet.create({
   footer: {
     padding: 16,
     borderTopWidth: 1,
+    flexDirection: 'column',
+    gap: 12,
+  },
+  footerActions: {
     flexDirection: 'row',
     gap: 12,
+  },
+  footerEnvioRazon: {
+    marginBottom: 8,
+  },
+  footerEnvioRazonText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  notasManagerWrap: {
+    marginBottom: 4,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+  },
+  notasManagerInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    minHeight: 56,
+    textAlignVertical: 'top',
   },
   btnFooter: {
     flex: 1,

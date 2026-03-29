@@ -51,7 +51,7 @@ export default function ModificarEmpresaScreen() {
   const cargarActual = useCallback(async () => {
     if (!userId) return;
     try {
-      const emp = await getEmpresaUsuario(userId);
+      const emp = await getEmpresaUsuario();
       setEmpresaActual(emp);
     } catch {
       setEmpresaActual(null);
@@ -74,7 +74,7 @@ export default function ModificarEmpresaScreen() {
       return;
     }
     setLoading(true);
-    getEmpresaUsuario(userId)
+    getEmpresaUsuario()
       .then(setEmpresaActual)
       .catch(() => setEmpresaActual(null))
       .finally(() => setLoading(false));
@@ -90,7 +90,7 @@ export default function ModificarEmpresaScreen() {
     setQuitando(true);
     setErrorMsg(null);
     try {
-      await deleteEmpresaUsuario(userId);
+      await deleteEmpresaUsuario();
       setEmpresaActual(null);
       setModalQuitarVisible(false);
     } catch (e: unknown) {
@@ -107,7 +107,7 @@ export default function ModificarEmpresaScreen() {
       setAsignandoId(emp.id);
       setErrorMsg(null);
       try {
-        const updated = await setEmpresaUsuario(userId, { empresa_id: emp.id });
+        const updated = await setEmpresaUsuario({ empresa_id: emp.id });
         setEmpresaActual(updated);
         setMostrarLista(false);
       } catch (e: unknown) {
@@ -122,13 +122,17 @@ export default function ModificarEmpresaScreen() {
 
   const cargarTodasEmpresas = useCallback(async () => {
     setLoadingEmpresas(true);
+    setErrorMsg(null);
     try {
       const list = await getAllEmpresas();
-      setTodasEmpresas(list ?? []);
+      setTodasEmpresas(Array.isArray(list) ? list : []);
       setMostrarLista(true);
       setCrearNueva(false);
-    } catch {
+    } catch (e: unknown) {
       setTodasEmpresas([]);
+      setMostrarLista(true);
+      const msg = e instanceof Error ? e.message : 'No se pudo cargar la lista de empresas';
+      setErrorMsg(msg);
     } finally {
       setLoadingEmpresas(false);
     }
@@ -148,7 +152,7 @@ export default function ModificarEmpresaScreen() {
     setCreando(true);
     setErrorMsg(null);
     try {
-      const updated = await setEmpresaUsuario(userId, {
+      const updated = await setEmpresaUsuario({
         razon_social: razon,
         ruc: ruc.trim() || undefined,
         direccion: direccion.trim() || undefined,

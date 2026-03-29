@@ -58,7 +58,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
   };
 
   const isVendedor = userType === 'vendedor';
-  const isCliente = userType === 'cliente';
+  /** Incluye user.rol por si userType y sesión restaurada desincronizan un instante. */
+  const isCliente = userType === 'cliente' || user?.rol === 'cliente';
   const isManager = userType === 'manager';
 
   return (

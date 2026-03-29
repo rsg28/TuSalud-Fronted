@@ -66,7 +66,7 @@ export interface Factura {
 export interface HistorialItem {
   id: number;
   fecha: string;
-  tipo: 'CREACION' | 'COTIZACION_ENVIADA' | 'COTIZACION_APROBADA' | 'COTIZACION_RECHAZADA' | 'SOLICITUD_MANAGER' | 'PRECIO_APROBADO' | 'FACTURA_EMITIDA' | 'PAGO_RECIBIDO';
+  tipo: 'CREACION' | 'COTIZACION_ENVIADA' | 'COTIZACION_APROBADA' | 'COTIZACION_RECHAZADA' | 'SOLICITUD_MANAGER' | 'PRECIO_APROBADO' | 'FACTURA_EMITIDA' | 'PAGO_RECIBIDO' | 'COTIZACION_ELIMINADA';
   descripcion: string;
   usuario?: string;
   valor_anterior?: number;

@@ -22,6 +22,7 @@ import { useSolicitudesAgregar } from '@/hooks/useSolicitudesAgregar';
 import { api } from '@/services/api';
 import { storage } from '@/services/storage';
 import type { PedidoEmpleado } from '@/hooks/usePedidos';
+import { useIsDesktop } from '@/hooks/use-is-web';
 
 type PacienteItem =
   | { type: 'existing'; id: number; dni: string; nombre_completo: string; cargo?: string; area?: string }
@@ -40,6 +41,7 @@ export default function SolicitarAgregarExamenesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
+  const isDesktop = useIsDesktop();
   const pedidoId = id ? parseInt(id, 10) : null;
   const { obtenerPedido } = usePedidos();
   const { buscarExamenes } = usePrecios();
@@ -316,18 +318,25 @@ export default function SolicitarAgregarExamenesScreen() {
           </View>
         </Modal>
       )}
-      <View style={[styles.header, { borderBottomColor: primaryColor + '20' }]}>
-        <Pressable onPress={() => router.back()} style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </Pressable>
-        <ThemedText type="title" style={styles.title}>Solicitar agregar exámenes</ThemedText>
-      </View>
-      <ScrollView
-        style={styles.bodyScroll}
-        contentContainerStyle={styles.bodyContent}
-        showsVerticalScrollIndicator={true}
-        keyboardShouldPersistTaps="handled"
-      >
+
+      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+        <View style={[styles.header, { borderBottomColor: primaryColor + '20' }]}>
+          <Pressable
+            onPress={() => router.back()}
+            style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+          >
+            <Ionicons name="arrow-back" size={24} color={primaryColor} />
+          </Pressable>
+          <ThemedText type="title" style={styles.title}>
+            Solicitar agregar exámenes
+          </ThemedText>
+        </View>
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={styles.bodyContent}
+          showsVerticalScrollIndicator={true}
+          keyboardShouldPersistTaps="handled"
+        >
         <ThemedText style={styles.subtitle}>
           Agregue pacientes (opcional) y exámenes a solicitar. Los cambios se envían al vendedor para aprobación.
         </ThemedText>
@@ -409,14 +418,26 @@ export default function SolicitarAgregarExamenesScreen() {
         </View>
 
         <Pressable
-          style={({ pressed }) => [styles.btnEnviar, { backgroundColor: primaryColor }, (enviando || !puedeEnviar) && styles.btnDisabled, pressed && !enviando && { opacity: 0.9 }]}
+          style={({ pressed }) => [
+            styles.btnEnviar,
+            { backgroundColor: primaryColor },
+            (enviando || !puedeEnviar) && styles.btnDisabled,
+            pressed && !enviando && { opacity: 0.9 },
+          ]}
           onPress={handleEnviar}
           disabled={enviando || !puedeEnviar}
         >
-          {enviando ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="send" size={22} color="#fff" />}
-          <ThemedText style={styles.btnEnviarText}>{enviando ? 'Enviando...' : 'Enviar solicitud'}</ThemedText>
+          {enviando ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Ionicons name="send" size={22} color="#fff" />
+          )}
+          <ThemedText style={styles.btnEnviarText}>
+            {enviando ? 'Enviando...' : 'Enviar solicitud'}
+          </ThemedText>
         </Pressable>
       </ScrollView>
+      </View>
 
       {/* Modal: agregar paciente nuevo */}
       <Modal visible={modalAgregarPaciente} animationType="fade" transparent>
@@ -567,6 +588,12 @@ export default function SolicitarAgregarExamenesScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  inner: { flex: 1 },
+  innerDesktop: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -581,7 +608,14 @@ const styles = StyleSheet.create({
   loadingWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingText: { fontSize: 14, opacity: 0.8 },
   bodyScroll: { flex: 1 },
-  bodyContent: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 40 },
+  bodyContent: {
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 40,
+    maxWidth: 960,
+    alignSelf: 'center',
+    width: '100%',
+  },
   subtitle: { fontSize: 13, opacity: 0.85, marginBottom: 12 },
   searchRow: {
     flexDirection: 'row',

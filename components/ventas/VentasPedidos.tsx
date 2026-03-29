@@ -39,7 +39,7 @@ export function VentasPedidos({ onNavigateToCotizaciones, onNavigateToFacturas }
 
   const cargarPedidos = useCallback(async () => {
     try {
-      const res = await listarPedidos({ limit: 50 });
+      const res = await listarPedidos({ limit: 100 });
       setPedidos(res.pedidos);
     } catch {
       // error en hook

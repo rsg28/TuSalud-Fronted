@@ -1,22 +1,17 @@
 import { StyleSheet, View, ActivityIndicator } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useEffect } from 'react';
 import { useRouter } from 'expo-router';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 
 export default function LoadingScreen() {
   const primaryColor = useThemeColor({}, 'primary');
   const router = useRouter();
 
   useEffect(() => {
-    // Simular recuperación de datos del usuario
-    // TODO: Reemplazar con llamada real al backend
     const loadUserData = async () => {
-      // Simular delay de carga (1.5 segundos)
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      
-      // Navegar al dashboard después de cargar los datos
+      await new Promise((resolve) => setTimeout(resolve, 1500));
       router.replace('/(tabs)');
     };
 
@@ -24,29 +19,26 @@ export default function LoadingScreen() {
   }, [router]);
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={styles.content}>
+    <TuSaludScreenShell title="Cargando" scroll={false}>
+      <View style={styles.fillCenter}>
         <ActivityIndicator size="large" color={primaryColor} />
-        <ThemedText style={styles.text}>
-          Cargando...
-        </ThemedText>
-        <ThemedText style={styles.subtext}>
-          Recuperando tus datos
-        </ThemedText>
+        <ThemedText style={styles.text}>Cargando...</ThemedText>
+        <ThemedText style={styles.subtext}>Recuperando tus datos</ThemedText>
       </View>
-    </ThemedView>
+    </TuSaludScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  content: {
+  fillCenter: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
     gap: 16,
+    paddingHorizontal: 20,
+    paddingBottom: 32,
+    paddingTop: 16,
+    minHeight: 280,
   },
   text: {
     fontSize: 20,

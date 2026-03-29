@@ -18,7 +18,7 @@ import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
-import { useContentPadding, useFixedButtonBottom } from '@/hooks/use-is-web';
+import { useContentPadding, useFixedButtonBottom, useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
 import { usePedidos } from '@/hooks/usePedidos';
@@ -43,6 +43,7 @@ export default function EditarCotizacionManagerScreen() {
   const cotizacionId = params.cotizacionId ? parseInt(params.cotizacionId, 10) : null;
 
   const primaryColor = useThemeColor({}, 'primary');
+  const isDesktop = useIsDesktop();
   const { paddingTop: contentPaddingTop, paddingBottom: contentPaddingBottom } = useContentPadding();
   const fixedButtonBottom = useFixedButtonBottom();
   const { obtenerCotizacion, obtenerItemsCotizacion } = useCotizaciones();
@@ -236,10 +237,12 @@ export default function EditarCotizacionManagerScreen() {
   if (!cotizacionId) {
     return (
       <ThemedView style={styles.container}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <ThemedText style={styles.error}>Cotización no especificada</ThemedText>
+        <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+            <Ionicons name="arrow-back" size={24} color={primaryColor} />
+          </TouchableOpacity>
+          <ThemedText style={styles.error}>Cotización no especificada</ThemedText>
+        </View>
       </ThemedView>
     );
   }
@@ -247,12 +250,14 @@ export default function EditarCotizacionManagerScreen() {
   if (loading) {
     return (
       <ThemedView style={styles.container}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="large" color={primaryColor} />
-          <ThemedText style={styles.loadingText}>Cargando cotización...</ThemedText>
+        <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+            <Ionicons name="arrow-back" size={24} color={primaryColor} />
+          </TouchableOpacity>
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={primaryColor} />
+            <ThemedText style={styles.loadingText}>Cargando cotización...</ThemedText>
+          </View>
         </View>
       </ThemedView>
     );
@@ -261,10 +266,12 @@ export default function EditarCotizacionManagerScreen() {
   if (loadError || !cotizacion) {
     return (
       <ThemedView style={styles.container}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <ThemedText style={styles.error}>{loadError || 'Cotización no encontrada'}</ThemedText>
+        <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+            <Ionicons name="arrow-back" size={24} color={primaryColor} />
+          </TouchableOpacity>
+          <ThemedText style={styles.error}>{loadError || 'Cotización no encontrada'}</ThemedText>
+        </View>
       </ThemedView>
     );
   }
@@ -275,22 +282,22 @@ export default function EditarCotizacionManagerScreen() {
 
   return (
     <ThemedView style={styles.container}>
-      {/* Header */}
-      <View style={[styles.header, { borderBottomColor: primaryColor + '20', paddingTop: contentPaddingTop }]}>
-        <View style={styles.headerRow}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={24} color={primaryColor} />
-          </TouchableOpacity>
-          <ThemedText type="subtitle" style={[styles.title, { color: '#000' }]}>
-            Revisar Cotización
+      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+        <View style={[styles.header, { borderBottomColor: primaryColor + '20', paddingTop: contentPaddingTop }]}>
+          <View style={styles.headerRow}>
+            <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+              <Ionicons name="arrow-back" size={24} color={primaryColor} />
+            </TouchableOpacity>
+            <ThemedText type="subtitle" style={[styles.title, { color: '#000' }]}>
+              Revisar Cotización
+            </ThemedText>
+          </View>
+          <ThemedText style={styles.subtitle}>
+            Revise precios y exámenes. Guarde cambios o apruebe.
           </ThemedText>
         </View>
-        <ThemedText style={styles.subtitle}>
-          Revise precios y exámenes. Guarde cambios o apruebe.
-        </ThemedText>
-      </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Resumen: cotización, cliente, pedido */}
         <View style={[styles.infoCard, { borderColor: primaryColor + '25' }]}>
           <View style={styles.infoRow}>
@@ -518,9 +525,9 @@ export default function EditarCotizacionManagerScreen() {
         </View>
 
         <View style={styles.spacer} />
-      </ScrollView>
+        </ScrollView>
 
-      {undoItem && (
+        {undoItem && (
         <Animated.View
           style={[
             styles.snackbar,
@@ -533,9 +540,9 @@ export default function EditarCotizacionManagerScreen() {
             <ThemedText style={[styles.snackbarBtnText, { color: primaryColor }]}>Deshacer</ThemedText>
           </TouchableOpacity>
         </Animated.View>
-      )}
+        )}
 
-      <Modal
+        <Modal
         visible={confirmarAprobarVisible}
         transparent
         animationType="fade"
@@ -563,9 +570,9 @@ export default function EditarCotizacionManagerScreen() {
             </View>
           </Pressable>
         </Pressable>
-      </Modal>
+        </Modal>
 
-      {saveError && (
+        {saveError && (
         <View style={[styles.saveErrorBox, { borderColor: '#dc2626', backgroundColor: '#fef2f2' }]}>
           <Ionicons name="alert-circle" size={20} color="#dc2626" />
           <ThemedText style={styles.saveErrorText}>{saveError}</ThemedText>
@@ -573,8 +580,8 @@ export default function EditarCotizacionManagerScreen() {
             <Ionicons name="close" size={20} color="#dc2626" />
           </TouchableOpacity>
         </View>
-      )}
-      {items.length > 0 && !yaAprobada && (
+        )}
+        {items.length > 0 && !yaAprobada && (
         <View style={[styles.footer, { borderTopColor: primaryColor + '15', paddingBottom: contentPaddingBottom }]}>
           <Pressable
             style={({ pressed }: { pressed: boolean }) => [
@@ -613,13 +620,16 @@ export default function EditarCotizacionManagerScreen() {
             <ThemedText style={[styles.btnFooterText, styles.btnAprobarText]}>{saving ? 'Guardando…' : 'Aprobar'}</ThemedText>
           </Pressable>
         </View>
-      )}
+        )}
+      </View>
     </ThemedView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  inner: { flex: 1 },
+  innerDesktop: { maxWidth: 1000, alignSelf: 'center', width: '100%' },
   header: {
     paddingHorizontal: 20,
     paddingBottom: 16,

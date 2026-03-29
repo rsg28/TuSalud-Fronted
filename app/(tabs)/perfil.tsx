@@ -1,39 +1,51 @@
-import { StyleSheet, View, ScrollView, Animated, TouchableOpacity } from 'react-native';
+import {
+  StyleSheet,
+  View,
+  ScrollView,
+  Animated,
+  TouchableOpacity,
+  Platform,
+  Pressable,
+} from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useThemeColor } from '@/hooks/use-theme-color';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
 import { useUser } from '@/contexts/UserContext';
+import { getSafeContentPaddingBottom } from '@/constants/layout';
 
 export default function PerfilScreen() {
-  // Animaciones de aparición
-  const titleOpacity = useRef(new Animated.Value(0)).current;
-  const profileOpacity = useRef(new Animated.Value(0)).current;
-  const optionsOpacity = useRef(new Animated.Value(0)).current;
-  const buttonOpacity = useRef(new Animated.Value(0)).current;
+  const contentOpacity = useRef(new Animated.Value(0)).current;
   const [hasAnimated, setHasAnimated] = useState(false);
   const router = useRouter();
-  const primaryColor = useThemeColor({}, 'primary');
-  const accentColor = useThemeColor({}, 'accent');
+  const colorScheme = useColorScheme() ?? 'light';
   const isDesktop = useIsDesktop();
-  const { isVendedor, isCliente, isManager, userType, user } = useUser();
+  const primaryColor = useThemeColor({}, 'primary');
+  const cardBackground = useThemeColor({ light: '#ffffff' }, 'cardBackground');
+  const borderColor = useThemeColor({}, 'border');
+  const textColor = useThemeColor({}, 'text');
+  const { isVendedor, isCliente, isManager, userType, user, setUser } = useUser();
 
-  // Datos del usuario ingresado (desde UserContext / storage)
   const nombreCompleto = user?.nombre_completo ?? '—';
   const email = user?.email ?? '—';
   const telefono = user?.telefono ?? null;
+  const ruc = user?.ruc ?? null;
+  const nombreUsuario = user?.nombre_usuario ?? null;
   const rol = user?.rol ?? userType ?? 'cliente';
 
-  const getRolLabel = (rol: string) => {
-    switch (rol) {
+  const getRolLabel = (r: string) => {
+    switch (r) {
       case 'manager':
         return 'Manager';
       case 'vendedor':
-        return 'Ejecutivo de Ventas';
+        return 'Ejecutivo de ventas';
       case 'cliente':
         return 'Cliente';
       default:
@@ -44,287 +56,395 @@ export default function PerfilScreen() {
   useFocusEffect(
     useCallback(() => {
       if (!hasAnimated) {
-        // Resetear opacidades
-        titleOpacity.setValue(0);
-        profileOpacity.setValue(0);
-        optionsOpacity.setValue(0);
-        buttonOpacity.setValue(0);
-
-        // Animar elementos secuencialmente de arriba a abajo
-        const animations = [
-          Animated.timing(titleOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(profileOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(optionsOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(buttonOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-        ];
-
-        Animated.sequence(animations).start(() => {
-          setHasAnimated(true);
-        });
+        contentOpacity.setValue(0);
+        Animated.timing(contentOpacity, { toValue: 1, duration: 280, useNativeDriver: true }).start(() =>
+          setHasAnimated(true)
+        );
       } else {
-        // Si ya se animó, mostrar inmediatamente
-        titleOpacity.setValue(1);
-        profileOpacity.setValue(1);
-        optionsOpacity.setValue(1);
-        buttonOpacity.setValue(1);
+        contentOpacity.setValue(1);
       }
-    }, [hasAnimated, titleOpacity, profileOpacity, optionsOpacity, buttonOpacity])
+    }, [hasAnimated, contentOpacity])
   );
 
   const handleLogout = () => {
-    // TODO: Implementar lógica de logout con fake signal
-    console.log('Logout');
-    // Navegar de vuelta a welcome
+    setUser(null);
     router.replace('/welcome');
   };
 
   const menuOptions = [
     ...(isCliente ? [{ label: 'Modificar empresa', icon: 'business-outline' as const, action: () => router.push('/modificar-empresa') }] : []),
-    { label: 'Editar Perfil', icon: 'create-outline' as const, action: () => console.log('Editar perfil') },
-    { label: 'Configuración', icon: 'settings-outline' as const, action: () => console.log('Configuración') },
-    { label: 'Notificaciones', icon: 'notifications-outline' as const, action: () => console.log('Notificaciones') },
-    { label: 'Ayuda y Soporte', icon: 'help-circle-outline' as const, action: () => console.log('Ayuda') },
-    { label: 'Acerca de', icon: 'information-circle-outline' as const, action: () => console.log('Acerca de') },
+    ...(isManager ? [{ label: 'Perfiles EMO', icon: 'briefcase-outline' as const, action: () => router.push('/emo-perfiles') }] : []),
+    { label: 'Editar perfil', icon: 'create-outline' as const, action: () => router.push('/editar-perfil') },
+    { label: 'Configuración', icon: 'settings-outline' as const, action: () => router.push('/configuracion') },
+    { label: 'Notificaciones', icon: 'notifications-outline' as const, action: () => router.push('/notificaciones') },
+    { label: 'Ayuda y soporte', icon: 'help-circle-outline' as const, action: () => router.push('/ayuda-soporte') },
+    { label: 'Acerca de', icon: 'information-circle-outline' as const, action: () => router.push('/acerca-de') },
   ];
 
+  const bottomPad = getSafeContentPaddingBottom() + 32;
+  const isLight = colorScheme === 'light';
+  const cardShadow = isLight
+    ? {
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.08,
+        shadowRadius: 16,
+        elevation: 5,
+      }
+    : { shadowColor: 'transparent', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0, shadowRadius: 0, elevation: 0 };
+
+  const sectionCardSurface = { backgroundColor: cardBackground };
+
   return (
-    <ThemedView style={styles.container}>
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
-        <View style={[styles.contentInner, isDesktop && styles.contentInnerDesktop]}>
-        <Animated.View style={{ opacity: titleOpacity }}>
-          <ThemedText type="title" style={styles.title}>
-            Perfil
-          </ThemedText>
-        </Animated.View>
-        
-        {/* Información del Usuario */}
-        <Animated.View style={{ opacity: profileOpacity }}>
-          <ThemedView style={styles.profileCard}>
-            <View style={styles.profileHeader}>
-              <View style={[styles.avatar, { backgroundColor: primaryColor + '20' }]}>
-                <Ionicons 
-                  name={isManager ? "briefcase" : isVendedor ? "person" : "people"} 
-                  size={40} 
-                  color={primaryColor} 
-                />
-              </View>
-              <View style={styles.profileInfo}>
-                <ThemedText type="subtitle" style={styles.profileName}>
-                  {nombreCompleto}
-                </ThemedText>
-                <ThemedText style={styles.profileCargo}>
-                  {getRolLabel(rol)}
-                </ThemedText>
-              </View>
-            </View>
-            
-            <View style={styles.profileDetails}>
-              <View style={styles.detailRow}>
-                <Ionicons name="mail-outline" size={18} color={primaryColor} />
-                <View style={styles.detailContent}>
-                  <ThemedText style={styles.detailLabel}>Email</ThemedText>
-                  <ThemedText style={styles.detailText}>{email}</ThemedText>
-                </View>
-              </View>
-              {telefono && (
-                <View style={styles.detailRow}>
-                  <Ionicons name="call-outline" size={18} color={primaryColor} />
-                  <View style={styles.detailContent}>
-                    <ThemedText style={styles.detailLabel}>Teléfono</ThemedText>
-                    <ThemedText style={styles.detailText}>{telefono}</ThemedText>
+    <TuSaludTabScaffold maxContentWidth={960}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPad }]}
+        showsVerticalScrollIndicator={Platform.OS !== 'web'}
+        bounces={Platform.OS !== 'web'}
+        overScrollMode="never"
+      >
+        <TuSaludTabScreenHeader title="Perfil" subtitle="Tu cuenta, rol y accesos rápidos" />
+
+        <Animated.View style={[styles.body, { opacity: contentOpacity }]}>
+          <View style={isDesktop ? styles.desktopRow : styles.mobileCol}>
+            {/* Columna identidad */}
+            <View style={isDesktop ? styles.colProfile : undefined}>
+              <ThemedView
+                style={[
+                  styles.profileCard,
+                  sectionCardSurface,
+                  { borderColor: primaryColor + '22' },
+                  cardShadow,
+                ]}
+              >
+                <View style={[styles.cardAccent, { backgroundColor: primaryColor }]} />
+                <View style={styles.profileHeader}>
+                  <View
+                    style={[
+                      styles.avatarRing,
+                      { borderColor: primaryColor + '35', backgroundColor: primaryColor + '12' },
+                    ]}
+                  >
+                    <View style={[styles.avatar, { backgroundColor: primaryColor + '18' }]}>
+                      <Ionicons
+                        name={isManager ? 'briefcase' : isVendedor ? 'person' : 'people'}
+                        size={isDesktop ? 36 : 32}
+                        color={primaryColor}
+                      />
+                    </View>
+                  </View>
+                  <View style={styles.profileInfo}>
+                    <ThemedText type="subtitle" style={[styles.profileName, isDesktop && styles.profileNameDesktop]}>
+                      {nombreCompleto}
+                    </ThemedText>
+                    {nombreUsuario ? (
+                      <ThemedText style={styles.profileUser} numberOfLines={1}>
+                        @{nombreUsuario}
+                      </ThemedText>
+                    ) : null}
+                    <View style={[styles.rolPill, { backgroundColor: primaryColor + '14' }]}>
+                      <ThemedText style={[styles.rolPillText, { color: primaryColor }]}>{getRolLabel(rol)}</ThemedText>
+                    </View>
                   </View>
                 </View>
-              )}
-            </View>
-          </ThemedView>
-        </Animated.View>
 
-        {/* Opciones del Menú */}
-        <Animated.View style={[styles.optionsSection, { opacity: optionsOpacity }]}>
-          <ThemedText style={styles.sectionTitle}>Opciones</ThemedText>
-          <View style={styles.menuContainer}>
-            {menuOptions.map((option, index) => (
-              <TouchableOpacity
-                key={index}
-                style={styles.menuItem}
-                onPress={option.action}
-                activeOpacity={0.7}
-              >
-                <View style={styles.menuItemLeft}>
-                  <Ionicons name={option.icon as any} size={22} color={primaryColor} />
-                  <ThemedText style={styles.menuItemText}>{option.label}</ThemedText>
+                <View style={[styles.profileDetails, { borderTopColor: borderColor }]}>
+                  <View style={styles.detailRow}>
+                    <View style={[styles.detailIconWrap, { backgroundColor: primaryColor + '10' }]}>
+                      <Ionicons name="mail-outline" size={18} color={primaryColor} />
+                    </View>
+                    <View style={styles.detailContent}>
+                      <ThemedText style={styles.detailLabel}>Email</ThemedText>
+                      <ThemedText style={[styles.detailText, { color: textColor }]} selectable>
+                        {email}
+                      </ThemedText>
+                    </View>
+                  </View>
+                  {telefono ? (
+                    <View style={styles.detailRow}>
+                      <View style={[styles.detailIconWrap, { backgroundColor: primaryColor + '10' }]}>
+                        <Ionicons name="call-outline" size={18} color={primaryColor} />
+                      </View>
+                      <View style={styles.detailContent}>
+                        <ThemedText style={styles.detailLabel}>Teléfono</ThemedText>
+                        <ThemedText style={[styles.detailText, { color: textColor }]}>{telefono}</ThemedText>
+                      </View>
+                    </View>
+                  ) : null}
+                  {ruc ? (
+                    <View style={styles.detailRow}>
+                      <View style={[styles.detailIconWrap, { backgroundColor: primaryColor + '10' }]}>
+                        <Ionicons name="id-card-outline" size={18} color={primaryColor} />
+                      </View>
+                      <View style={styles.detailContent}>
+                        <ThemedText style={styles.detailLabel}>RUC</ThemedText>
+                        <ThemedText style={[styles.detailText, { color: textColor }]}>{ruc}</ThemedText>
+                      </View>
+                    </View>
+                  ) : null}
                 </View>
-                <Ionicons name="chevron-forward-outline" size={20} color="#999" />
+              </ThemedView>
+            </View>
+
+            {/* Columna menú + salir */}
+            <View style={isDesktop ? styles.colMenu : styles.colMenuMobile}>
+              <ThemedText style={[styles.sectionTitle, { color: textColor }]}>Accesos</ThemedText>
+              <ThemedText style={styles.sectionHint}>Gestiona tu cuenta y la aplicación</ThemedText>
+
+              <View
+                style={[
+                  styles.menuGrid,
+                  isDesktop ? styles.menuGridDesktop : styles.menuGridMobile,
+                ]}
+              >
+                {menuOptions.map((option, index) => (
+                  <Pressable
+                    key={`${option.label}-${index}`}
+                    style={({ pressed }) => [
+                      styles.menuTile,
+                      sectionCardSurface,
+                      { borderColor: primaryColor + '20' },
+                      cardShadow,
+                      isDesktop ? styles.menuTileDesktop : styles.menuTileFullWidth,
+                      pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] },
+                    ]}
+                    onPress={option.action}
+                    android_ripple={{ color: primaryColor + '22' }}
+                  >
+                    <View style={[styles.menuTileIcon, { backgroundColor: primaryColor + '12' }]}>
+                      <Ionicons name={option.icon as keyof typeof Ionicons.glyphMap} size={22} color={primaryColor} />
+                    </View>
+                    <View style={styles.menuTileTextWrap}>
+                      <ThemedText style={[styles.menuTileTitle, { color: textColor }]} numberOfLines={2}>
+                        {option.label}
+                      </ThemedText>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={primaryColor} style={styles.menuTileChevron} />
+                  </Pressable>
+                ))}
+              </View>
+
+              <TouchableOpacity
+                style={[
+                  styles.logoutButton,
+                  {
+                    borderColor: '#dc2626' + '55',
+                    backgroundColor: isLight ? '#fef2f2' : 'rgba(220, 38, 38, 0.12)',
+                  },
+                ]}
+                onPress={handleLogout}
+                activeOpacity={0.75}
+              >
+                <Ionicons name="log-out-outline" size={20} color="#dc2626" />
+                <ThemedText style={styles.logoutButtonText}>Cerrar sesión</ThemedText>
               </TouchableOpacity>
-            ))}
+            </View>
           </View>
         </Animated.View>
-
-        {/* Botón de Logout */}
-        <Animated.View style={[styles.logoutContainer, { opacity: buttonOpacity }]}>
-          <TouchableOpacity
-            style={[styles.logoutButton, { borderColor: primaryColor }]}
-            onPress={handleLogout}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="log-out-outline" size={20} color={primaryColor} />
-            <ThemedText style={[styles.logoutButtonText, { color: primaryColor }]}>
-              Salir de la cuenta
-            </ThemedText>
-          </TouchableOpacity>
-        </Animated.View>
-        </View>
       </ScrollView>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  scrollView: {
+  scroll: {
     flex: 1,
     minHeight: 0,
     backgroundColor: 'transparent',
   },
-  content: {
-    padding: 20,
-    paddingTop: 25,
-    paddingBottom: 40,
-    gap: 20,
+  scrollContent: {
     flexGrow: 1,
   },
-  contentInner: {},
-  contentInnerDesktop: { maxWidth: 960, width: '100%', alignSelf: 'center' },
-  title: {
-    marginTop: 0,
-    marginBottom: 8,
+  body: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+  },
+  desktopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 24,
+    width: '100%',
+  },
+  mobileCol: {
+    width: '100%',
+    gap: 24,
+  },
+  colProfile: {
+    width: 320,
+    flexShrink: 0,
+    maxWidth: '100%',
+  },
+  colMenu: {
+    flex: 1,
+    minWidth: 0,
+    paddingTop: 4,
+  },
+  colMenuMobile: {
+    width: '100%',
+    marginTop: 4,
   },
   sectionTitle: {
     fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 12,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    marginBottom: 4,
   },
-  optionsSection: {
-    marginTop: 15,
+  sectionHint: {
+    fontSize: 14,
+    lineHeight: 20,
+    opacity: 0.65,
+    marginBottom: 16,
   },
-  // Profile Card
   profileCard: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 20,
+    paddingLeft: 18,
     borderWidth: 1,
-    borderColor: '#E0E0E0',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  cardAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 4,
+    borderTopLeftRadius: 16,
+    borderBottomLeftRadius: 16,
   },
   profileHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 18,
+    paddingLeft: 4,
+  },
+  avatarRing: {
+    padding: 3,
+    borderRadius: 44,
+    borderWidth: 2,
+    marginRight: 16,
   },
   avatar: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
+    width: 68,
+    height: 68,
+    borderRadius: 34,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: 16,
   },
   profileInfo: {
     flex: 1,
+    minWidth: 0,
+    gap: 6,
   },
   profileName: {
     fontSize: 20,
-    marginBottom: 4,
+    fontWeight: '800',
+    letterSpacing: -0.3,
   },
-  profileCargo: {
-    fontSize: 14,
-    opacity: 0.7,
-    marginBottom: 4,
+  profileNameDesktop: {
+    fontSize: 22,
   },
-  profileCode: {
+  profileUser: {
+    fontSize: 13,
+    opacity: 0.55,
+    marginTop: -2,
+  },
+  rolPill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    marginTop: 4,
+  },
+  rolPillText: {
     fontSize: 12,
-    opacity: 0.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
   profileDetails: {
-    gap: 12,
+    gap: 14,
     paddingTop: 16,
-    borderTopWidth: 1,
-    borderTopColor: '#F0F0F0',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingLeft: 4,
   },
   detailRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
-    marginBottom: 16,
+  },
+  detailIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 2,
   },
   detailContent: {
     flex: 1,
+    minWidth: 0,
   },
   detailLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    opacity: 0.6,
+    fontSize: 11,
+    fontWeight: '700',
+    opacity: 0.5,
     marginBottom: 4,
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
   },
   detailText: {
     fontSize: 15,
     fontWeight: '500',
-    color: '#1A1A1A',
+    lineHeight: 22,
   },
-  detailSubtext: {
-    fontSize: 12,
-    opacity: 0.7,
-    marginTop: 2,
+  menuGrid: {
+    width: '100%',
   },
-  // Menu Options
-  menuContainer: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-    overflow: 'hidden',
+  menuGridMobile: {
+    gap: 10,
   },
-  menuItem: {
+  menuGridDesktop: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F0F0F0',
-  },
-  menuItemLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 12,
-    flex: 1,
   },
-  menuItemText: {
-    fontSize: 16,
-    flex: 1,
+  menuTile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    gap: 12,
+    minHeight: 56,
   },
-  // Logout
-  logoutContainer: {
-    marginTop: 20,
-    paddingTop: 20,
+  menuTileDesktop: {
+    width: '47.5%',
+    flexGrow: 0,
+  },
+  menuTileFullWidth: {
+    width: '100%',
+    alignSelf: 'stretch',
+  },
+  menuTileIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  menuTileTextWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  menuTileTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  menuTileChevron: {
+    opacity: 0.45,
   },
   logoutButton: {
     flexDirection: 'row',
@@ -332,12 +452,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 14,
     paddingHorizontal: 20,
-    borderRadius: 8,
-    borderWidth: 2,
-    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 10,
+    marginTop: 20,
   },
   logoutButtonText: {
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
+    color: '#dc2626',
   },
 });

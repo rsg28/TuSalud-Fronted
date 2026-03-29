@@ -80,10 +80,14 @@ export default function VerCotizacionClienteScreen() {
     };
   }, [cotizacionId, obtenerCotizacion, obtenerItemsCotizacion, obtenerPedido]);
 
-  const puedeAprobarRechazar =
-    cotizacion?.creador_tipo !== 'CLIENTE' &&
-    cotizacion?.estado &&
-    ESTADOS_PENDIENTES_CLIENTE.includes(cotizacion.estado);
+  const esPendienteCliente =
+    !!cotizacion?.estado && ESTADOS_PENDIENTES_CLIENTE.includes(cotizacion.estado);
+  // Caso especial: si el propio cliente creó y envió la cotización (ENVIADA, creador_tipo=CLIENTE),
+  // no debe poder "aprobarse a sí mismo".
+  const esAutoEnviadaPorCliente =
+    cotizacion?.creador_tipo === 'CLIENTE' && cotizacion?.estado === 'ENVIADA';
+
+  const puedeAprobarRechazar = esPendienteCliente && !esAutoEnviadaPorCliente;
 
   const total = items.reduce((s, i) => s + i.precio_final * i.cantidad, 0);
 

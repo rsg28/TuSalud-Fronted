@@ -1,6 +1,6 @@
-import { StyleSheet, View, ScrollView, Animated, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, Animated } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 import { useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -40,6 +40,8 @@ export default function DetalleEmpresaScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const primaryColor = useThemeColor({}, 'primary');
+  const cardBackground = useThemeColor({}, 'cardBackground');
+  const borderSoft = useThemeColor({ light: '#E8E8E8' }, 'border');
   const [hasAnimated, setHasAnimated] = useState(false);
   const titleOpacity = useRef(new Animated.Value(0)).current;
 
@@ -97,34 +99,50 @@ export default function DetalleEmpresaScreen() {
 
   const InfoSection = ({ title, children }: { title: string; children: React.ReactNode }) => (
     <View style={styles.section}>
-      <ThemedText type="subtitle" style={styles.sectionTitle}>{title}</ThemedText>
-      <View style={styles.sectionContent}>{children}</View>
+      <ThemedText type="subtitle" style={[styles.sectionTitle, { color: primaryColor }]}>
+        {title}
+      </ThemedText>
+      <View
+        style={[
+          styles.sectionContent,
+          {
+            backgroundColor: cardBackground,
+            borderColor: borderSoft,
+            borderLeftWidth: 4,
+            borderLeftColor: primaryColor,
+          },
+        ]}
+      >
+        {children}
+      </View>
     </View>
   );
 
+  const rucLine = empresa.ruc ? `RUC: ${empresa.ruc}` : 'Sin RUC';
+
   return (
-    <ThemedView style={styles.container}>
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
-        <Animated.View style={{ opacity: titleOpacity }}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-              <Ionicons name="arrow-back" size={24} color={primaryColor} />
-            </TouchableOpacity>
+    <TuSaludScreenShell
+      title={empresa.razon_social || 'Empresa'}
+      headerSubtitle={<ThemedText style={styles.headerRuc}>{rucLine}</ThemedText>}
+      onBack={() => router.back()}
+    >
+      <Animated.View style={{ opacity: titleOpacity }}>
+        <View
+          style={[
+            styles.profileHeader,
+            {
+              backgroundColor: cardBackground,
+              borderColor: primaryColor + '22',
+              borderLeftWidth: 4,
+              borderLeftColor: primaryColor,
+            },
+          ]}
+        >
+          <View style={[styles.avatarContainer, { backgroundColor: primaryColor + '20' }]}>
+            <Ionicons name="business" size={40} color={primaryColor} />
           </View>
-          <View style={styles.profileHeader}>
-            <View style={[styles.avatarContainer, { backgroundColor: primaryColor + '20' }]}>
-              <Ionicons name="business" size={40} color={primaryColor} />
-            </View>
-            <View style={styles.profileInfo}>
-              <ThemedText type="title" style={styles.title}>
-                {empresa.razon_social || 'Empresa'}
-              </ThemedText>
-              <ThemedText style={styles.subtitle}>
-                {empresa.ruc ? `RUC: ${empresa.ruc}` : 'Sin RUC'}
-              </ThemedText>
-            </View>
-          </View>
-        </Animated.View>
+        </View>
+      </Animated.View>
 
         <View>
           <InfoSection title="Información General">
@@ -164,26 +182,20 @@ export default function DetalleEmpresaScreen() {
             <InfoRow label="Fecha Presentación Facturas" value={empresa.fecha_presentacion_facturas} icon="calendar" isLast />
           </InfoSection>
         </View>
-      </ScrollView>
-    </ThemedView>
+    </TuSaludScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollView: { flex: 1, backgroundColor: 'transparent' },
-  content: { padding: 20, paddingTop: 20, paddingBottom: 40 },
-  header: { marginBottom: 20 },
-  backButton: { padding: 8, marginLeft: -8 },
+  headerRuc: { fontSize: 14, opacity: 0.75 },
   profileHeader: {
-    flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#fff',
+    justifyContent: 'center',
     borderRadius: 16,
-    padding: 20,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
     marginBottom: 24,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
@@ -196,25 +208,18 @@ const styles = StyleSheet.create({
     borderRadius: 35,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: 16,
   },
-  profileInfo: { flex: 1 },
-  title: { fontSize: 22, fontWeight: '700', marginBottom: 4 },
-  subtitle: { fontSize: 14, opacity: 0.7 },
   section: { marginBottom: 20 },
-  sectionTitle: { 
-    fontSize: 16, 
-    fontWeight: '700', 
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
     marginBottom: 12,
-    color: '#1A1A1A',
     paddingHorizontal: 4,
   },
-  sectionContent: { 
-    backgroundColor: '#fff', 
-    borderRadius: 16, 
-    padding: 20, 
+  sectionContent: {
+    borderRadius: 16,
+    padding: 20,
     borderWidth: 1,
-    borderColor: '#E8E8E8',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
@@ -241,10 +246,9 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
-  infoValue: { 
-    fontSize: 15, 
+  infoValue: {
+    fontSize: 15,
     fontWeight: '500',
-    color: '#1A1A1A',
     lineHeight: 22,
   },
 });

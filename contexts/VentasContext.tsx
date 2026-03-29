@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
 import { useVentas } from '@/hooks/useVentas';
 
 type VentasContextType = ReturnType<typeof useVentas> & {
@@ -19,6 +19,21 @@ type VentasContextType = ReturnType<typeof useVentas> & {
   cerrarNotificacionFacturaCreada: () => void;
   datosImportadosPendientes: string | null;
   setDatosImportadosPendientes: (datos: string | null) => void;
+  /** Si el archivo importado contenía cotización y el usuario eligió agregarla al pedido */
+  incluirCotizacionDelArchivo: boolean;
+  setIncluirCotizacionDelArchivo: (v: boolean) => void;
+  /** Ítems de la cotización del archivo para la pantalla "Revisar cotización" (vista previa) */
+  previewCotizacionItems: Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }> | null;
+  setPreviewCotizacionItems: (v: Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }> | null) => void;
+  /** Exámenes del archivo que no se encontraron (para pantalla "Ver más") */
+  examenesNoEncontrados: string[] | null;
+  setExamenesNoEncontrados: (v: string[] | null) => void;
+  /**
+   * Tras crear un pedido como cliente, el tab «Realizar pedido» puede no recibir focus de nuevo;
+   * incrementar este contador fuerza un GET en ClientePacientes.
+   */
+  pedidosClienteListaVersion: number;
+  solicitarRefetchListaPedidosCliente: () => void;
 };
 
 const VentasContext = createContext<VentasContextType | undefined>(undefined);
@@ -34,6 +49,16 @@ export function VentasProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const [notificacionFacturaCreada, setNotificacionFacturaCreada] = useState(false);
   const [datosImportadosPendientes, setDatosImportadosPendientes] = useState<string | null>(null);
+  const [incluirCotizacionDelArchivo, setIncluirCotizacionDelArchivo] = useState(false);
+  const [previewCotizacionItems, setPreviewCotizacionItems] = useState<
+    Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }> | null
+  >(null);
+  const [examenesNoEncontrados, setExamenesNoEncontrados] = useState<string[] | null>(null);
+  const [pedidosClienteListaVersion, setPedidosClienteListaVersion] = useState(0);
+
+  const solicitarRefetchListaPedidosCliente = useCallback(() => {
+    setPedidosClienteListaVersion((n) => n + 1);
+  }, []);
 
   const mostrarNotificacionAprobacion = (pedidoNumero: string) => {
     setNotificacionCotizacionAprobada({ pedidoNumero });
@@ -80,6 +105,14 @@ export function VentasProvider({ children }: { children: ReactNode }) {
         cerrarNotificacionFacturaCreada,
         datosImportadosPendientes,
         setDatosImportadosPendientes,
+        incluirCotizacionDelArchivo,
+        setIncluirCotizacionDelArchivo,
+        previewCotizacionItems,
+        setPreviewCotizacionItems,
+        examenesNoEncontrados,
+        setExamenesNoEncontrados,
+        pedidosClienteListaVersion,
+        solicitarRefetchListaPedidosCliente,
       }}
     >
       {children}

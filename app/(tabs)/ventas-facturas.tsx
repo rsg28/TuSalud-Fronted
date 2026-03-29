@@ -1,15 +1,12 @@
-import { StyleSheet, View } from 'react-native';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { StyleSheet, View, TouchableOpacity } from 'react-native';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { VentasFacturas } from '@/components/ventas/VentasFacturas';
 import { Notification } from '@/components/notification';
 import { useVentasContext } from '@/contexts/VentasContext';
-import { TouchableOpacity } from 'react-native';
 import { getSafeContentPaddingTop } from '@/constants/layout';
-import { useIsDesktop } from '@/hooks/use-is-web';
 
 export default function VentasFacturasScreen() {
-  const isDesktop = useIsDesktop();
   const {
     notificacionCotizacionAprobada,
     cerrarNotificacionAprobacion,
@@ -18,11 +15,10 @@ export default function VentasFacturasScreen() {
   } = useVentasContext();
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+    <TuSaludTabScaffold maxContentWidth={960}>
       {notificacionCotizacionAprobada && (
         <TouchableOpacity
-          style={styles.notificationWrapper}
+          style={[styles.notificationWrapper, { top: getSafeContentPaddingTop() }]}
           onPress={cerrarNotificacionAprobacion}
           activeOpacity={1}
         >
@@ -53,32 +49,21 @@ export default function VentasFacturasScreen() {
           />
         </TouchableOpacity>
       )}
-      <View style={styles.header}>
-        <ThemedText type="title" style={styles.title}>Facturas</ThemedText>
-        <ThemedText style={styles.subtitle}>Crear y gestionar facturas</ThemedText>
-      </View>
+      <TuSaludTabScreenHeader title="Facturas" subtitle="Crear y gestionar facturas" />
       <View style={styles.content}>
         <VentasFacturas />
       </View>
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   notificationWrapper: {
     position: 'absolute',
-    top: 60,
     left: 20,
     right: 20,
     zIndex: 1000,
     alignItems: 'center',
   },
-  header: { paddingHorizontal: 20, paddingTop: getSafeContentPaddingTop(), paddingBottom: 16 },
-  title: { marginBottom: 4 },
-  subtitle: { fontSize: 14, opacity: 0.7 },
   content: { flex: 1, paddingHorizontal: 20 },
 });

@@ -147,7 +147,7 @@ export function Notification({
 
 const styles = StyleSheet.create({
   card: {
-    width: 330,
+    width: 480,
     minHeight: 80,
     borderRadius: 8,
     padding: 10,

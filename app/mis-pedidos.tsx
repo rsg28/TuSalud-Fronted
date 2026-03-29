@@ -13,7 +13,7 @@ import {
   Pressable,
 } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import { usePedidos } from '@/hooks/usePedidos';
@@ -104,22 +104,14 @@ export default function MisPedidosScreen() {
   }, [modalRechazar, mensajeRechazo, actualizarEstado, recargar]);
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <ThemedText type="title" style={styles.title}>
-          Mis Pedidos
-        </ThemedText>
-      </View>
-
-      {loading ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="large" color={primaryColor} />
-        </View>
-      ) : (
-        <ScrollView
+    <>
+      <TuSaludScreenShell title="Mis Pedidos" onBack={() => router.back()} scroll={false}>
+        {loading ? (
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={primaryColor} />
+          </View>
+        ) : (
+          <ScrollView
           style={styles.scroll}
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
@@ -193,10 +185,10 @@ export default function MisPedidosScreen() {
               </TouchableOpacity>
             ))
           )}
-        </ScrollView>
-      )}
+          </ScrollView>
+        )}
+      </TuSaludScreenShell>
 
-      {/* Modal rechazar con motivo */}
       <Modal
         visible={modalRechazar !== null}
         transparent
@@ -243,22 +235,11 @@ export default function MisPedidosScreen() {
           </Pressable>
         </Pressable>
       </Modal>
-    </ThemedView>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 60,
-    paddingBottom: 16,
-    gap: 12,
-  },
-  backBtn: { padding: 4 },
-  title: { flex: 1 },
   loadingWrap: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   scroll: { flex: 1 },
   content: { paddingHorizontal: 20, paddingBottom: 40 },

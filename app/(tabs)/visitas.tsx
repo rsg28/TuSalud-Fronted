@@ -1,10 +1,10 @@
 import { StyleSheet, View, ScrollView, Animated, TouchableOpacity, TextInput } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useRef, useState, useCallback, useMemo } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useThemeColor } from '@/hooks/use-theme-color';
-import { useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
 
 type Visita = {
@@ -18,9 +18,7 @@ type Visita = {
 
 export default function VisitasScreen() {
   const primaryColor = useThemeColor({}, 'primary');
-  const accentColor = useThemeColor({}, 'accent');
-  const isDesktop = useIsDesktop();
-  
+
   // Animaciones de aparición
   const titleOpacity = useRef(new Animated.Value(0)).current;
   const contentOpacity = useRef(new Animated.Value(0)).current;
@@ -245,17 +243,13 @@ export default function VisitasScreen() {
   );
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+    <TuSaludTabScaffold maxContentWidth={960}>
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
         <Animated.View style={{ opacity: titleOpacity }}>
-          <ThemedText type="title" style={styles.title}>
-            Visitas
-          </ThemedText>
+          <TuSaludTabScreenHeader title="Visitas" subtitle="Historial y próximas visitas" />
         </Animated.View>
 
-        {/* Barra de búsqueda */}
-        <Animated.View style={{ opacity: contentOpacity }}>
+        <Animated.View style={[styles.scrollInner, { opacity: contentOpacity }]}>
           <View style={styles.searchContainer}>
             <Ionicons name="search-outline" size={20} color="#999" style={styles.searchIcon} />
             <TextInput
@@ -297,10 +291,7 @@ export default function VisitasScreen() {
               </TouchableOpacity>
             ))}
           </View>
-        </Animated.View>
 
-        {/* Lista de visitas */}
-        <Animated.View style={{ opacity: contentOpacity }}>
           <View style={styles.visitasList}>
             {visitasFiltradasYOrdenadas.length > 0 ? (
               visitasFiltradasYOrdenadas.map(renderVisita)
@@ -317,30 +308,23 @@ export default function VisitasScreen() {
           </View>
         </Animated.View>
       </ScrollView>
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   scrollView: {
     flex: 1,
     backgroundColor: 'transparent',
   },
   content: {
-    padding: 20,
-    paddingTop: 80,
+    paddingTop: 0,
     gap: 20,
     paddingBottom: 40,
   },
-  title: {
-    marginTop: 0,
-    marginBottom: 8,
+  scrollInner: {
+    paddingHorizontal: 20,
+    gap: 16,
   },
   searchContainer: {
     flexDirection: 'row',

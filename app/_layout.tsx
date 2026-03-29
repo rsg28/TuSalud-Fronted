@@ -2,6 +2,7 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, StyleSheet, Platform } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import 'react-native-reanimated';
 
 import { Colors } from '@/constants/theme';
@@ -35,6 +36,7 @@ export default function RootLayout() {
   };
 
   return (
+    <SafeAreaProvider>
     <UserProvider>
       <VentasProvider>
       <View style={[styles.container, styles.containerWeb, { backgroundColor }]}>
@@ -112,6 +114,7 @@ export default function RootLayout() {
       </View>
     </VentasProvider>
     </UserProvider>
+    </SafeAreaProvider>
   );
 }
 

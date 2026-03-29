@@ -78,8 +78,13 @@ export default function RegistroScreen() {
       return;
     }
 
-    if (password.length < 6) {
-      Alert.alert('Error', 'La contraseña debe tener al menos 6 caracteres');
+    // Reglas de contraseña segura: mínimo 8 caracteres, al menos un número y un símbolo
+    const passwordRegex = /^(?=.*\d)(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
+    if (!passwordRegex.test(password)) {
+      Alert.alert(
+        'Contraseña insegura',
+        'La contraseña debe tener al menos 8 caracteres, incluir al menos un número y un símbolo.'
+      );
       return;
     }
 

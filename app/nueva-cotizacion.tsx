@@ -128,6 +128,9 @@ export default function NuevaCotizacionScreen() {
   const [listaPedidos, setListaPedidos] = useState<PedidoListItem[]>([]);
   const [loadingInicial, setLoadingInicial] = useState(true);
   const [loadingDetallePedido, setLoadingDetallePedido] = useState(false);
+  const [notasAlManager, setNotasAlManager] = useState('');
+  const [enviandoAlManager, setEnviandoAlManager] = useState(false);
+  const [enviandoAlCliente, setEnviandoAlCliente] = useState(false);
 
   /** Mapear respuesta API a formato de lista (sin examenes; se cargan al seleccionar). */
   const mapApiPedidoToListItem = useCallback((p: PedidoApi): PedidoListItem => ({
@@ -151,7 +154,7 @@ export default function NuevaCotizacionScreen() {
         if (cancelled) return;
         setListaPedidos((pedidosRes.pedidos ?? []).map(mapApiPedidoToListItem));
         if (desdeCliente && user?.id) {
-          const emp = await getEmpresaUsuario(user.id).catch(() => null);
+          const emp = await getEmpresaUsuario().catch(() => null);
           if (!cancelled) setEmpresaUsuario(emp);
         }
       } catch {
@@ -382,6 +385,18 @@ export default function NuevaCotizacionScreen() {
     }));
   };
 
+  /** Si algún precio final se desvía más del 20% del precio base, el vendedor debe enviar al manager. */
+  const requiereAprobacionManager = useMemo(() => {
+    if (!pedido?.examenes) return false;
+    return pedido.examenes.some((e) => {
+      const base = e.precio_base ?? 0;
+      const final = preciosEditados[e.id] ?? base;
+      if (base === 0) return false; // Sin base no hay variación porcentual → no exigir manager
+      const variacion = Math.abs(final - base) / base;
+      return variacion > 0.2;
+    });
+  }, [pedido?.examenes, preciosEditados]);
+
   /** Guardar cambios: crea o actualiza en la API como BORRADOR y redirige a la tab de cotizaciones */
   const handleGuardarCambios = async () => {
     if (!pedido) return;
@@ -411,11 +426,12 @@ export default function NuevaCotizacionScreen() {
     }
   };
 
-  /** Check: crea o actualiza en la API y marca estado "enviado al manager", luego redirige a la tab de cotizaciones */
-  const handleCheck = async () => {
+  /** Enviar al manager: crea/actualiza items y marca estado ENVIADA_AL_MANAGER con notas (solo si requiereAprobacionManager). */
+  const handleEnviarAlManager = async () => {
     if (!pedido || desdeCliente) return;
     const items = buildItems();
     if (items.length === 0) return;
+    setEnviandoAlManager(true);
     try {
       let cotId: number | null = null;
       if (cotizacionExistente && cotizacionExistente.estado === 'BORRADOR') {
@@ -439,11 +455,55 @@ export default function NuevaCotizacionScreen() {
         }
       }
       if (cotId) {
-        await actualizarCotizacionApi(cotId, { estado: 'ENVIADA_AL_MANAGER' });
+        await actualizarCotizacionApi(cotId, {
+          estado: 'ENVIADA_AL_MANAGER',
+          notas_manager: notasAlManager.trim() || undefined,
+        });
         goToTabCotizaciones();
       }
     } catch {
       // Error ya mostrado por useCotizaciones
+    } finally {
+      setEnviandoAlManager(false);
+    }
+  };
+
+  /** Enviar directo al cliente: crea/actualiza items y marca estado ENVIADA_AL_CLIENTE (sin pasar por manager). */
+  const handleEnviarAlCliente = async () => {
+    if (!pedido || desdeCliente) return;
+    const items = buildItems();
+    if (items.length === 0) return;
+    setEnviandoAlCliente(true);
+    try {
+      let cotId: number | null = null;
+      if (cotizacionExistente && cotizacionExistente.estado === 'BORRADOR') {
+        await actualizarCotizacionApi(cotizacionExistente.id, { items });
+        cotId = cotizacionExistente.id;
+      } else {
+        if (cotizacionBaseIdParam) {
+          const cot = await crearCotizacionComplementaria({
+            pedido_id: pedido.id,
+            cotizacion_base_id: cotizacionBaseIdParam,
+            items,
+          });
+          cotId = cot?.id ?? null;
+        } else {
+          const cot = await crearCotizacionApi({
+            pedido_id: pedido.id,
+            creador_tipo: 'VENDEDOR',
+            items,
+          });
+          cotId = cot?.id ?? null;
+        }
+      }
+      if (cotId) {
+        await actualizarCotizacionApi(cotId, { estado: 'ENVIADA_AL_CLIENTE' });
+        goToTabCotizaciones();
+      }
+    } catch {
+      // Error ya mostrado por useCotizaciones
+    } finally {
+      setEnviandoAlCliente(false);
     }
   };
 
@@ -877,6 +937,20 @@ export default function NuevaCotizacionScreen() {
 
       {pedidoSeleccionado && (
         <View style={[styles.footer, { borderTopColor: primaryColor + '15' }]}>
+          {!desdeCliente && requiereAprobacionManager && (
+            <View style={[styles.notasManagerWrap, { borderColor: primaryColor + '30' }]}>
+              <ThemedText style={[styles.notasManagerLabel, { color: primaryColor }]}>Notas al manager (opcional)</ThemedText>
+              <TextInput
+                style={[styles.notasManagerInput, { borderColor: primaryColor + '40' }]}
+                placeholder="Ej: Descuento por volumen acordado con el cliente"
+                placeholderTextColor="#999"
+                value={notasAlManager}
+                onChangeText={setNotasAlManager}
+                multiline
+                numberOfLines={2}
+              />
+            </View>
+          )}
           <View style={styles.footerActions}>
             <TouchableOpacity
               style={[
@@ -895,12 +969,36 @@ export default function NuevaCotizacionScreen() {
             >
               <Ionicons name="save-outline" size={26} color={primaryColor} />
             </TouchableOpacity>
-            {!desdeCliente && (
+            {!desdeCliente && requiereAprobacionManager && (
               <TouchableOpacity
-                style={[styles.btnFooter, styles.btnFooterIcon, styles.btnCrear, { backgroundColor: primaryColor }]}
-                onPress={handleCheck}
+                style={[styles.btnFooter, styles.btnFooterText, styles.btnCrear, { backgroundColor: primaryColor }]}
+                onPress={handleEnviarAlManager}
+                disabled={enviandoAlManager}
               >
-                <Ionicons name="checkmark-circle" size={26} color="#fff" />
+                {enviandoAlManager ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <Ionicons name="person" size={20} color="#fff" />
+                    <ThemedText style={styles.btnCrearText}>Enviar al manager</ThemedText>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
+            {!desdeCliente && !requiereAprobacionManager && (
+              <TouchableOpacity
+                style={[styles.btnFooter, styles.btnFooterText, styles.btnCrear, { backgroundColor: primaryColor }]}
+                onPress={handleEnviarAlCliente}
+                disabled={enviandoAlCliente}
+              >
+                {enviandoAlCliente ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <Ionicons name="send" size={20} color="#fff" />
+                    <ThemedText style={styles.btnCrearText}>Enviar al cliente</ThemedText>
+                  </>
+                )}
               </TouchableOpacity>
             )}
           </View>
@@ -1183,6 +1281,25 @@ const styles = StyleSheet.create({
     padding: 16,
     paddingBottom: Platform.OS === 'ios' ? 36 : 24,
     borderTopWidth: 1,
+  },
+  notasManagerWrap: {
+    marginBottom: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+  },
+  notasManagerLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+  notasManagerInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    minHeight: 56,
+    textAlignVertical: 'top',
   },
   footerActions: {
     flexDirection: 'row',

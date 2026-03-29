@@ -230,10 +230,6 @@ export default function DetallePedidoScreen() {
   const necesitaFactura =
     (pedido.estado === 'COTIZACION_APROBADA' || pedido.estado === 'FALTA_PAGO_FACTURA') &&
     !pedido.factura_id;
-
-  const puedeAgregarExamenesAdicionales =
-    !!pedido.cotizacion_id &&
-    (pedido.estado === 'COTIZACION_APROBADA' || pedido.estado === 'FALTA_PAGO_FACTURA' || pedido.estado === 'FACTURADO' || pedido.estado === 'COMPLETADO');
   const handleGenerarCotizacion = () => {
     router.push({ pathname: '/nueva-cotizacion', params: { pedidoId: String(pedido.id) } });
   };
@@ -241,18 +237,6 @@ export default function DetallePedidoScreen() {
   const handleIrAFacturas = () => {
     setPedidoIdParaFacturar(pedido.id);
     router.push('/nueva-factura');
-  };
-
-  const handleAgregarExamenesAdicionales = () => {
-    if (!cotizacionBase) return;
-    router.push({
-      pathname: '/agregar-examenes-adicionales',
-      params: {
-        pedidoId: String(pedido.id),
-        cotizacionBaseId: String(cotizacionBase.id),
-        ...(isCliente ? { desdeCliente: '1' } : {}),
-      },
-    });
   };
 
   return (
@@ -393,22 +377,6 @@ export default function DetallePedidoScreen() {
           </View>
         )}
 
-        {/* Agregar exámenes adicionales: solo cliente cuando hay cotización aprobada */}
-        {isCliente && puedeAgregarExamenesAdicionales && cotizacionBase && (
-          <View style={styles.actions}>
-            <TouchableOpacity
-              style={[styles.btnAction, styles.btnActionSecondary, { borderColor: primaryColor }]}
-              onPress={handleAgregarExamenesAdicionales}
-            >
-              <Ionicons name="add-circle-outline" size={22} color={primaryColor} />
-              <ThemedText style={[styles.btnActionTextSecondary, { color: primaryColor }]}>
-                Agregar exámenes adicionales
-              </ThemedText>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Composición del pedido */}
         <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
           <ThemedText style={styles.sectionTitle}>Composición del pedido</ThemedText>
           <View style={styles.composicionRow}>
@@ -441,22 +409,41 @@ export default function DetallePedidoScreen() {
           <ThemedText style={styles.sectionTitle}>Solicitudes del cliente</ThemedText>
           {isCliente && pedido && pedido.estado !== 'CANCELADO' && (() => {
             const tieneSolicitudPendiente = solicitudes.some((s) => s.estado === 'PENDIENTE');
+            const tieneFactura = !!pedido.factura_id;
+            const deshabilitado = tieneSolicitudPendiente || tieneFactura;
             return (
-              <TouchableOpacity
-                style={[
-                  styles.btnSolicitarAgregar,
-                  { borderColor: primaryColor, backgroundColor: primaryColor + '12' },
-                  tieneSolicitudPendiente && styles.btnSolicitarAgregarDisabled,
-                ]}
-                onPress={tieneSolicitudPendiente ? undefined : () => router.push({ pathname: '/solicitar-agregar-examenes', params: { id: String(pedido.id) } })}
-                activeOpacity={0.8}
-                disabled={tieneSolicitudPendiente}
-              >
-                <Ionicons name="add-circle-outline" size={22} color={primaryColor} />
-                <ThemedText style={[styles.btnSolicitarAgregarText, { color: primaryColor }]}>
-                  {tieneSolicitudPendiente ? 'Hay una solicitud pendiente' : 'Solicitar agregar exámenes'}
-                </ThemedText>
-              </TouchableOpacity>
+              <>
+                <TouchableOpacity
+                  style={[
+                    styles.btnSolicitarAgregar,
+                    { borderColor: primaryColor, backgroundColor: primaryColor + '12' },
+                    deshabilitado && styles.btnSolicitarAgregarDisabled,
+                  ]}
+                  onPress={
+                    deshabilitado
+                      ? undefined
+                      : () =>
+                          router.push({
+                            pathname: '/solicitar-agregar-examenes',
+                            params: { id: String(pedido.id) },
+                          })
+                  }
+                  activeOpacity={deshabilitado ? 1 : 0.8}
+                  disabled={deshabilitado}
+                >
+                  <Ionicons name="add-circle-outline" size={22} color={primaryColor} />
+                  <ThemedText style={[styles.btnSolicitarAgregarText, { color: primaryColor }]}>
+                    {tieneSolicitudPendiente
+                      ? 'Hay una solicitud pendiente'
+                      : 'Solicitar agregar exámenes'}
+                  </ThemedText>
+                </TouchableOpacity>
+                {tieneFactura && (
+                  <ThemedText style={styles.mensajeAgregarDeshabilitado}>
+                    Factura ya creada. Si desea más exámenes, genere otro pedido.
+                  </ThemedText>
+                )}
+              </>
             );
           })()}
           {solicitudes.length === 0 ? (
@@ -767,6 +754,16 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   btnActionTextSecondary: { fontWeight: '600', fontSize: 16 },
+  btnActionDisabled: {
+    borderColor: '#d1d5db',
+    backgroundColor: '#f3f4f6',
+  },
+  mensajeAgregarDeshabilitado: {
+    marginTop: 6,
+    fontSize: 13,
+    color: '#b91c1c',
+    textAlign: 'center',
+  },
   composicionRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -840,6 +837,13 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   btnSolicitarAgregarDisabled: { opacity: 0.5 },
+  mensajeAgregarDeshabilitado: {
+    marginTop: -8,
+    marginBottom: 12,
+    fontSize: 13,
+    color: '#b91c1c',
+    textAlign: 'center',
+  },
   btnSolicitarAgregarText: { fontSize: 15, fontWeight: '600' },
   solicitudRow: {
     flexDirection: 'row',

@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
 import { StyleSheet, View, TouchableOpacity, ScrollView } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -11,14 +12,11 @@ import { VentasFacturas } from '@/components/ventas/VentasFacturas';
 import { Notification } from '@/components/notification';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { getSafeContentPaddingTop } from '@/constants/layout';
-import { useIsDesktop } from '@/hooks/use-is-web';
-
 type TabVentas = 'pedidos' | 'cotizaciones' | 'facturas';
 
 export default function VentasScreen() {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
-  const isDesktop = useIsDesktop();
   const [activeTab, setActiveTab] = useState<TabVentas>('pedidos');
   const {
     notificacionCotizacionAprobada,
@@ -40,11 +38,10 @@ export default function VentasScreen() {
   ];
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+    <TuSaludTabScaffold maxContentWidth={960}>
       {notificacionCotizacionAprobada && (
         <TouchableOpacity
-          style={styles.notificationWrapper}
+          style={[styles.notificationWrapper, { top: getSafeContentPaddingTop() }]}
           onPress={() => {
             setActiveTab('facturas');
             cerrarNotificacionAprobacion();
@@ -62,10 +59,7 @@ export default function VentasScreen() {
           />
         </TouchableOpacity>
       )}
-      <View style={styles.header}>
-        <ThemedText type="title" style={styles.title}>Ventas</ThemedText>
-        <ThemedText style={styles.subtitle}>Gestiona pedidos, cotizaciones y facturas</ThemedText>
-      </View>
+      <TuSaludTabScreenHeader title="Ventas" subtitle="Pedidos, cotizaciones y facturas" />
 
       <View style={[styles.tabsRow, { borderColor: primaryColor + '30' }]}>
         {tabs.map((tab) => (
@@ -102,26 +96,18 @@ export default function VentasScreen() {
         {activeTab === 'cotizaciones' && <CotizacionesView rol="vendedor" />}
         {activeTab === 'facturas' && <VentasFacturas />}
       </View>
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   notificationWrapper: {
     position: 'absolute',
-    top: getSafeContentPaddingTop(),
     left: 20,
     right: 20,
     zIndex: 1000,
     alignItems: 'center',
   },
-  header: { paddingHorizontal: 20, paddingTop: getSafeContentPaddingTop(), paddingBottom: 16 },
-  title: { marginBottom: 4 },
-  subtitle: { fontSize: 14, opacity: 0.7 },
   tabsRow: {
     flexDirection: 'row',
     marginHorizontal: 20,

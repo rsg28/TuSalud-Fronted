@@ -1,10 +1,10 @@
 import { StyleSheet, View, ScrollView, Animated, TouchableOpacity, TextInput } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
+import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useThemeColor } from '@/hooks/use-theme-color';
-import { useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
 
 type ExamenCliente = {
@@ -17,8 +17,6 @@ type ExamenCliente = {
 
 export default function MisExamenesScreen() {
   const primaryColor = useThemeColor({}, 'primary');
-  const isDesktop = useIsDesktop();
-  
   // Animaciones de aparición
   const titleOpacity = useRef(new Animated.Value(0)).current;
   const contentOpacity = useRef(new Animated.Value(0)).current;
@@ -104,17 +102,13 @@ export default function MisExamenesScreen() {
   );
 
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
+    <TuSaludTabScaffold maxContentWidth={960}>
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
         <Animated.View style={{ opacity: titleOpacity }}>
-          <ThemedText type="title" style={styles.title}>
-            Resultados
-          </ThemedText>
+          <TuSaludTabScreenHeader title="Resultados" subtitle="Exámenes realizados y resultados" />
         </Animated.View>
 
-        <Animated.View style={{ opacity: contentOpacity }}>
-          {/* Barra de búsqueda */}
+        <Animated.View style={[styles.scrollInner, { opacity: contentOpacity }]}>
           <View style={styles.searchContainer}>
             <Ionicons name="search-outline" size={20} color="#999" style={styles.searchIcon} />
             <TextInput
@@ -131,7 +125,6 @@ export default function MisExamenesScreen() {
             )}
           </View>
 
-          {/* Lista de exámenes */}
           <View style={styles.listContainer}>
             {filteredExamenes.length > 0 ? (
               filteredExamenes.map(renderExamenCliente)
@@ -146,30 +139,23 @@ export default function MisExamenesScreen() {
           </View>
         </Animated.View>
       </ScrollView>
-      </View>
-    </ThemedView>
+    </TuSaludTabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  inner: { flex: 1 },
-  innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   scrollView: {
     flex: 1,
     backgroundColor: 'transparent',
   },
   content: {
-    padding: 20,
-    paddingTop: 80,
+    paddingTop: 0,
     gap: 20,
     paddingBottom: 40,
   },
-  title: {
-    marginTop: 0,
-    marginBottom: 8,
+  scrollInner: {
+    paddingHorizontal: 20,
+    gap: 16,
   },
   searchContainer: {
     flexDirection: 'row',
