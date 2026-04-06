@@ -26,6 +26,8 @@ export interface EmpleadoParseado {
   perfil_nombre?: string;
   /** Tipo de EMO marcada (PREOC/ANUAL/RETIRO/VISITA) cuando el archivo tiene formato EMO. */
   emo_tipo?: string;
+  /** True si en la fila había más de una columna PREOC/ANual/Retiro/Visita con marca; `emo_tipo` es el elegido (el de la izquierda). */
+  emo_multiples_tipos_marcados?: boolean;
   /** Nombres de exámenes leídos del archivo (sin resolver a IDs). Pueden no existir en la base de datos. */
   nombres_examenes?: string[];
   /** Cotización propia de la empresa: precio por examen (cuando hay columnas Examen 1/Precio 1, etc.). */
@@ -52,6 +54,38 @@ export interface ResultadoParseoEmpleados {
   filaEncabezado: number;
   /** Mensajes de advertencia o error */
   mensajes: string[];
+  /** Filas omitidas por DNI repetido (se conserva la primera aparición). */
+  duplicados_dni_omitidos?: { dni: string; nombre_omitido: string }[];
+}
+
+/**
+ * Clave estable para detectar el mismo documento (solo dígitos; 8+ ⇒ primeros 8, alineado con validación RENIEC).
+ */
+export function claveDniParaDedupImport(raw: string): string | null {
+  const d = String(raw ?? '').replace(/\D/g, '');
+  if (d.length < 7) return null;
+  return d.length >= 8 ? d.slice(0, 8) : d;
+}
+
+function deduplicarEmpleadosPorDniParseo(empleados: EmpleadoParseado[]): {
+  empleados: EmpleadoParseado[];
+  duplicados: { dni: string; nombre_omitido: string }[];
+} {
+  const seen = new Set<string>();
+  const duplicados: { dni: string; nombre_omitido: string }[] = [];
+  const out: EmpleadoParseado[] = [];
+  for (const e of empleados) {
+    const k = claveDniParaDedupImport(e.dni);
+    if (k) {
+      if (seen.has(k)) {
+        duplicados.push({ dni: e.dni, nombre_omitido: e.nombre_completo });
+        continue;
+      }
+      seen.add(k);
+    }
+    out.push(e);
+  }
+  return { empleados: out, duplicados };
 }
 
 /** Campo del sistema al que se asigna cada columna del archivo (mapeo explícito). */
@@ -68,6 +102,8 @@ export type CampoMapeo =
   | 'emo_anual'
   | 'emo_retiro'
   | 'emo_visita'
+  /** Una sola columna con texto PREOC, Anual, Retiro o Visita (plantillas sin casillas X). */
+  | 'emo_tipo_literal'
   | 'evaluaciones_adicionales';
 
 export const CAMPO_MAPEO_OPCIONES: { value: CampoMapeo; label: string }[] = [
@@ -83,6 +119,7 @@ export const CAMPO_MAPEO_OPCIONES: { value: CampoMapeo; label: string }[] = [
   { value: 'emo_anual', label: 'EMO — Anual' },
   { value: 'emo_retiro', label: 'EMO — Retiro' },
   { value: 'emo_visita', label: 'EMO — Visita' },
+  { value: 'emo_tipo_literal', label: 'EMO — Tipo en texto (PREOC, Anual…)' },
   { value: 'evaluaciones_adicionales', label: 'Evaluaciones adicionales' },
 ];
 
@@ -91,6 +128,8 @@ export interface ParseEmpleadosOpciones {
   mapeoPorColumna?: Record<number, CampoMapeo>;
   /** Índice 0-based dentro de `lineasNoVacias` donde está la fila de encabezados (obligatorio con `mapeoPorColumna`). */
   filaEncabezadoEnLineasNoVacias?: number;
+  /** Fusión de dos filas de cabecera (plantilla EMO con subcolumnas PREOC/ANUAL…). */
+  fusionarEncabezadoConSiguiente?: boolean;
 }
 
 export type VistaPreviaImportacion =
@@ -102,7 +141,10 @@ export type VistaPreviaImportacion =
       muestras: string[][];
       /** Una sugerencia por columna (mismo orden que encabezados). */
       sugerencias: CampoMapeo[];
+      /** Índice 0-based en `lineasNoVacias` de la primera fila de cabecera de tabla. */
       filaEncabezadoEnLineasNoVacias: number;
+      /** Si true, la fila siguiente es subcabecera EMO (PREOC/ANUAL/…) y se fusiona al parsear. */
+      fusionarEncabezadoConSiguiente?: boolean;
     }
   | { ok: false; mensaje: string };
 
@@ -127,9 +169,17 @@ const KEYWORDS_AREA = ['area', 'areas', 'departamento', 'depto', 'oficina', 'ger
 const KEYWORDS_EXAMEN = ['examen', 'examenes', 'exámenes', 'tipo de examen', 'tipo examen', 'estudio', 'estudios', 'laboratorio', 'prueba', 'pruebas'];
 const KEYWORDS_PRECIO = ['precio', 'precio unitario', 'monto', 'costo', 'valor', 'cotizacion', 'cotización', 'price', 'precio total', 'total', 'importe', 'tarifa'];
 const KEYWORDS_PERFIL = ['perfil'];
+/** Columna índice / correlativo (sin datos útiles). */
+const KEYWORDS_COL_NUM = ['n°', 'nº', 'nro', 'nro.', 'num', 'numero', 'número', '#', 'item'];
+/**
+ * Encabezados típicos de la columna «evaluaciones adicionales / condicionales» (mayúsculas/minúsculas da igual).
+ * El parser solo extrae texto; la comprobación de que cada nombre existe en el catálogo de la sede la hace
+ * la pantalla de pedido llamando a `/api/precios/buscar` y asignando solo coincidencias exactas (normalizadas).
+ */
 const KEYWORDS_ADICIONALES = [
   'evaluaciones adicionales',
   'evaluaciones adicionales / condicionales',
+  'evaluaciones adicionales condicionales',
   'condicionales',
   'examenes adicionales',
   'exámenes adicionales',
@@ -137,8 +187,66 @@ const KEYWORDS_ADICIONALES = [
 ];
 const KEYWORDS_EMO_PREOC = ['preoc', 'preoc.', 'preocupacional', 'pre ingreso', 'preingreso'];
 const KEYWORDS_EMO_ANUAL = ['anual', 'periódica', 'periodica', 'anual.'];
+/** Encabezado de columna donde cada fila trae el tipo EMO como texto (no columna con marca X). */
+const KEYWORDS_EMO_TIPO_LITERAL = [
+  'tipo emo',
+  'tipo emoe',
+  'emo tipo',
+  'tipo de emo',
+  't emo',
+  'evaluacion tipo',
+  'evaluación tipo',
+  'tipo evaluacion',
+  'tipo evaluación',
+  'tipo evaluacion ocupacional',
+  'tipo evaluación ocupacional',
+];
 const KEYWORDS_EMO_RETIRO = ['retiro', 'retiro.', 'egreso', 'salida', 'retiro/'];
 const KEYWORDS_EMO_VISITA = ['visita', 'visita.', 'evento'];
+
+/**
+ * Divide una línea de importación respetando comillas (RFC 4180).
+ * Con tabulador, cada columna es un campo (Excel exporta TSV).
+ */
+export function splitImportLine(line: string, delim: string): string[] {
+  if (!line.length) return [];
+  if (delim === '\t') {
+    return line.split('\t').map((c) => c.trim());
+  }
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (!inQuotes && ch === delim) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/**
+ * Alinea filas con el encabezado: rellena vacíos al final.
+ * No trunca si la fila tiene **más** columnas que el encabezado (tabs extra); truncar perdía PREOC/X al final en filas largas.
+ */
+function padCeldasHasta(celdas: string[], numColumnas: number): string[] {
+  if (numColumnas <= 0) return celdas;
+  const need = Math.max(numColumnas, celdas.length);
+  const out = celdas.slice(0, need);
+  while (out.length < need) out.push('');
+  return out;
+}
 
 function tokenizarEncabezado(celdaNorm: string): string[] {
   return (celdaNorm || '')
@@ -160,6 +268,71 @@ function celdaCoincideConKeywords(celdaNorm: string, keywords: string[]): boolea
   });
 }
 
+/** Encabezado de columna de perfil EMO (debe ir antes que «nombre» del paciente: evita «Nombre del perfil» → nombre_completo). */
+function encabezadoEsColumnaPerfilEmo(celdaNorm: string): boolean {
+  return (
+    celdaCoincideConKeywords(celdaNorm, KEYWORDS_PERFIL) ||
+    (celdaNorm.includes('segun') && celdaNorm.includes('cotizacion')) ||
+    (celdaNorm.startsWith('(') && celdaNorm.includes('cotizacion'))
+  );
+}
+
+type EmoTipoParser = 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA';
+
+/** Interpreta celdas tipo «PREOC», «Preocupacional», «Anual», etc. (plantillas sin marca en casilla). */
+function parsearTipoEmoDesdeTexto(valor: string): EmoTipoParser | null {
+  const raw = (valor ?? '').trim();
+  if (!raw) return null;
+  const n = normalizarTexto(raw).replace(/\./g, ' ');
+  if (n.includes('preoc') || n.includes('preocup') || n.includes('pre ingreso') || n.includes('preingreso'))
+    return 'PREOC';
+  if (n.includes('anual') || n.includes('period')) return 'ANUAL';
+  if (n.includes('retiro') || n.includes('egreso')) return 'RETIRO';
+  if (n.includes('visita') || n.includes('reintegro') || n.includes('seguimiento')) return 'VISITA';
+  return null;
+}
+
+type LineaNoVacia = { linea: string; index: number };
+
+/**
+ * Si no hay encabezado «Tipo EMO» reconocido pero sí columna Perfil, detecta por datos
+ * (celdas con PREOC, Anual…) — p. ej. encabezado solo «Tipo».
+ */
+function detectarColumnaTipoEmoLiteralPorFilas(
+  lineasNoVacias: LineaNoVacia[],
+  filaInicioDatos: number,
+  delimitador: string,
+  numCols: number,
+  colIndicesOrden: number[] | null
+): number {
+  if (numCols <= 0) return -1;
+  let bestJ = -1;
+  let bestHits = 0;
+  for (let j = 0; j < numCols; j++) {
+    let hits = 0;
+    let total = 0;
+    for (let r = filaInicioDatos; r < lineasNoVacias.length && total < 20; r++) {
+      let celdas = splitImportLine(lineasNoVacias[r].linea, delimitador).map((c) => c.trim());
+      if (colIndicesOrden && colIndicesOrden.length > 0) {
+        celdas = colIndicesOrden.map((ix) => celdas[ix] ?? '');
+      }
+      if (pareceFilaDisclaimerImport(celdas)) continue;
+      if (celdas.every((c) => !c.trim())) continue;
+      celdas = padCeldasHasta(celdas, numCols);
+      const v = celdas[j] ?? '';
+      if (!v.trim()) continue;
+      total++;
+      if (parsearTipoEmoDesdeTexto(v)) hits++;
+    }
+    if (total >= 2 && hits >= Math.max(2, Math.ceil(total * 0.45)) && hits > bestHits) {
+      bestHits = hits;
+      bestJ = j;
+    }
+  }
+  if (bestJ >= 0 && bestHits > 0) return bestJ;
+  return -1;
+}
+
 function detectarDelimitador(lineas: string[]): string {
   const candidatos = [',', ';', '\t'] as const;
   const sample = lineas.slice(0, 12).filter((l) => l.trim().length > 0);
@@ -173,7 +346,7 @@ function detectarDelimitador(lineas: string[]): string {
   for (const sep of candidatos) {
     const counts = sample
       .filter((l) => l.includes(sep))
-      .map((l) => l.split(sep).length)
+      .map((l) => splitImportLine(l, sep).length)
       .filter((n) => n >= 2);
 
     if (counts.length < 2) continue;
@@ -202,29 +375,53 @@ function puntuarFilaComoEncabezado(celdas: string[]): {
   mapa: Partial<Record<ColumnaTipo, number>>;
   columnasExamen: number[];
   columnasPrecio: number[];
-  flags: { hasDni: boolean; hasNombre: boolean; hasCargo: boolean; hasArea: boolean; hasExamen: boolean; hasPrecio: boolean };
+  flags: {
+    hasDni: boolean;
+    hasNombre: boolean;
+    hasCargo: boolean;
+    hasArea: boolean;
+    hasExamen: boolean;
+    hasPrecio: boolean;
+    hasPerfil: boolean;
+    hasEmoTipo: boolean;
+    /** Columna «Tipo EMO» con texto PREOC/Anual por fila. */
+    hasEmoTipoLiteral: boolean;
+  };
 } {
   const mapa: Partial<Record<ColumnaTipo, number>> = {};
   const columnasExamen: number[] = [];
   const columnasPrecio: number[] = [];
-  const flags = { hasDni: false, hasNombre: false, hasCargo: false, hasArea: false, hasExamen: false, hasPrecio: false };
+  const flags = {
+    hasDni: false,
+    hasNombre: false,
+    hasCargo: false,
+    hasArea: false,
+    hasExamen: false,
+    hasPrecio: false,
+    hasPerfil: false,
+    hasEmoTipo: false,
+    hasEmoTipoLiteral: false,
+  };
   let puntuacion = 0;
   celdas.forEach((celda, idx) => {
     const n = normalizarTexto(celda);
-    if (celdaCoincideConKeywords(n, KEYWORDS_DNI)) {
-      mapa.dni = idx;
-      flags.hasDni = true;
-      puntuacion += 3;
+    if (encabezadoEsColumnaPerfilEmo(n)) {
+      flags.hasPerfil = true;
+      puntuacion += 2;
     } else if (celdaCoincideConKeywords(n, KEYWORDS_NOMBRE)) {
-      mapa.nombre_completo = idx;
+      if (mapa.nombre_completo === undefined) mapa.nombre_completo = idx;
       flags.hasNombre = true;
       puntuacion += 3;
+    } else if (celdaCoincideConKeywords(n, KEYWORDS_DNI)) {
+      if (mapa.dni === undefined) mapa.dni = idx;
+      flags.hasDni = true;
+      puntuacion += 3;
     } else if (celdaCoincideConKeywords(n, KEYWORDS_CARGO)) {
-      mapa.cargo = idx;
+      if (mapa.cargo === undefined) mapa.cargo = idx;
       flags.hasCargo = true;
       puntuacion += 1;
     } else if (celdaCoincideConKeywords(n, KEYWORDS_AREA)) {
-      mapa.area = idx;
+      if (mapa.area === undefined) mapa.area = idx;
       flags.hasArea = true;
       puntuacion += 1;
     } else if (celdaCoincideConKeywords(n, KEYWORDS_EXAMEN)) {
@@ -235,22 +432,114 @@ function puntuarFilaComoEncabezado(celdas: string[]): {
       columnasPrecio.push(idx);
       flags.hasPrecio = true;
       puntuacion += 1;
+    } else if (
+      celdaCoincideConKeywords(n, KEYWORDS_EMO_PREOC) ||
+      celdaCoincideConKeywords(n, KEYWORDS_EMO_ANUAL) ||
+      celdaCoincideConKeywords(n, KEYWORDS_EMO_RETIRO) ||
+      celdaCoincideConKeywords(n, KEYWORDS_EMO_VISITA)
+    ) {
+      flags.hasEmoTipo = true;
+      puntuacion += 2;
+    } else if (celdaCoincideConKeywords(n, KEYWORDS_EMO_TIPO_LITERAL)) {
+      flags.hasEmoTipoLiteral = true;
+      puntuacion += 2;
     }
   });
   return { puntuacion, mapa, columnasExamen, columnasPrecio, flags };
 }
 
+/** Fila tipo aviso legal (banner amarillo) que no es cabecera ni datos de tabla. */
+function pareceFilaDisclaimerImport(celdas: string[]): boolean {
+  const nonEmpty = celdas.map((c) => c.trim()).filter((c) => c.length > 0);
+  const texto = celdas.join(' ');
+  const n = normalizarTexto(texto);
+
+  // Texto típico de plantillas EMO (mascarillas, vacunas, normas).
+  if (
+    /cumplimiento\s+(a\s+)?las\s+normas|normas\s+emitidas|mascarilla|vacunacion|vacunación|uso\s+obligatorio|protocolo\s+sanitario/i.test(
+      texto
+    )
+  ) {
+    return true;
+  }
+  if (/^p\.?d\.?\s*:/i.test((celdas[0] ?? '').trim()) && texto.length > 80) {
+    return true;
+  }
+
+  // Párrafo largo en pocas columnas distintas.
+  if (texto.length >= 120) {
+    const colsConTexto = nonEmpty.length;
+    if (colsConTexto <= 3) return true;
+    // Excel: celdas combinadas hacen que cada columna tenga el MISMO texto largo al leer.
+    const longs = nonEmpty.filter((c) => c.length > 80);
+    if (longs.length >= 3) {
+      const pref = longs[0].slice(0, 100);
+      const mismas = longs.filter((c) => c.slice(0, 100) === pref).length;
+      if (mismas >= 3) return true;
+    }
+  }
+
+  return false;
+}
+
+/** Segunda fila típica de plantilla EMO: solo PREOC/ANUAL/RETIRO/VISITA bajo “marcar con X”. */
+function filaPareceSubcabeceraEmo(celdas: string[]): boolean {
+  const tieneNombre = celdas.some((c) => celdaCoincideConKeywords(normalizarTexto(c), KEYWORDS_NOMBRE));
+  if (tieneNombre) return false;
+  let emoHits = 0;
+  for (const c of celdas) {
+    const t = normalizarTexto(c);
+    if (celdaCoincideConKeywords(t, KEYWORDS_EMO_PREOC)) emoHits++;
+    if (celdaCoincideConKeywords(t, KEYWORDS_EMO_ANUAL)) emoHits++;
+    if (celdaCoincideConKeywords(t, KEYWORDS_EMO_RETIRO)) emoHits++;
+    if (celdaCoincideConKeywords(t, KEYWORDS_EMO_VISITA)) emoHits++;
+  }
+  return emoHits >= 2;
+}
+
+/** Une fila de grupos (MARCAR CON X…) con fila de subcolumnas PREOC/ANUAL/… */
+function fusionarEncabezadoDosFilas(celdasA: string[], celdasB: string[]): string[] {
+  const maxC = Math.max(celdasA.length, celdasB.length);
+  const merged: string[] = [];
+  for (let j = 0; j < maxC; j++) {
+    const ca = (celdasA[j] ?? '').trim();
+    const cb = (celdasB[j] ?? '').trim();
+    const clsB = cb ? clasificarEncabezadoCelda(cb) : null;
+    if (cb && clsB && (clsB.startsWith('emo_') || clsB === 'evaluaciones_adicionales')) {
+      merged.push(cb);
+    } else if (ca && cb && clsB?.startsWith('emo_')) {
+      merged.push(cb);
+    } else {
+      merged.push(cb || ca);
+    }
+  }
+  return merged;
+}
+
 /** Clasifica una sola celda de encabezado según palabras clave (orden: más específico primero). */
 function clasificarEncabezadoCelda(celda: string): CampoMapeo | null {
+  const raw = (celda || '').trim();
   const n = normalizarTexto(celda);
   if (!n) return null;
-  if (celdaCoincideConKeywords(n, KEYWORDS_DNI)) return 'dni';
+  // Correlativo (Nº, №, #…). Incluye fusiones raras tipo «Nº PERFIL» en una celda: ahí van 1,2,3… no «prueba 1».
+  if (
+    /^n[°º]?\s*$/i.test(raw) ||
+    /^n[°º]?\s*perfil\b/i.test(raw) ||
+    /^№\s*$/u.test(raw) ||
+    celdaCoincideConKeywords(n, KEYWORDS_COL_NUM)
+  ) {
+    return 'ignorar';
+  }
+  // Perfil EMO antes que «nombre»: encabezados tipo «Nombre del perfil» / «Perfil según…» no son la columna del paciente.
+  if (encabezadoEsColumnaPerfilEmo(n)) return 'perfil';
+  // Nombre del paciente antes que DNI (evita coincidencias raras con «documento» en encabezados largos).
   if (celdaCoincideConKeywords(n, KEYWORDS_NOMBRE)) return 'nombre_completo';
-  if (celdaCoincideConKeywords(n, KEYWORDS_PERFIL)) return 'perfil';
+  if (celdaCoincideConKeywords(n, KEYWORDS_DNI)) return 'dni';
   if (celdaCoincideConKeywords(n, KEYWORDS_EMO_PREOC)) return 'emo_preoc';
   if (celdaCoincideConKeywords(n, KEYWORDS_EMO_ANUAL)) return 'emo_anual';
   if (celdaCoincideConKeywords(n, KEYWORDS_EMO_RETIRO)) return 'emo_retiro';
   if (celdaCoincideConKeywords(n, KEYWORDS_EMO_VISITA)) return 'emo_visita';
+  if (celdaCoincideConKeywords(n, KEYWORDS_EMO_TIPO_LITERAL)) return 'emo_tipo_literal';
   if (celdaCoincideConKeywords(n, KEYWORDS_ADICIONALES)) return 'evaluaciones_adicionales';
   if (celdaCoincideConKeywords(n, KEYWORDS_CARGO)) return 'cargo';
   if (celdaCoincideConKeywords(n, KEYWORDS_AREA)) return 'area';
@@ -269,9 +558,43 @@ function pareceNombreCompleto(valor: string): boolean {
 }
 
 /** Verifica si un valor parece DNI (7-9 dígitos, opcionalmente con espacios o guiones) */
-function pareceDni(valor: string): boolean {
+export function pareceDni(valor: string): boolean {
   const limpio = (valor || '').replace(/\s/g, '').replace(/-/g, '');
   return /^\d{7,9}$/.test(limpio);
+}
+
+/** Normaliza el texto del perfil EMO para comparar y enviar al API (espacios, NBSP). */
+export function normalizarNombrePerfilEmoImport(s: string): string {
+  return (s || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function esPosibleNumeroFilaCorrelativo(s: string): boolean {
+  const t = normalizarNombrePerfilEmoImport(s);
+  return t.length > 0 && /^[0-9]{1,4}$/.test(t);
+}
+
+/**
+ * Lee el nombre del perfil en la columna mapeada; si está vacío, es el Nº de fila o hay desalineación,
+ * busca en las celdas siguientes de la misma fila (misma lógica para todas las filas).
+ */
+function resolverTextoPerfilEmoDesdeFila(celdas: string[], perfilCol: number): string {
+  const raw0 = normalizarNombrePerfilEmoImport(celdas[perfilCol] ?? '');
+  if (raw0 && !esPosibleNumeroFilaCorrelativo(raw0)) {
+    return raw0;
+  }
+  for (let d = 0; d <= 12; d++) {
+    const t = normalizarNombrePerfilEmoImport(celdas[perfilCol + d] ?? '');
+    if (!t) continue;
+    if (esPosibleNumeroFilaCorrelativo(t)) continue;
+    if (pareceDni(t)) continue;
+    if (pareceNombreCompleto(t) && !/\d/.test(t)) continue;
+    if (/[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(t)) return t;
+  }
+  return esPosibleNumeroFilaCorrelativo(raw0) ? '' : raw0;
 }
 
 /** Extrae solo dígitos para DNI (7-9 dígitos) */
@@ -296,10 +619,7 @@ function parsePrecio(valor: string): number | null {
 
 function inferirCampoSugerido(header: string, samples: string[]): CampoMapeo {
   const fromHeader = clasificarEncabezadoCelda(header);
-  if (fromHeader) return fromHeader;
-
   const nonEmpty = samples.filter((s) => (s || '').trim().length > 0);
-  if (nonEmpty.length === 0) return 'ignorar';
 
   let dniHits = 0;
   let nombreHits = 0;
@@ -309,11 +629,196 @@ function inferirCampoSugerido(header: string, samples: string[]): CampoMapeo {
     if (pareceNombreCompleto(s)) nombreHits++;
     if (parsePrecio(s) != null) precioHits++;
   }
-  const ratio = (hits: number) => hits / nonEmpty.length;
-  if (ratio(dniHits) >= 0.6) return 'dni';
-  if (ratio(nombreHits) >= 0.6) return 'nombre_completo';
+  let emoTipoHits = 0;
+  for (const s of nonEmpty) {
+    if (parsearTipoEmoDesdeTexto(s)) emoTipoHits++;
+  }
+  const emoRatio = nonEmpty.length > 0 ? emoTipoHits / nonEmpty.length : 0;
+  const ratio = (hits: number) => (nonEmpty.length > 0 ? hits / nonEmpty.length : 0);
+  const headerNorm = normalizarTexto(header);
+  const muestrasPidenTipoEmoLiteral =
+    emoTipoHits > 0 &&
+    (nonEmpty.length === 1 ? emoRatio === 1 : emoRatio >= 0.45) &&
+    (headerNorm === 'tipo' ||
+      headerNorm === '' ||
+      celdaCoincideConKeywords(headerNorm, KEYWORDS_EMO_TIPO_LITERAL));
+
+  // Encabezado claro distinto de "ignorar" (N°, etc.)
+  if (fromHeader && fromHeader !== 'ignorar') {
+    return fromHeader;
+  }
+
+  // Encabezado vacío o solo "ignorar": confiar en las muestras (desalineación o celda fusionada vacía).
+  if (nonEmpty.length === 0) {
+    return fromHeader === 'ignorar' ? 'ignorar' : (fromHeader ?? 'ignorar');
+  }
+
+  if (fromHeader === 'ignorar') {
+    if (muestrasPidenTipoEmoLiteral) return 'emo_tipo_literal';
+    if (ratio(nombreHits) >= 0.5) return 'nombre_completo';
+    if (ratio(dniHits) >= 0.5) return 'dni';
+    return 'ignorar';
+  }
+
+  // fromHeader === null
+  if (muestrasPidenTipoEmoLiteral) return 'emo_tipo_literal';
+  if (ratio(dniHits) >= 0.5) return 'dni';
+  if (ratio(nombreHits) >= 0.5) return 'nombre_completo';
   if (ratio(precioHits) >= 0.6) return 'precio';
   return 'ignorar';
+}
+
+/** Si ninguna columna quedó como nombre, elige la que más parece lista de nombres (pocas filas, umbral suave). */
+function reforzarSugerenciaNombreCompleto(
+  encabezados: string[],
+  sugerencias: CampoMapeo[],
+  muestras: string[][]
+): void {
+  if (sugerencias.some((s) => s === 'nombre_completo')) return;
+  const numCols = encabezados.length;
+  let bestJ = -1;
+  let bestScore = -1;
+  for (let j = 0; j < numCols; j++) {
+    const samples = muestras.map((row) => row[j] ?? '');
+    const nonEmpty = samples.filter((s) => (s || '').trim().length > 0);
+    if (nonEmpty.length === 0) continue;
+    const hits = nonEmpty.filter((s) => pareceNombreCompleto(s)).length;
+    const r = hits / nonEmpty.length;
+    const score = hits * 10 + r;
+    if (score > bestScore) {
+      bestScore = score;
+      bestJ = j;
+    }
+  }
+  if (bestJ >= 0 && bestScore > 0) {
+    const samples = muestras.map((row) => row[bestJ] ?? '');
+    const nonEmpty = samples.filter((s) => (s || '').trim().length > 0);
+    const hits = nonEmpty.filter((s) => pareceNombreCompleto(s)).length;
+    if (nonEmpty.length >= 1 && hits >= Math.min(2, nonEmpty.length)) {
+      sugerencias[bestJ] = 'nombre_completo';
+    }
+  }
+}
+
+/** Campos que en importación solo pueden aportar una columna (el parser ya toma la primera). */
+const CAMPOS_MAPEO_UNA_COLUMNA: ReadonlySet<CampoMapeo> = new Set([
+  'dni',
+  'nombre_completo',
+  'cargo',
+  'area',
+  'perfil',
+  'emo_preoc',
+  'emo_anual',
+  'emo_retiro',
+  'emo_visita',
+  'emo_tipo_literal',
+  'evaluaciones_adicionales',
+]);
+
+/**
+ * Evita sugerir el mismo campo único en varias columnas (p. ej. Excel repite «Puesto de trabajo»
+ * en celdas vecinas tras quitar combinaciones): solo la primera columna queda sugerida; el resto pasa a Ignorar.
+ */
+function deduplicarSugerenciasCamposUnicos(sugerencias: CampoMapeo[]): void {
+  const visto = new Set<CampoMapeo>();
+  for (let j = 0; j < sugerencias.length; j++) {
+    const s = sugerencias[j];
+    if (s === 'ignorar' || !CAMPOS_MAPEO_UNA_COLUMNA.has(s)) continue;
+    if (visto.has(s)) sugerencias[j] = 'ignorar';
+    else visto.add(s);
+  }
+}
+
+/** Celda combinada en Excel: solo la primera columna trae título; las vecinas van vacías pero repiten el mismo valor. */
+function encabezadosPermitenColapsoAdyacente(hpRaw: string, hjRaw: string): boolean {
+  const hj = (hjRaw ?? '').trim();
+  if (!hj) return true;
+  const hp = (hpRaw ?? '').trim();
+  if (!hp) return false;
+  return normalizarTexto(hp) === normalizarTexto(hj);
+}
+
+/** True si en todas las filas de datos (muestra) las celdas prevIdx y j coinciden (trim). */
+function valoresIgualesEnFilasDatos(
+  lineasNoVacias: { linea: string }[],
+  filaInicioDatos: number,
+  delimitador: string,
+  prevIdx: number,
+  j: number,
+  maxFilasARevisar = 2000
+): boolean {
+  let usadas = 0;
+  for (let r = filaInicioDatos; r < lineasNoVacias.length && usadas < maxFilasARevisar; r++) {
+    const celdas = splitImportLine(lineasNoVacias[r].linea, delimitador).map((c) => c.trim());
+    if (pareceFilaDisclaimerImport(celdas)) continue;
+    if (celdas.every((c) => !c.trim())) continue;
+    const a = (celdas[prevIdx] ?? '').trim();
+    const b = (celdas[j] ?? '').trim();
+    if (a !== b) return false;
+    usadas++;
+  }
+  return true;
+}
+
+/**
+ * Quita columnas adyacentes redundantes (mismo texto de cabecera o continuación de combinación + mismos valores en datos).
+ * Así desaparecen 2–3 «Puesto de trabajo» idénticos que Excel exporta como columnas separadas.
+ */
+function indicesColumnasTrasColapsarRedundantes(
+  encabezados: string[],
+  lineasNoVacias: { linea: string }[],
+  filaInicioDatos: number,
+  delimitador: string
+): number[] {
+  const n = encabezados.length;
+  if (n <= 1) return encabezados.map((_, i) => i);
+  const mantenidos: number[] = [0];
+  for (let j = 1; j < n; j++) {
+    const prev = mantenidos[mantenidos.length - 1];
+    const hp = encabezados[prev] ?? '';
+    const hj = encabezados[j] ?? '';
+    if (!encabezadosPermitenColapsoAdyacente(hp, hj)) {
+      mantenidos.push(j);
+      continue;
+    }
+    if (!valoresIgualesEnFilasDatos(lineasNoVacias, filaInicioDatos, delimitador, prev, j)) {
+      mantenidos.push(j);
+      continue;
+    }
+  }
+  return mantenidos;
+}
+
+function aplicarColapsoIndices(encabezados: string[], muestras: string[][], indicesMantenidos: number[]) {
+  const enc = indicesMantenidos.map((i) => encabezados[i] ?? '');
+  const mue = muestras.map((row) => indicesMantenidos.map((i) => row[i] ?? ''));
+  return { encabezados: enc, muestras: mue };
+}
+
+function remapearIndiceTrasColapso(orig: number, indicesMantenidos: number[]): number {
+  return indicesMantenidos.indexOf(orig);
+}
+
+function remapearMejorMapaTrasColapso(
+  mapa: Partial<Record<ColumnaTipo, number>>,
+  indicesMantenidos: number[]
+): Partial<Record<ColumnaTipo, number>> {
+  const out: Partial<Record<ColumnaTipo, number>> = {};
+  for (const k of ['dni', 'nombre_completo', 'cargo', 'area'] as const) {
+    if (mapa[k] === undefined) continue;
+    const ni = remapearIndiceTrasColapso(mapa[k]!, indicesMantenidos);
+    if (ni >= 0) out[k] = ni;
+  }
+  return out;
+}
+
+function remapearListaColumnasTrasColapso(arr: number[], indicesMantenidos: number[]): number[] {
+  const out: number[] = [];
+  for (const o of arr) {
+    const ni = remapearIndiceTrasColapso(o, indicesMantenidos);
+    if (ni >= 0) out.push(ni);
+  }
+  return out;
 }
 
 function aplicarMapeoUsuario(mapeo: Record<number, CampoMapeo>, numCols: number) {
@@ -322,6 +827,7 @@ function aplicarMapeoUsuario(mapeo: Record<number, CampoMapeo>, numCols: number)
   const mejorColumnasPrecio: number[] = [];
   const emoCols: Partial<Record<'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA', number>> = {};
   let perfilNombreCol = -1;
+  let emoTipoLiteralCol = -1;
   let adicionalesCol = -1;
 
   for (let i = 0; i < numCols; i++) {
@@ -360,6 +866,9 @@ function aplicarMapeoUsuario(mapeo: Record<number, CampoMapeo>, numCols: number)
       case 'emo_visita':
         if (emoCols.VISITA == null) emoCols.VISITA = i;
         break;
+      case 'emo_tipo_literal':
+        if (emoTipoLiteralCol < 0) emoTipoLiteralCol = i;
+        break;
       case 'evaluaciones_adicionales':
         if (adicionalesCol < 0) adicionalesCol = i;
         break;
@@ -377,9 +886,19 @@ function aplicarMapeoUsuario(mapeo: Record<number, CampoMapeo>, numCols: number)
     hasPrecio: mejorColumnasPrecio.length > 0,
   };
 
-  const modoEmo = perfilNombreCol >= 0 && Object.keys(emoCols).length > 0;
+  const modoEmo = perfilNombreCol >= 0 && (Object.keys(emoCols).length > 0 || emoTipoLiteralCol >= 0);
 
-  return { mejorMapa, mejorColumnasExamen, mejorColumnasPrecio, mejorFlags, perfilNombreCol, emoCols, adicionalesCol, modoEmo };
+  return {
+    mejorMapa,
+    mejorColumnasExamen,
+    mejorColumnasPrecio,
+    mejorFlags,
+    perfilNombreCol,
+    emoTipoLiteralCol,
+    emoCols,
+    adicionalesCol,
+    modoEmo,
+  };
 }
 
 /** Devuelve mensaje de error o null si el mapeo es mínimamente válido para importar. */
@@ -389,16 +908,20 @@ export function validarMapeoParaImportacion(mapeo: Record<number, CampoMapeo>, n
     fields.add(mapeo[i] ?? 'ignorar');
   }
   if (!fields.has('nombre_completo')) {
-    return 'Debe asignar la columna "Nombre completo".';
+    return 'Use el botón de la derecha y asigne una columna a «Nombre completo» (la que en el Excel sea «Nombres y apellidos» u otro título de nombres).';
   }
   const tieneDni = fields.has('dni');
   const tieneCargo = fields.has('cargo');
   const tieneArea = fields.has('area');
   const tienePerfilEmo =
     fields.has('perfil') &&
-    (fields.has('emo_preoc') || fields.has('emo_anual') || fields.has('emo_retiro') || fields.has('emo_visita'));
+    (fields.has('emo_preoc') ||
+      fields.has('emo_anual') ||
+      fields.has('emo_retiro') ||
+      fields.has('emo_visita') ||
+      fields.has('emo_tipo_literal'));
   if (!tieneDni && !tieneCargo && !tieneArea && !tienePerfilEmo) {
-    return 'Indique al menos DNI, Cargo, Área, o el conjunto Perfil EMO + un tipo (PREOC, Anual, Retiro o Visita).';
+    return 'Indique al menos DNI, Cargo, Área, o Perfil EMO junto con tipo (columnas PREOC/Anual/Retiro/Visita o columna de tipo en texto).';
   }
   return null;
 }
@@ -422,42 +945,108 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
   }
 
   const delimitador = detectarDelimitador(lineasNoVacias.map((x) => x.linea));
-  const MAX_FILAS_BUSCAR_ENCABEZADO = 15;
+  const MAX_FILAS_BUSCAR_ENCABEZADO = 40;
   let mejorPuntuacion = 0;
-  let mejorFlags = { hasDni: false, hasNombre: false, hasCargo: false, hasArea: false };
+  let mejorFlags = {
+    hasDni: false,
+    hasNombre: false,
+    hasCargo: false,
+    hasArea: false,
+    hasPerfil: false,
+    hasEmoTipo: false,
+    hasEmoTipoLiteral: false,
+  };
   let filaEncabezadoIndex = 0;
+  /** Fila siguiente es PREOC/ANUAL/… (cabecera EMO en dos filas). */
+  let mejorEmoSubcabeceraSiguiente = false;
 
   for (let i = 0; i < Math.min(lineasNoVacias.length, MAX_FILAS_BUSCAR_ENCABEZADO); i++) {
     const { linea } = lineasNoVacias[i];
-    const celdas = linea.split(delimitador).map((c) => c.trim());
+    const celdas = splitImportLine(linea, delimitador).map((c) => c.trim());
+    if (pareceFilaDisclaimerImport(celdas)) continue;
+
+    let emoSubcabeceraOk = false;
+    if (i + 1 < lineasNoVacias.length) {
+      const nextCeldas = splitImportLine(lineasNoVacias[i + 1].linea, delimitador).map((c) => c.trim());
+      emoSubcabeceraOk = filaPareceSubcabeceraEmo(nextCeldas);
+    }
+
     const { puntuacion, flags } = puntuarFilaComoEncabezado(celdas);
-    const pareceEncabezado = flags.hasNombre && (flags.hasDni || flags.hasCargo || flags.hasArea);
-    if (pareceEncabezado && puntuacion >= 5 && puntuacion > mejorPuntuacion) {
+    const pareceEncabezado =
+      flags.hasNombre &&
+      (flags.hasDni ||
+        flags.hasCargo ||
+        flags.hasArea ||
+        (flags.hasPerfil && flags.hasEmoTipo) ||
+        (flags.hasPerfil && flags.hasEmoTipoLiteral) ||
+        (flags.hasPerfil && flags.hasDni && emoSubcabeceraOk));
+    if (!pareceEncabezado || puntuacion < 5) continue;
+
+    const gana =
+      puntuacion > mejorPuntuacion ||
+      (puntuacion === mejorPuntuacion && i > filaEncabezadoIndex);
+    if (gana) {
       mejorPuntuacion = puntuacion;
       mejorFlags = flags;
       filaEncabezadoIndex = i;
+      mejorEmoSubcabeceraSiguiente = emoSubcabeceraOk;
     }
   }
 
-  if (mejorPuntuacion < 5 || !mejorFlags.hasNombre || (!mejorFlags.hasDni && !mejorFlags.hasCargo && !mejorFlags.hasArea)) {
+  const encabezadoTablaValido =
+    mejorFlags.hasNombre &&
+    (mejorFlags.hasDni ||
+      mejorFlags.hasCargo ||
+      mejorFlags.hasArea ||
+      (mejorFlags.hasPerfil && mejorFlags.hasEmoTipo) ||
+      (mejorFlags.hasPerfil && mejorFlags.hasEmoTipoLiteral) ||
+      (mejorFlags.hasPerfil && mejorFlags.hasDni && mejorEmoSubcabeceraSiguiente));
+
+  if (mejorPuntuacion < 5 || !encabezadoTablaValido) {
     return {
       ok: false,
       mensaje:
-        'No se detectó una fila de encabezados clara. Incluya columnas reconocibles (Nombre y DNI, Cargo o Área).',
+        'No se detectó una fila de encabezados clara. Incluya columnas reconocibles (Nombre y DNI, Cargo, Área, o Perfil EMO + tipos).',
     };
   }
 
   const headerLine = lineasNoVacias[filaEncabezadoIndex]?.linea ?? '';
-  const encabezados = headerLine.split(delimitador).map((c) => c.trim());
-  const numCols = encabezados.length;
-  const muestras: string[][] = [];
+  let encabezados = splitImportLine(headerLine, delimitador).map((c) => c.trim());
+  let fusionarEncabezadoConSiguiente = false;
+  const siguienteIdx = filaEncabezadoIndex + 1;
+  if (siguienteIdx < lineasNoVacias.length) {
+    const celdas2 = splitImportLine(lineasNoVacias[siguienteIdx].linea, delimitador).map((c) => c.trim());
+    if (filaPareceSubcabeceraEmo(celdas2)) {
+      encabezados = fusionarEncabezadoDosFilas(encabezados, celdas2);
+      fusionarEncabezadoConSiguiente = true;
+    }
+  }
+
+  const numColsOrig = encabezados.length;
+  let muestras: string[][] = [];
   const maxMuestras = 5;
-  for (let r = filaEncabezadoIndex + 1; r < lineasNoVacias.length && muestras.length < maxMuestras; r++) {
-    const celdas = lineasNoVacias[r].linea.split(delimitador).map((c) => c.trim());
+  const filaInicioDatos = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
+  for (let r = filaInicioDatos; r < lineasNoVacias.length && muestras.length < maxMuestras; r++) {
+    const celdas = splitImportLine(lineasNoVacias[r].linea, delimitador).map((c) => c.trim());
+    if (pareceFilaDisclaimerImport(celdas)) continue;
     if (celdas.every((c) => !c.trim())) continue;
     const fila: string[] = [];
-    for (let j = 0; j < numCols; j++) fila.push(celdas[j] ?? '');
+    for (let j = 0; j < numColsOrig; j++) fila.push(celdas[j] ?? '');
     muestras.push(fila);
+  }
+
+  let numCols = numColsOrig;
+  const idxColapso = indicesColumnasTrasColapsarRedundantes(
+    encabezados,
+    lineasNoVacias,
+    filaInicioDatos,
+    delimitador
+  );
+  if (idxColapso.length < encabezados.length) {
+    const ap = aplicarColapsoIndices(encabezados, muestras, idxColapso);
+    encabezados = ap.encabezados;
+    muestras = ap.muestras;
+    numCols = encabezados.length;
   }
 
   const sugerencias: CampoMapeo[] = [];
@@ -465,6 +1054,8 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
     const samples = muestras.map((row) => row[j] ?? '');
     sugerencias.push(inferirCampoSugerido(encabezados[j] ?? '', samples));
   }
+  reforzarSugerenciaNombreCompleto(encabezados, sugerencias, muestras);
+  deduplicarSugerenciasCamposUnicos(sugerencias);
 
   return {
     ok: true,
@@ -473,6 +1064,7 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
     muestras,
     sugerencias,
     filaEncabezadoEnLineasNoVacias: filaEncabezadoIndex,
+    fusionarEncabezadoConSiguiente,
   };
 }
 
@@ -483,7 +1075,7 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
  */
 export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosOpciones): ResultadoParseoEmpleados {
   const mensajes: string[] = [];
-  const empleados: EmpleadoParseado[] = [];
+  let empleados: EmpleadoParseado[] = [];
 
   const lineas = contenido
     .replace(/\r\n/g, '\n')
@@ -513,25 +1105,66 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
   }
 
   const delimitador = detectarDelimitador(lineasNoVacias.map((x) => x.linea));
-  const MAX_FILAS_BUSCAR_ENCABEZADO = 15;
+  const MAX_FILAS_BUSCAR_ENCABEZADO = 40;
   let mejorPuntuacion = 0;
   let mejorMapa: Partial<Record<ColumnaTipo, number>> = {};
   let mejorColumnasExamen: number[] = [];
   let mejorColumnasPrecio: number[] = [];
-  let mejorFlags = { hasDni: false, hasNombre: false, hasCargo: false, hasArea: false, hasExamen: false, hasPrecio: false };
+  let mejorFlags = {
+    hasDni: false,
+    hasNombre: false,
+    hasCargo: false,
+    hasArea: false,
+    hasExamen: false,
+    hasPrecio: false,
+    hasPerfil: false,
+    hasEmoTipo: false,
+    hasEmoTipoLiteral: false,
+  };
   let filaEncabezadoIndex = 0;
   let filaEncabezadoGlobal = 0;
   let perfilNombreCol = -1;
+  let emoTipoLiteralCol = -1;
   let emoCols: Partial<Record<'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA', number>> = {};
   let adicionalesCol = -1;
   let modoEmo = false;
+  /** Segunda fila de cabecera EMO fusionada con la primera (solo modo auto o confirmado desde vista previa). */
+  let fusionarEncabezadoConSiguiente = false;
+  let mejorEmoSubcabeceraSiguiente = false;
+  /** Columnas esperadas por fila (encabezado fusionado); las filas cortas se rellenan con ''. */
+  let numColumnasEsperadas = 0;
+  /** Si se colapsaron columnas redundantes, índices en la fila cruda → columnas lógicas (mismo orden que encabezado). */
+  let colIndicesOrden: number[] | null = null;
 
   if (opciones?.mapeoPorColumna && opciones.filaEncabezadoEnLineasNoVacias != null) {
     filaEncabezadoIndex = opciones.filaEncabezadoEnLineasNoVacias;
     filaEncabezadoGlobal = lineasNoVacias[filaEncabezadoIndex]?.index ?? 0;
+    fusionarEncabezadoConSiguiente = opciones.fusionarEncabezadoConSiguiente ?? false;
     const headerLine = lineasNoVacias[filaEncabezadoIndex]?.linea ?? '';
-    const headerCeldas = headerLine.split(delimitador).map((c) => c.trim());
+    let headerCeldas = splitImportLine(headerLine, delimitador).map((c) => c.trim());
+    const siguienteIdx = filaEncabezadoIndex + 1;
+    if (fusionarEncabezadoConSiguiente && siguienteIdx < lineasNoVacias.length) {
+      const celdas2 = splitImportLine(lineasNoVacias[siguienteIdx].linea, delimitador).map((c) => c.trim());
+      if (filaPareceSubcabeceraEmo(celdas2)) {
+        headerCeldas = fusionarEncabezadoDosFilas(headerCeldas, celdas2);
+      } else {
+        fusionarEncabezadoConSiguiente = false;
+      }
+    }
+    const filaInicioDatosMapeo = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
+    const nHeadMapeo = headerCeldas.length;
+    const idxColMapeo = indicesColumnasTrasColapsarRedundantes(
+      headerCeldas,
+      lineasNoVacias,
+      filaInicioDatosMapeo,
+      delimitador
+    );
+    if (idxColMapeo.length < nHeadMapeo) {
+      headerCeldas = idxColMapeo.map((i) => headerCeldas[i] ?? '');
+      colIndicesOrden = idxColMapeo;
+    }
     const numCols = headerCeldas.length;
+    numColumnasEsperadas = numCols;
     const fullMapeo: Record<number, CampoMapeo> = {};
     for (let j = 0; j < numCols; j++) {
       fullMapeo[j] = opciones.mapeoPorColumna![j] ?? 'ignorar';
@@ -544,18 +1177,43 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     mejorMapa = applied.mejorMapa;
     mejorColumnasExamen = applied.mejorColumnasExamen;
     mejorColumnasPrecio = applied.mejorColumnasPrecio;
-    mejorFlags = applied.mejorFlags;
+    mejorFlags = {
+      ...applied.mejorFlags,
+      hasPerfil: false,
+      hasEmoTipo: false,
+      hasEmoTipoLiteral: false,
+    };
     perfilNombreCol = applied.perfilNombreCol;
+    emoTipoLiteralCol = applied.emoTipoLiteralCol;
     emoCols = applied.emoCols;
     adicionalesCol = applied.adicionalesCol;
     modoEmo = applied.modoEmo;
   } else {
     for (let i = 0; i < Math.min(lineasNoVacias.length, MAX_FILAS_BUSCAR_ENCABEZADO); i++) {
       const { linea, index } = lineasNoVacias[i];
-      const celdas = linea.split(delimitador).map((c) => c.trim());
+      const celdas = splitImportLine(linea, delimitador).map((c) => c.trim());
+      if (pareceFilaDisclaimerImport(celdas)) continue;
+
+      let emoSubcabeceraOk = false;
+      if (i + 1 < lineasNoVacias.length) {
+        const nextCeldas = splitImportLine(lineasNoVacias[i + 1].linea, delimitador).map((c) => c.trim());
+        emoSubcabeceraOk = filaPareceSubcabeceraEmo(nextCeldas);
+      }
+
       const { puntuacion, mapa, columnasExamen, columnasPrecio, flags } = puntuarFilaComoEncabezado(celdas);
-      const pareceEncabezado = flags.hasNombre && (flags.hasDni || flags.hasCargo || flags.hasArea);
-      if (pareceEncabezado && puntuacion >= 5 && puntuacion > mejorPuntuacion) {
+      const pareceEncabezado =
+        flags.hasNombre &&
+        (flags.hasDni ||
+          flags.hasCargo ||
+          flags.hasArea ||
+          (flags.hasPerfil && flags.hasEmoTipo) ||
+          (flags.hasPerfil && flags.hasEmoTipoLiteral) ||
+          (flags.hasPerfil && flags.hasDni && emoSubcabeceraOk));
+      if (!pareceEncabezado || puntuacion < 5) continue;
+      const gana =
+        puntuacion > mejorPuntuacion ||
+        (puntuacion === mejorPuntuacion && i > filaEncabezadoIndex);
+      if (gana) {
         mejorPuntuacion = puntuacion;
         mejorMapa = mapa;
         mejorColumnasExamen = columnasExamen;
@@ -563,13 +1221,23 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
         mejorFlags = flags;
         filaEncabezadoIndex = i;
         filaEncabezadoGlobal = index;
+        mejorEmoSubcabeceraSiguiente = emoSubcabeceraOk;
       }
     }
 
-    if (mejorPuntuacion < 5 || !mejorFlags.hasNombre || (!mejorFlags.hasDni && !mejorFlags.hasCargo && !mejorFlags.hasArea)) {
+    const encabezadoTablaValido =
+      mejorFlags.hasNombre &&
+      (mejorFlags.hasDni ||
+        mejorFlags.hasCargo ||
+        mejorFlags.hasArea ||
+        (mejorFlags.hasPerfil && mejorFlags.hasEmoTipo) ||
+        (mejorFlags.hasPerfil && mejorFlags.hasEmoTipoLiteral) ||
+        (mejorFlags.hasPerfil && mejorFlags.hasDni && mejorEmoSubcabeceraSiguiente));
+
+    if (mejorPuntuacion < 5 || !encabezadoTablaValido) {
       console.log('[Import] Parser: sin encabezado válido, mejorPuntuacion=', mejorPuntuacion, 'mapa=', mejorMapa);
       mensajes.push(
-        'El archivo no parece contener un listado de empleados para pedidos médicos. Verifique que incluya columnas como Nombre/Empleado y (DNI/Documento o Cargo o Área).'
+        'El archivo no parece contener un listado de empleados para pedidos médicos. Verifique que incluya columnas como Nombre/Empleado y (DNI/Documento o Cargo o Área, o formato EMO con Perfil y tipos PREOC/Anual).'
       );
       return {
         empleados: [],
@@ -580,8 +1248,31 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     }
 
     const headerLine = lineasNoVacias[filaEncabezadoIndex]?.linea ?? '';
-    const headerCeldas = headerLine.split(delimitador).map((c) => c.trim());
-    perfilNombreCol = headerCeldas.findIndex((c) => celdaCoincideConKeywords(normalizarTexto(c), KEYWORDS_PERFIL));
+    let headerCeldas = splitImportLine(headerLine, delimitador).map((c) => c.trim());
+    const siguienteIdx = filaEncabezadoIndex + 1;
+    if (siguienteIdx < lineasNoVacias.length) {
+      const celdas2 = splitImportLine(lineasNoVacias[siguienteIdx].linea, delimitador).map((c) => c.trim());
+      if (filaPareceSubcabeceraEmo(celdas2)) {
+        headerCeldas = fusionarEncabezadoDosFilas(headerCeldas, celdas2);
+        fusionarEncabezadoConSiguiente = true;
+      }
+    }
+    const filaInicioDatosAuto = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
+    const nHeadAuto = headerCeldas.length;
+    const idxColAuto = indicesColumnasTrasColapsarRedundantes(
+      headerCeldas,
+      lineasNoVacias,
+      filaInicioDatosAuto,
+      delimitador
+    );
+    if (idxColAuto.length < nHeadAuto) {
+      headerCeldas = idxColAuto.map((i) => headerCeldas[i] ?? '');
+      mejorMapa = remapearMejorMapaTrasColapso(mejorMapa, idxColAuto);
+      mejorColumnasExamen = remapearListaColumnasTrasColapso(mejorColumnasExamen, idxColAuto);
+      mejorColumnasPrecio = remapearListaColumnasTrasColapso(mejorColumnasPrecio, idxColAuto);
+      colIndicesOrden = idxColAuto;
+    }
+    perfilNombreCol = headerCeldas.findIndex((c) => clasificarEncabezadoCelda(c) === 'perfil');
     emoCols = {};
     headerCeldas.forEach((c, idx) => {
       const n = normalizarTexto(c);
@@ -591,7 +1282,18 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
       else if (emoCols.VISITA == null && celdaCoincideConKeywords(n, KEYWORDS_EMO_VISITA)) emoCols.VISITA = idx;
     });
     adicionalesCol = headerCeldas.findIndex((c) => celdaCoincideConKeywords(normalizarTexto(c), KEYWORDS_ADICIONALES));
-    modoEmo = perfilNombreCol >= 0 && Object.keys(emoCols).length > 0;
+    emoTipoLiteralCol = headerCeldas.findIndex((c) => clasificarEncabezadoCelda(c) === 'emo_tipo_literal');
+    if (emoTipoLiteralCol < 0 && perfilNombreCol >= 0 && Object.keys(emoCols).length === 0) {
+      emoTipoLiteralCol = detectarColumnaTipoEmoLiteralPorFilas(
+        lineasNoVacias,
+        filaInicioDatosAuto,
+        delimitador,
+        headerCeldas.length,
+        colIndicesOrden
+      );
+    }
+    modoEmo = perfilNombreCol >= 0 && (Object.keys(emoCols).length > 0 || emoTipoLiteralCol >= 0);
+    numColumnasEsperadas = headerCeldas.length;
   }
 
   const cargoCol = mejorMapa.cargo;
@@ -620,16 +1322,93 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     return [...new Set(partes)];
   }
 
-  function isMarcadoEmo(valor: string): boolean {
-    const t = (valor ?? '').trim();
-    if (!t) return false;
-    const tn = normalizarTexto(t);
-    // Valores típicos que pueden venir como "no marcado"
-    if (['n', 'no', 'false', '0', '-', '—', 'none', 'ninguno'].includes(tn)) return false;
-    // Valores típicos de marcado
-    if (['x', '1', 'si', 'sí', 'y', 'true', 'checked'].includes(tn)) return true;
-    // Regla acordada: cualquier valor no vacío cuenta como marcado
-    return true;
+  /** Modo no-EMO: nombres en columnas «examen» + columna evaluaciones adicionales (si hay). */
+  function fusionarNombresExamenesNoEmo(celdas: string[]): string[] | undefined {
+    const desdeColsExamen = columnasExamen.length > 0 ? extraerNombresExamenes(celdas) : [];
+    const desdeAdicionales =
+      adicionalesCol >= 0 ? extraerNombresDesdeTexto(celdas[adicionalesCol] ?? '') : [];
+    const merged = [...new Set([...desdeColsExamen, ...desdeAdicionales])];
+    return merged.length > 0 ? merged : undefined;
+  }
+
+  /**
+   * En columnas PREOC/Anual/Retiro/Visita: cualquier carácter distinto de `' '` (espacio)
+   * cuenta como marca.
+   * Esto hace el parseo más abierto para Excel (no depende de que sea exactamente «x»).
+   * Solo una columna debería tener marca; si hay varias, usa la más a la izquierda.
+   */
+  function celdaMarcadaTipoEmo(valor: string): boolean {
+    const raw = (valor ?? '').replace(/\u00a0/g, ' ');
+    // Removemos SOLO espacios ' ' (no trim), porque tu regla es:
+    // "cualquier caracter que no sea espacio cuenta como marcado".
+    return raw.replace(/ /g, '').length > 0;
+  }
+
+  const EMO_TIPOS_ORDEN = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA'] as const;
+
+  /**
+   * Tipo EMO: columnas PREOC…VISITA; una sola debe estar marcada (cualquier carácter visible en la casilla).
+   * Si varias tienen contenido, gana la más a la izquierda.
+   * Si las celdas bajo los encabezados están vacías pero hay contenido entre esas columnas (desalineación leve),
+   * se toma la primera marca de izquierda a derecha dentro del bloque EMO y se asigna al tipo más cercano.
+   */
+  function resolverTipoEmoDesdeMarcasEnFila(
+    celdas: string[],
+    cols: Partial<Record<(typeof EMO_TIPOS_ORDEN)[number], number>>
+  ): (typeof EMO_TIPOS_ORDEN)[number] | null {
+    const types = EMO_TIPOS_ORDEN;
+    const marcados: { t: (typeof types)[number]; col: number }[] = [];
+    for (const t of types) {
+      const col = cols[t];
+      if (col == null) continue;
+      if (celdaMarcadaTipoEmo(celdas[col] ?? '')) marcados.push({ t, col });
+    }
+    if (marcados.length >= 1) {
+      marcados.sort((a, b) => a.col - b.col);
+      return marcados[0].t;
+    }
+
+    const colIndices = types.map((t) => cols[t]).filter((c): c is number => c != null);
+    if (colIndices.length === 0) return null;
+    const emoMin = Math.min(...colIndices);
+    const emoMax = Math.max(...colIndices);
+
+    for (let j = emoMin; j <= emoMax; j++) {
+      if (!celdaMarcadaTipoEmo(celdas[j] ?? '')) continue;
+      let best: { t: (typeof types)[number]; dist: number; col: number } | null = null;
+      for (const t of types) {
+        const col = cols[t];
+        if (col == null) continue;
+        const dist = Math.abs(j - col);
+        if (!best || dist < best.dist || (dist === best.dist && col < best.col)) {
+          best = { t, dist, col };
+        }
+      }
+      if (best) return best.t;
+    }
+    return null;
+  }
+
+  /** Tipos EMO con marca explícita en las columnas PREOC…VISITA (más de uno ⇒ conflicto por fila). */
+  function listarTiposEmoMarcadosEnColumnas(
+    celdas: string[],
+    cols: Partial<Record<(typeof EMO_TIPOS_ORDEN)[number], number>>
+  ): (typeof EMO_TIPOS_ORDEN)[number][] {
+    const out: (typeof EMO_TIPOS_ORDEN)[number][] = [];
+    for (const t of EMO_TIPOS_ORDEN) {
+      const col = cols[t];
+      if (col == null) continue;
+      if (celdaMarcadaTipoEmo(celdas[col] ?? '')) out.push(t);
+    }
+    return out;
+  }
+
+  /** Marca en columnas PREOC… o, si no hay, texto en columna «Tipo EMO» (PREOC, Anual…). */
+  function resolverTipoEmoUnificado(celdas: string[]): (typeof EMO_TIPOS_ORDEN)[number] | null {
+    const desdeMarca = resolverTipoEmoDesdeMarcasEnFila(celdas, emoCols);
+    if (desdeMarca) return desdeMarca;
+    if (emoTipoLiteralCol >= 0) return parsearTipoEmoDesdeTexto(celdas[emoTipoLiteralCol] ?? '');
+    return null;
   }
 
   /** Extrae precios por examen (cuando hay pares Examen/Precio) o precio total. Si no hay columnas de precio, devuelve {}. */
@@ -678,21 +1457,60 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     return {};
   }
 
-  let filasOmitidas = 0;
   let filasSinDni = 0;
   let filasConNombrePlausible = 0;
   let filasConDniPlausible = 0;
 
-  for (let i = filaEncabezadoIndex + 1; i < lineasNoVacias.length; i++) {
+  const filaInicioDatos = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
+
+  for (let i = filaInicioDatos; i < lineasNoVacias.length; i++) {
     const linea = lineasNoVacias[i].linea;
-    // Recortar espacios al inicio/final de cada celda (el usuario puede tener espacios en blanco)
-    const celdas = linea.split(delimitador).map((c) => c.trim());
-    const dniRaw = mejorMapa.dni !== undefined ? (celdas[mejorMapa.dni] ?? '') : '';
-    const nombreRaw = (celdas[mejorMapa.nombre_completo ?? 1] ?? '');
+    let celdas = splitImportLine(linea, delimitador).map((c) => c.trim());
+    if (colIndicesOrden && colIndicesOrden.length > 0) {
+      celdas = colIndicesOrden.map((ix) => celdas[ix] ?? '');
+    }
+    if (numColumnasEsperadas > 0) {
+      celdas = padCeldasHasta(celdas, numColumnasEsperadas);
+    }
+    if (pareceFilaDisclaimerImport(celdas)) continue;
+    let dniRaw = mejorMapa.dni !== undefined ? (celdas[mejorMapa.dni] ?? '') : '';
+    let nombreRaw =
+      mejorMapa.nombre_completo !== undefined ? (celdas[mejorMapa.nombre_completo] ?? '') : '';
     const cargoRaw = cargoCol !== undefined ? (celdas[cargoCol] ?? '') : '';
     const areaRaw = areaCol !== undefined ? (celdas[areaCol] ?? '') : '';
 
-    const dni = extraerDni(dniRaw);
+    // Plantilla EMO: a veces DNI y nombre quedan intercambiados entre columnas (nombre en «DNI» y dígitos en «Nombre»).
+    if (mejorMapa.dni !== undefined && mejorMapa.nombre_completo !== undefined) {
+      const dniEnColDni = extraerDni(dniRaw);
+      const dniEnColNombre = extraerDni(nombreRaw);
+      const colDniPareceNombre =
+        pareceNombreCompleto(dniRaw) && !dniEnColDni && (dniRaw || '').trim().length > 0;
+      const colNombreTieneDni = Boolean(dniEnColNombre);
+      if (colDniPareceNombre && colNombreTieneDni) {
+        const swap = dniRaw;
+        dniRaw = nombreRaw;
+        nombreRaw = swap;
+      }
+    }
+
+    let dni = extraerDni(dniRaw);
+    // Columnas intercambiadas en plantillas: DNI a veces queda en la celda mapeada como nombre.
+    if (!dni && nombreRaw) {
+      const dniEnNombre = extraerDni(nombreRaw);
+      if (dniEnNombre) dni = dniEnNombre;
+    }
+    // Fila desalineada: el documento puede estar en otra columna (no solo DNI/Nombre mapeados).
+    if (!dni && mejorMapa.dni !== undefined && mejorMapa.nombre_completo !== undefined) {
+      const evitar = new Set([mejorMapa.dni, mejorMapa.nombre_completo]);
+      for (let ci = 0; ci < celdas.length; ci++) {
+        if (evitar.has(ci)) continue;
+        const d = extraerDni(celdas[ci] ?? '');
+        if (d) {
+          dni = d;
+          break;
+        }
+      }
+    }
     const nombre = (nombreRaw || '').trim() || 'Sin nombre';
     const cargo = (cargoRaw || '').trim() || undefined;
     const area = (areaRaw || '').trim() || undefined;
@@ -701,36 +1519,38 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     if (pareceDni(dniRaw)) filasConDniPlausible++;
 
     if (!dni && !nombreRaw.trim()) {
-      filasOmitidas++;
       continue;
     }
     if (!dni) {
       filasSinDni++;
       if (nombre !== 'Sin nombre') {
         if (modoEmo) {
-          const perfilNombre = perfilNombreCol >= 0 ? (celdas[perfilNombreCol] ?? '').trim() : '';
-          let emoSeleccionada: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null = null;
-          (['PREOC', 'ANUAL', 'RETIRO', 'VISITA'] as const).forEach((t) => {
-            if (emoSeleccionada) return;
-            const col = emoCols[t];
-            if (col != null && isMarcadoEmo(celdas[col] ?? '')) emoSeleccionada = t;
-          });
+          const perfilNombre =
+            perfilNombreCol >= 0 ? resolverTextoPerfilEmoDesdeFila(celdas, perfilNombreCol) : '';
+          const tiposMarcadosCols = listarTiposEmoMarcadosEnColumnas(celdas, emoCols);
+          const emoMultiplesMarcas = tiposMarcadosCols.length > 1;
+          const emoSeleccionada = resolverTipoEmoUnificado(celdas);
           const nombresAdicionales =
             adicionalesCol >= 0 ? extraerNombresDesdeTexto(celdas[adicionalesCol] ?? '') : undefined;
           empleados.push({
-            dni: nombreRaw.trim().slice(0, 20) || 'SIN-DNI',
+            // El DNI es obligatorio: si no se pudo extraer, se deja vacío
+            // para que se registre como error en la pantalla de diagnósticos.
+            dni: '',
             nombre_completo: nombre,
             cargo,
             area,
             ...(perfilNombre ? { perfil_nombre: perfilNombre } : {}),
             ...(emoSeleccionada ? { emo_tipo: emoSeleccionada } : {}),
+            ...(emoMultiplesMarcas ? { emo_multiples_tipos_marcados: true } : {}),
             ...(nombresAdicionales && nombresAdicionales.length > 0 ? { nombres_examenes: nombresAdicionales } : {}),
           });
         } else {
-          const nombresExamenes = columnasExamen.length > 0 ? extraerNombresExamenes(celdas) : undefined;
+          const nombresExamenes = fusionarNombresExamenesNoEmo(celdas);
           const precios = extraerPrecios(celdas);
           empleados.push({
-            dni: nombreRaw.trim().slice(0, 20) || 'SIN-DNI',
+            // El DNI es obligatorio: si no se pudo extraer, se deja vacío
+            // para que se registre como error en la pantalla de diagnósticos.
+            dni: '',
             nombre_completo: nombre,
             cargo,
             area,
@@ -742,17 +1562,14 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
       continue;
     }
     if (!pareceDni(dni) && dni.length < 5) {
-      filasOmitidas++;
       continue;
     }
     if (modoEmo) {
-      const perfilNombre = perfilNombreCol >= 0 ? (celdas[perfilNombreCol] ?? '').trim() : '';
-      let emoSeleccionada: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null = null;
-      (['PREOC', 'ANUAL', 'RETIRO', 'VISITA'] as const).forEach((t) => {
-        if (emoSeleccionada) return;
-        const col = emoCols[t];
-        if (col != null && isMarcadoEmo(celdas[col] ?? '')) emoSeleccionada = t;
-      });
+      const perfilNombre =
+        perfilNombreCol >= 0 ? resolverTextoPerfilEmoDesdeFila(celdas, perfilNombreCol) : '';
+      const tiposMarcadosCols = listarTiposEmoMarcadosEnColumnas(celdas, emoCols);
+      const emoMultiplesMarcas = tiposMarcadosCols.length > 1;
+      const emoSeleccionada = resolverTipoEmoUnificado(celdas);
 
       const nombresAdicionales =
         adicionalesCol >= 0 ? extraerNombresDesdeTexto(celdas[adicionalesCol] ?? '') : undefined;
@@ -763,10 +1580,11 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
         area,
         ...(perfilNombre ? { perfil_nombre: perfilNombre } : {}),
         ...(emoSeleccionada ? { emo_tipo: emoSeleccionada } : {}),
+        ...(emoMultiplesMarcas ? { emo_multiples_tipos_marcados: true } : {}),
         ...(nombresAdicionales && nombresAdicionales.length > 0 ? { nombres_examenes: nombresAdicionales } : {}),
       });
     } else {
-      const nombresExamenes = columnasExamen.length > 0 ? extraerNombresExamenes(celdas) : undefined;
+      const nombresExamenes = fusionarNombresExamenesNoEmo(celdas);
       const precios = extraerPrecios(celdas);
       empleados.push({
         dni: dni.length <= 9 ? dni : dni.slice(0, 9),
@@ -779,11 +1597,20 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     }
   }
 
+  const dedup = deduplicarEmpleadosPorDniParseo(empleados);
+  empleados = dedup.empleados;
+  const duplicados_dni_omitidos = dedup.duplicados.length > 0 ? dedup.duplicados : undefined;
+
   if (filasSinDni > 0) {
-    mensajes.push(`${filasSinDni} fila(s) sin DNI válido se importaron usando el nombre como referencia. Revise los datos.`);
+    mensajes.push(`${filasSinDni} fila(s) sin DNI fueron detectadas. Se marcarán como error y no se podrán importar sin corrección.`);
   }
-  if (filasOmitidas > 0) {
-    mensajes.push(`${filasOmitidas} fila(s) omitidas por estar vacías o no tener datos válidos.`);
+  if (modoEmo) {
+    const sinTipo = empleados.filter((e) => e.perfil_nombre && !e.emo_tipo).length;
+    if (sinTipo > 0) {
+      mensajes.push(
+        `${sinTipo} fila(s) tienen perfil EMO pero no se detectó ninguna marca en las columnas PREOC, Anual, Retiro o Visita (debe haber al menos un carácter en la casilla del tipo elegido). Revise el mapeo de columnas.`
+      );
+    }
   }
   if (empleados.length === 0) {
     mensajes.push('No se encontraron filas de datos válidas después del encabezado.');
@@ -822,5 +1649,202 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     filasIgnoradasAntes: filaEncabezadoGlobal,
     filaEncabezado: filaEncabezadoGlobal,
     mensajes,
+    ...(duplicados_dni_omitidos ? { duplicados_dni_omitidos } : {}),
   };
+}
+
+/** Razón social / RUC leídos del encabezado de plantillas (p. ej. formato EMO TuSalud), no de la tabla de empleados. */
+export type MetadatosEmpresaImport = { razon_social?: string; ruc?: string };
+
+/** Igual que en Excel: NBSP y espacios raros pueden impedir reconocer «RAZON SOCIAL» como etiqueta sola. */
+function normalizarCeldaEmpresaMeta(texto: string): string {
+  return (texto || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/** Celda que solo dice «Razón social» (sin valor): el valor va en la celda de la derecha en plantillas EMO. */
+function esSoloEtiquetaRazonSocial(texto: string): boolean {
+  const t = normalizarCeldaEmpresaMeta(texto);
+  if (!t) return false;
+  const n = normalizarTexto(t);
+  return n === 'razon social' || n === 'razon social:' || /^razon\s+social\s*:?\s*$/i.test(n);
+}
+
+/** No aceptar como razón social el texto de la etiqueta ni variantes vacías. */
+function esTextoEtiquetaRazonSocialRechazable(texto: string): boolean {
+  const t = normalizarCeldaEmpresaMeta(texto);
+  if (!t) return true;
+  const n = normalizarTexto(t);
+  if (n === 'razon social' || n === 'razon social:') return true;
+  if (/^razon\s+social\s*:?\s*$/i.test(n)) return true;
+  return false;
+}
+
+/**
+ * Título del documento TuSalud (misma fila/celda que «RAZON SOCIAL:») — no es el nombre de la empresa.
+ */
+function esTextoTituloPlantillaNoRazonSocial(v: string): boolean {
+  const n = normalizarTexto(normalizarCeldaEmpresaMeta(v));
+  if (n.length < 10) return false;
+  if (/\bformato\s+de\s+solicitud\b/.test(n)) return true;
+  if (/\batencion\s+para\s+emo\b/.test(n)) return true;
+  if (/\bsolicitud\s+de\s+atencion\b/.test(n) && /\bemo\b/.test(n)) return true;
+  if (n.includes('formato') && n.includes('solicitud') && n.includes('atencion')) return true;
+  return false;
+}
+
+/**
+ * El nombre de la empresa **no** puede ser solo la etiqueta del formulario («Razón social», «RAZON SOCIAL», etc.).
+ */
+export function esRazonSocialInvalidaComoNombreEmpresa(valor: string): boolean {
+  const t = normalizarCeldaEmpresaMeta(valor);
+  return esTextoEtiquetaRazonSocialRechazable(valor) || esTextoTituloPlantillaNoRazonSocial(t);
+}
+
+export function sanitizarMetadatosEmpresaImport(meta: MetadatosEmpresaImport): MetadatosEmpresaImport {
+  const out: MetadatosEmpresaImport = { ...meta };
+  if (out.razon_social != null) {
+    const t = normalizarCeldaEmpresaMeta(out.razon_social);
+    if (!t || esRazonSocialInvalidaComoNombreEmpresa(t)) {
+      delete out.razon_social;
+    } else {
+      out.razon_social = t;
+    }
+  }
+  return out;
+}
+
+/** Quita prefijos de etiqueta por si el valor vino en la misma celda. */
+function limpiarValorRazonSocialImport(raw: string): string {
+  let val = normalizarCeldaEmpresaMeta(raw).slice(0, 400);
+  val = val.replace(/^\s*RAZ[OÓ]N\s+SOCIAL\s*[:\s.-]*\s*/i, '').trim();
+  if (!val || esSoloEtiquetaRazonSocial(val)) return '';
+  if (/^ruc\s*:?\s*$/i.test(val)) return '';
+  if (esTextoTituloPlantillaNoRazonSocial(val)) return '';
+  return val;
+}
+
+/**
+ * Columnas de una fila de metadatos (Excel→TSV: tabs; si no hay tabs, 2+ espacios entre etiqueta y valor).
+ */
+function celdasLineaMetaEmpresa(line: string): string[] {
+  const ln = line.replace(/\u00a0/g, ' ').trim();
+  if (!ln) return [];
+  if (ln.includes('\t')) {
+    return splitImportLine(ln, '\t').map((c) => normalizarCeldaEmpresaMeta(c));
+  }
+  if (/\braz[oó]n\s+social/i.test(ln)) {
+    const partes = ln
+      .split(/\s{2,}/)
+      .map((c) => normalizarCeldaEmpresaMeta(c))
+      .filter((c) => c.length > 0);
+    if (partes.length >= 2) return partes;
+  }
+  return [normalizarCeldaEmpresaMeta(ln)];
+}
+
+/** No usar como razón social: RUC numérico, etiqueta repetida, vacío, título del formulario. */
+function esValorVecinoRazonSocialInvalido(v: string): boolean {
+  const t = normalizarCeldaEmpresaMeta(v);
+  if (!t || t.length < 2) return true;
+  if (esTextoEtiquetaRazonSocialRechazable(t)) return true;
+  if (esTextoTituloPlantillaNoRazonSocial(t)) return true;
+  const soloDig = t.replace(/\D/g, '');
+  if (soloDig.length >= 9 && soloDig.length <= 11 && /^[\d\s.-]+$/.test(t.trim())) return true;
+  const nt = normalizarTexto(t);
+  if (nt === 'ruc' || /^ruc\s*:?\s*$/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Valor de empresa = primera celda no vacía a la **derecha** de la etiqueta (solo se saltan huecos vacíos).
+ */
+function extraerRazonSocialVecinoDerecho(cells: string[], kEtiqueta: number): string | undefined {
+  for (let off = 1; off <= 15; off++) {
+    const raw = cells[kEtiqueta + off] ?? '';
+    if (!normalizarCeldaEmpresaMeta(raw)) continue;
+    let v = limpiarValorRazonSocialImport(raw);
+    if (!v) v = normalizarCeldaEmpresaMeta(raw);
+    if (esValorVecinoRazonSocialInvalido(v)) continue;
+    return v;
+  }
+  return undefined;
+}
+
+/**
+ * Busca en las primeras líneas del texto exportado (PDF, Excel→CSV, etc.) etiquetas típicas
+ * RAZON SOCIAL / RUC para sincronizar empresa del cliente sin pasar por “Modificar empresa”.
+ * La razón social es el valor en la celda a la **derecha** de «RAZON SOCIAL» (plantilla TuSalud).
+ */
+export function extraerMetadatosEmpresaDesdeTextoImport(contenido: string): MetadatosEmpresaImport {
+  const head = (contenido || '').slice(0, 16000);
+  const out: MetadatosEmpresaImport = {};
+
+  const rucMatch = head.match(/\bRUC\s*[:\s.-]*\s*(\d{9,11})\b/i);
+  if (rucMatch) out.ruc = rucMatch[1];
+
+  const lines = head.split(/\r?\n/);
+
+  for (let i = 0; i < Math.min(lines.length, 60); i++) {
+    const line = lines[i].replace(/\u00a0/g, ' ').trim();
+    if (!line) continue;
+
+    const cells = celdasLineaMetaEmpresa(line);
+    if (cells.length === 0) continue;
+
+    for (let k = 0; k < cells.length; k++) {
+      const cell = cells[k];
+      const n = normalizarTexto(cell);
+
+      if (/^ruc\s*$/.test(n) || n === 'ruc') {
+        const nextDigits = (cells[k + 1] ?? '').replace(/\D/g, '');
+        if (nextDigits.length >= 9 && nextDigits.length <= 11 && !out.ruc) out.ruc = nextDigits;
+        continue;
+      }
+
+      const inline = limpiarValorRazonSocialImport(cell);
+      if (inline && !esValorVecinoRazonSocialInvalido(inline)) {
+        out.razon_social = inline;
+        break;
+      }
+
+      if (esSoloEtiquetaRazonSocial(cell)) {
+        const der = extraerRazonSocialVecinoDerecho(cells, k);
+        if (der) {
+          out.razon_social = der;
+          break;
+        }
+        continue;
+      }
+
+      if (/^razon\s+social\b/i.test(n) && !inline) {
+        const der = extraerRazonSocialVecinoDerecho(cells, k);
+        if (der) {
+          out.razon_social = der;
+          break;
+        }
+      }
+    }
+
+    if (out.razon_social) break;
+  }
+
+  if (!out.razon_social) {
+    for (let i = 0; i < Math.min(lines.length, 25); i++) {
+      const line = lines[i].replace(/\u00a0/g, ' ').trim();
+      if (!line || line.includes('\t')) continue;
+      const solo = normalizarCeldaEmpresaMeta(line);
+      if (!/\braz[oó]n\s+social/i.test(solo)) continue;
+      const v = limpiarValorRazonSocialImport(solo);
+      if (v && !esValorVecinoRazonSocialInvalido(v)) {
+        out.razon_social = v;
+        break;
+      }
+    }
+  }
+
+  return sanitizarMetadatosEmpresaImport(out);
 }

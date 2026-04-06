@@ -39,6 +39,7 @@ function truncar(s: string, max: number) {
 export function ImportacionMapeoModal({ visible, vista, primaryColor, onConfirm, onCancel }: Props) {
   const [mapeo, setMapeo] = useState<Record<number, CampoMapeo>>({});
   const [columnaPicker, setColumnaPicker] = useState<number | null>(null);
+  const [errorValidacion, setErrorValidacion] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible || !vista || vista.encabezados.length === 0) return;
@@ -48,6 +49,7 @@ export function ImportacionMapeoModal({ visible, vista, primaryColor, onConfirm,
     });
     setMapeo(init);
     setColumnaPicker(null);
+    setErrorValidacion(null);
   }, [visible, vista]);
 
   if (!vista) return null;
@@ -57,8 +59,10 @@ export function ImportacionMapeoModal({ visible, vista, primaryColor, onConfirm,
   const labelFor = (c: CampoMapeo) => CAMPO_MAPEO_OPCIONES.find((o) => o.value === c)?.label ?? c;
 
   const handleConfirmar = () => {
+    setErrorValidacion(null);
     const err = validarMapeoParaImportacion(mapeo, numCols);
     if (err) {
+      setErrorValidacion(err);
       Alert.alert('Revisar mapeo', err);
       return;
     }
@@ -68,102 +72,104 @@ export function ImportacionMapeoModal({ visible, vista, primaryColor, onConfirm,
   return (
     <>
       <Modal visible={visible} animationType="fade" transparent onRequestClose={onCancel}>
-        <Pressable style={styles.overlay} onPress={onCancel}>
-          <Pressable
-            style={[
-              styles.card,
-              {
-                borderColor: primaryColor + '25',
-                ...(Platform.OS === 'android' ? { elevation: 8 } : {}),
-                shadowColor: '#000',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.15,
-                shadowRadius: 12,
-              },
-            ]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            <View style={[styles.header, { backgroundColor: primaryColor + '12', borderBottomColor: primaryColor + '25' }]}>
-              <ThemedText style={styles.title}>Confirmar columnas del archivo</ThemedText>
-              <ThemedText style={styles.subtitle}>
-                Revise o corrija el mapeo sugerido. Luego confirme para importar los empleados.
-              </ThemedText>
-            </View>
+        <View style={styles.overlay} pointerEvents="box-none">
+          {/* Fondo: no anidar el contenido dentro del mismo Pressable que cierra (en web roba el clic a Importar). */}
+          <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="Cerrar" />
+          <View style={styles.cardSurface} pointerEvents="box-none">
+            <View
+              style={[
+                styles.card,
+                {
+                  borderColor: primaryColor + '25',
+                  ...(Platform.OS === 'android' ? { elevation: 8 } : {}),
+                  shadowColor: '#000',
+                  shadowOffset: { width: 0, height: 4 },
+                  shadowOpacity: 0.15,
+                  shadowRadius: 12,
+                },
+              ]}
+            >
+              <View style={[styles.header, { backgroundColor: primaryColor + '12', borderBottomColor: primaryColor + '25' }]}>
+                <ThemedText style={styles.title}>Confirmar columnas del archivo</ThemedText>
+                <ThemedText style={styles.subtitle}>
+                  Revise o corrija el mapeo sugerido y confirme. Las columnas enteras sin uso pueden ir en «Ignorar». Es
+                  normal que algunas celdas sueltas estén vacías (p. ej. un empleo sin área): esas filas se importan
+                  igual.
+                </ThemedText>
+              </View>
 
-            <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
-              {vista.encabezados.map((header, j) => {
-                const muestra = vista.muestras
-                  .slice(0, 3)
-                  .map((row) => truncar(row[j] ?? '', 40))
-                  .filter(Boolean)
-                  .join(' · ');
-                return (
-                  <View key={j} style={[styles.row, { borderBottomColor: primaryColor + '18' }]}>
-                    <View style={styles.rowText}>
-                      <ThemedText style={styles.colHeader}>{truncar(header || `Columna ${j + 1}`, 48)}</ThemedText>
-                      {muestra ? (
-                        <ThemedText style={styles.muestra} numberOfLines={2}>
-                          {muestra}
+              <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
+                {vista.encabezados.map((header, j) => {
+                  return (
+                    <View key={j} style={[styles.row, { borderBottomColor: primaryColor + '18' }]}>
+                      <View style={styles.rowText}>
+                        <ThemedText style={styles.colHeader}>{truncar(header || `Columna ${j + 1}`, 48)}</ThemedText>
+                      </View>
+                      <TouchableOpacity
+                        style={[styles.pickerBtn, { borderColor: primaryColor + '45' }]}
+                        onPress={() => setColumnaPicker(j)}
+                        activeOpacity={0.7}
+                      >
+                        <ThemedText style={styles.pickerBtnText} numberOfLines={2}>
+                          {labelFor(mapeo[j] ?? 'ignorar')}
                         </ThemedText>
-                      ) : null}
+                      </TouchableOpacity>
                     </View>
-                    <TouchableOpacity
-                      style={[styles.pickerBtn, { borderColor: primaryColor + '45' }]}
-                      onPress={() => setColumnaPicker(j)}
-                      activeOpacity={0.7}
-                    >
-                      <ThemedText style={styles.pickerBtnText} numberOfLines={2}>
-                        {labelFor(mapeo[j] ?? 'ignorar')}
-                      </ThemedText>
-                    </TouchableOpacity>
-                  </View>
-                );
-              })}
-            </ScrollView>
+                  );
+                })}
+              </ScrollView>
 
-            <View style={styles.footer}>
-              <TouchableOpacity style={[styles.btnSecondary, { borderColor: primaryColor + '40' }]} onPress={onCancel}>
-                <ThemedText style={styles.btnSecondaryText}>Cancelar</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.btnPrimary, { backgroundColor: primaryColor }]}
-                onPress={handleConfirmar}
-              >
-                <ThemedText style={styles.btnPrimaryText}>Importar</ThemedText>
-              </TouchableOpacity>
+              {errorValidacion ? (
+                <View style={[styles.errorBanner, { borderColor: primaryColor + '35', backgroundColor: primaryColor + '10' }]}>
+                  <ThemedText style={styles.errorText}>{errorValidacion}</ThemedText>
+                </View>
+              ) : null}
+
+              <View style={styles.footer}>
+                <TouchableOpacity style={[styles.btnSecondary, { borderColor: primaryColor + '40' }]} onPress={onCancel}>
+                  <ThemedText style={styles.btnSecondaryText}>Cancelar</ThemedText>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.btnPrimary, { backgroundColor: primaryColor }]}
+                  onPress={handleConfirmar}
+                  activeOpacity={0.85}
+                >
+                  <ThemedText style={styles.btnPrimaryText}>Importar</ThemedText>
+                </TouchableOpacity>
+              </View>
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       <Modal visible={columnaPicker !== null} animationType="fade" transparent onRequestClose={() => setColumnaPicker(null)}>
-        <Pressable style={styles.overlay} onPress={() => setColumnaPicker(null)}>
-          <Pressable
-            style={[styles.pickerCard, { borderColor: primaryColor + '25' }]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            <ThemedText style={styles.pickerTitle}>Campo para la columna</ThemedText>
-            <ScrollView style={{ maxHeight: 360 }}>
-              {CAMPO_MAPEO_OPCIONES.map((opt) => (
-                <TouchableOpacity
-                  key={opt.value}
-                  style={[styles.optionRow, { borderBottomColor: primaryColor + '12' }]}
-                  onPress={() => {
-                    if (columnaPicker !== null) {
-                      setMapeo((prev) => ({ ...prev, [columnaPicker]: opt.value }));
-                    }
-                    setColumnaPicker(null);
-                  }}
-                >
-                  <ThemedText style={styles.optionText}>{opt.label}</ThemedText>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <TouchableOpacity style={styles.optionClose} onPress={() => setColumnaPicker(null)}>
-              <ThemedText style={{ color: primaryColor, fontWeight: '600' }}>Cerrar</ThemedText>
-            </TouchableOpacity>
-          </Pressable>
-        </Pressable>
+        <View style={styles.overlay} pointerEvents="box-none">
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setColumnaPicker(null)} />
+          <View style={styles.cardSurface} pointerEvents="box-none">
+            <View style={[styles.pickerCard, { borderColor: primaryColor + '25' }]}>
+              <ThemedText style={styles.pickerTitle}>Campo para la columna</ThemedText>
+              <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
+                {CAMPO_MAPEO_OPCIONES.map((opt) => (
+                  <TouchableOpacity
+                    key={opt.value}
+                    style={[styles.optionRow, { borderBottomColor: primaryColor + '12' }]}
+                    onPress={() => {
+                      if (columnaPicker !== null) {
+                        setMapeo((prev) => ({ ...prev, [columnaPicker]: opt.value }));
+                      }
+                      setColumnaPicker(null);
+                    }}
+                  >
+                    <ThemedText style={styles.optionText}>{opt.label}</ThemedText>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              <TouchableOpacity style={styles.optionClose} onPress={() => setColumnaPicker(null)}>
+                <ThemedText style={{ color: primaryColor, fontWeight: '600' }}>Cerrar</ThemedText>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
     </>
   );
@@ -176,6 +182,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 16,
     paddingVertical: 24,
+  },
+  cardSurface: {
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+    zIndex: 1,
   },
   card: {
     maxHeight: '90%',
@@ -202,7 +214,6 @@ const styles = StyleSheet.create({
   },
   rowText: { flex: 1, minWidth: 0 },
   colHeader: { fontSize: 14, fontWeight: '600' },
-  muestra: { fontSize: 12, opacity: 0.65, marginTop: 4 },
   pickerBtn: {
     flexShrink: 0,
     maxWidth: '46%',
@@ -212,6 +223,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   pickerBtnText: { fontSize: 13, textAlign: 'right' },
+  errorBanner: {
+    marginHorizontal: 14,
+    marginBottom: 4,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  errorText: { fontSize: 13, lineHeight: 18 },
   footer: {
     flexDirection: 'row',
     justifyContent: 'flex-end',

@@ -167,6 +167,14 @@ export function useEmoPerfiles() {
       perfil_id: number;
       tipo_emo: EmoTipo;
       examenes: EmoPerfilExamen[];
+      /** Nombre canónico del perfil en base de datos. */
+      nombre_perfil_bd?: string;
+      /** Coincidió solo comparando sin espacios (nombre del archivo vs BD). */
+      coincidencia_laxa?: boolean;
+      /** Coincidió por contención parcial del nombre. */
+      coincidencia_parcial?: boolean;
+      /** Texto solicitado distinto al nombre en BD (espacios unificados). */
+      texto_distinto_de_bd?: boolean;
     }> => {
       setLoading(true);
       setError(null);

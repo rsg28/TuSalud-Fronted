@@ -22,7 +22,10 @@ export function useEmpresaUsuario() {
 
   const setEmpresaUsuario = useCallback(
     async (
-      body: { empresa_id: number } | { razon_social: string; ruc?: string; direccion?: string; contacto?: string }
+      body:
+        | { empresa_id: number }
+        | { razon_social: string; ruc?: string; direccion?: string; contacto?: string }
+        | { ruc: string }
     ): Promise<Empresa> => {
       const token = await storage.getToken();
       if (!token) throw new Error('Debes iniciar sesión');

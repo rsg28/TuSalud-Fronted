@@ -27,16 +27,32 @@ import { usePedidos } from '@/hooks/usePedidos';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { Notification } from '@/components/notification';
+import { useReniec } from '@/hooks/useReniec';
 import {
   parseEmpleadosFile,
+  pareceDni,
+  claveDniParaDedupImport,
   normalizarParaComparacion,
+  normalizarNombrePerfilEmoImport,
   crearVistaPreviaImportacion,
   type ResultadoParseoEmpleados,
   type CampoMapeo,
 } from '@/utils/parseEmpleadosFile';
+import {
+  crearDiagnostico,
+  diagnosticosDesdeResultadoParseo,
+  diagnosticosDesdeLineasNombrePerfilBd,
+  diagnosticosDesdePerfilesSinExamenes,
+  diagnosticosDesdeFallosResolucionPerfil,
+  type FalloResolucionPerfilItem,
+  diagnosticosDesdeLineasModalMasivo,
+  diagnosticoPerfilModalNombreDistinto,
+  diagnosticosDesdeReniecDniNoCoincide,
+  diagnosticosDesdeExamenesAdicionalesNoEncontrados,
+  contarPacientesSinErrorFuerteImport,
+} from '@/utils/diagnosticosImportacion';
 import { ImportacionMapeoModal } from '@/components/import/ImportacionMapeoModal';
 import { useEmoPerfiles, type EmoPerfilConExamenes, type EmoTipo } from '@/hooks/useEmoPerfiles';
-
 type EmpleadoFormData = {
   dni: string;
   nombre_completo: string;
@@ -137,6 +153,8 @@ type EmpleadoPendiente = {
   precios_por_examen?: { nombre: string; precio: number }[];
   /** Precio total sugerido por la empresa para esta fila (del archivo importado) */
   precio_total_sugerido?: number;
+  /** Importación EMO: el archivo tenía más de una columna de tipo marcada; el usuario debe confirmar un solo tipo. */
+  emo_multiples_tipos_marcados?: boolean;
 };
 
 /** Misma lógica que el backend (`normalizarNombrePerfil`) para validar coincidencia exacta al resolver. */
@@ -170,12 +188,22 @@ export default function EditarPedidoScreen() {
   const {
     datosImportadosPendientes,
     setDatosImportadosPendientes,
+    resultadoImportacionPendiente,
+    setResultadoImportacionPendiente,
     incluirCotizacionDelArchivo,
     setIncluirCotizacionDelArchivo,
     previewCotizacionItems,
     setPreviewCotizacionItems,
     setExamenesNoEncontrados: setExamenesNoEncontradosCtx,
     solicitarRefetchListaPedidosCliente,
+    diagnosticosImportacion,
+    setDiagnosticosImportacion,
+    agregarDiagnosticosImportacion,
+    limpiarDiagnosticosImportacion,
+    ignorarErroresImportacion,
+    setIgnorarErroresImportacion,
+    validarReniecAlAplicarImportacion,
+    setValidarReniecAlAplicarImportacion,
   } = useVentasContext();
   const { getMisEmpresas } = useEmpresas();
   const { listarSedes } = useSedes();
@@ -184,6 +212,7 @@ export default function EditarPedidoScreen() {
   const { crearCotizacion: crearCotizacionApi, actualizarEstado: actualizarEstadoCotizacion } = useCotizaciones();
   const { resolveEmoPerfil, listarPerfilesFiltrados } = useEmoPerfiles();
   const isDesktop = useIsDesktop();
+  const { validarDni } = useReniec();
 
   const [empresas, setEmpresas] = useState<Array<{ id: number; razon_social?: string }>>([]);
   const [sedes, setSedes] = useState<Array<{ id: number; nombre: string }>>([]);
@@ -219,6 +248,8 @@ export default function EditarPedidoScreen() {
   /** Controla que primero se resuelva el set base EMO antes de resolver exámenes adicionales del archivo. */
   const [emoBaseResolucionCompleta, setEmoBaseResolucionCompleta] = useState(true);
   const resolverEmoPerfilBaseRef = useRef(false);
+  const reniecVerificacionRunIdRef = useRef(0);
+  const prevSedeIdParaEmoRef = useRef<number | null>(null);
   const [queryBusqueda, setQueryBusqueda] = useState('');
   const queryBusquedaRef = useRef('');
   const [resultadosBusqueda, setResultadosBusqueda] = useState<Array<{ examen_id: number; nombre_examen: string; examen_principal?: string; precio: number }>>([]);
@@ -232,6 +263,11 @@ export default function EditarPedidoScreen() {
   const [errorImportacion, setErrorImportacion] = useState<string | null>(null);
   /** Notificación verde de éxito al importar archivo correctamente */
   const [notificacionImportacionExito, setNotificacionImportacionExito] = useState<string | null>(null);
+  /** Filas del último parseo vs pacientes que quedaron en lista (p. ej. tras «ignorar errores»). */
+  const [resumenFilasImportacion, setResumenFilasImportacion] = useState<{
+    totalFilas: number;
+    pacientesEnLista: number;
+  } | null>(null);
   /** Mostrar modal "¿Agregar cotización al pedido?" cuando el archivo trae precios (visible en web donde Alert puede no mostrarse) */
   const [mostrarAlertaCotizacionDetectada, setMostrarAlertaCotizacionDetectada] = useState(false);
   /** Vista previa de importación (encabezados + muestras) antes de confirmar mapeo de columnas */
@@ -242,15 +278,42 @@ export default function EditarPedidoScreen() {
         muestras: string[][];
         sugerencias: CampoMapeo[];
         filaEncabezadoEnLineasNoVacias: number;
+        fusionarEncabezadoConSiguiente?: boolean;
       }
   >(null);
   const [contenidoImportPendiente, setContenidoImportPendiente] = useState<string | null>(null);
+
+  /** Evita cierres obsoletos al pulsar Importar (web / batching). */
+  const importMapeoRef = useRef<{
+    contenido: string | null;
+    vista: {
+      encabezados: string[];
+      muestras: string[][];
+      sugerencias: CampoMapeo[];
+      filaEncabezadoEnLineasNoVacias: number;
+      fusionarEncabezadoConSiguiente?: boolean;
+    } | null;
+  }>({ contenido: null, vista: null });
+  useEffect(() => {
+    importMapeoRef.current = {
+      contenido: contenidoImportPendiente,
+      vista: vistaPreviaImport,
+    };
+  }, [contenidoImportPendiente, vistaPreviaImport]);
 
   // En "Nuevo pedido", este flag viene del contexto y puede quedar "pegado" de una sesión anterior.
   // Lo reseteamos al entrar a esta pantalla; si luego se importa un archivo con cotización, el efecto de importación lo volverá a setear.
   useEffect(() => {
     if (isNuevo) setIncluirCotizacionDelArchivo(false);
   }, [isNuevo, setIncluirCotizacionDelArchivo]);
+
+  // Evita mostrar diagnósticos viejos cuando se abre un pedido existente.
+  useEffect(() => {
+    if (!isNuevo) {
+      limpiarDiagnosticosImportacion();
+      setResumenFilasImportacion(null);
+    }
+  }, [isNuevo, limpiarDiagnosticosImportacion]);
 
   const handleQueryChange = useCallback((text: string) => {
     setQueryBusqueda(text);
@@ -280,90 +343,279 @@ export default function EditarPedidoScreen() {
 
       setErrorImportacion(null);
       console.log('[Import] Importación OK, asignando', resultado.empleados.length, 'empleados');
-      const empleadosConExamenes: EmpleadoPendiente[] = resultado.empleados.map((e) => ({
+      console.log('[Import][debug] ========== Pacientes (normalizados para estado) ==========');
+      let empleadosConExamenes: EmpleadoPendiente[] = resultado.empleados.map((e) => ({
         dni: e.dni,
         nombre_completo: e.nombre_completo,
         cargo: e.cargo,
         area: e.area,
         examenes_asignados: [],
-        ...(e.perfil_nombre ? { perfil_nombre: String(e.perfil_nombre) } : {}),
+        ...(e.perfil_nombre
+          ? { perfil_nombre: normalizarNombrePerfilEmoImport(String(e.perfil_nombre)) }
+          : {}),
         ...(e.emo_tipo ? { emo_tipo: String(e.emo_tipo).toUpperCase() as EmoTipo } : {}),
+        ...(e.emo_multiples_tipos_marcados ? { emo_multiples_tipos_marcados: true } : {}),
         emo_perfil_id: null,
         ...(e.nombres_examenes?.length ? { nombres_examenes: e.nombres_examenes } : {}),
         ...(e.precios_por_examen?.length ? { precios_por_examen: e.precios_por_examen } : {}),
         ...(e.precio_total_sugerido != null ? { precio_total_sugerido: e.precio_total_sugerido } : {}),
       }));
+      empleadosConExamenes.forEach((e, idx) => {
+        console.log(`[Import][debug] Paciente ${idx + 1}/${empleadosConExamenes.length}`, {
+          nombre_completo: e.nombre_completo,
+          dni: e.dni,
+          perfil_nombre: e.perfil_nombre ?? null,
+          emo_tipo: e.emo_tipo ?? null,
+          nombres_examenes: e.nombres_examenes ?? null,
+          cargo: e.cargo ?? null,
+          area: e.area ?? null,
+          emo_perfil_id: e.emo_perfil_id ?? null,
+          examenes_asignados: e.examenes_asignados?.length ?? 0,
+        });
+      });
+
+      // Ignorar filas con errores (cuando el usuario lo confirma) eliminando del set base por DNI.
+      // Filas sin DNI reconocible: mismo criterio que el parser (pareceDni: 7–9 dígitos), no exigir
+      // exactamente 8: extraerDni puede dejar 7 u 9 y el paciente válido quedaría fuera por error.
+      // Las claves de diagnóstico pueden ser 8 u 9 dígitos; se comparan también los primeros 8.
+      if (ignorarErroresImportacion) {
+        const digitOnly = (s: string) => String(s || '').replace(/[^\d]/g, '');
+        const agregarClavesDni = (set: Set<string>, dig: string) => {
+          if (!dig) return;
+          set.add(dig);
+          if (dig.length >= 8) set.add(dig.slice(0, 8));
+        };
+        const dnisConError = new Set<string>();
+        for (const diag of diagnosticosImportacion) {
+          if (diag.severidad !== 'error') continue;
+          if (diag.categoria !== 'reniec_dni_no_coincide' && diag.categoria !== 'perfil_sin_emo_tipo') continue;
+          agregarClavesDni(dnisConError, digitOnly(String(diag.dni ?? '')));
+        }
+        empleadosConExamenes = empleadosConExamenes.filter((e) => {
+          const raw = String(e.dni ?? '');
+          const dniDig = digitOnly(raw);
+          if (!dniDig || !pareceDni(raw)) return false;
+          const claves = dniDig.length >= 8 ? [dniDig, dniDig.slice(0, 8)] : [dniDig];
+          return !claves.some((k) => dnisConError.has(k));
+        });
+        setIgnorarErroresImportacion(false);
+      }
+
       setEmpleadosPendientes(empleadosConExamenes);
+      setResumenFilasImportacion({
+        totalFilas: resultado.empleados.length,
+        pacientesEnLista: empleadosConExamenes.length,
+      });
       setExamenesConocidos({});
       setExamenesNoEncontrados([]);
       setExamenesNoEncontradosCtx(null);
+      const diagsParser = diagnosticosDesdeResultadoParseo(resultado);
+      setDiagnosticosImportacion(diagsParser);
+
+      // Verificación RENIEC por DNI (2do nivel de diagnóstico), opcional según «Revisar importación».
+      const ejecutarReniec = validarReniecAlAplicarImportacion;
+      setValidarReniecAlAplicarImportacion(true);
+
+      if (!ejecutarReniec) {
+        resolverEmoPerfilBaseRef.current = false;
+        const tieneEmoPerfil = empleadosConExamenes.some((e) => e.perfil_nombre && e.emo_tipo);
+        setEmoBaseResolucionCompleta(!tieneEmoPerfil);
+        const nListos = contarPacientesSinErrorFuerteImport(empleadosConExamenes, [
+          ...diagnosticosImportacion,
+          ...diagsParser,
+        ]);
+        setNotificacionImportacionExito(`Se importaron ${nListos} paciente(s) correctamente.`);
+        const tieneCotizacion = empleadosConExamenes.some(
+          (e) => e.precio_total_sugerido != null || (e.precios_por_examen?.length ?? 0) > 0
+        );
+        if (tieneCotizacion) {
+          setMostrarAlertaCotizacionDetectada(true);
+        } else {
+          setIncluirCotizacionDelArchivo(false);
+        }
+        return;
+      }
+
+      const runId = (reniecVerificacionRunIdRef.current += 1);
+      void (async () => {
+        const dniSoloDigitos = (dni: string) => String(dni || '').replace(/[^\d]/g, '');
+        const normalizarNombreParaReniec = (s: string) =>
+          normalizarParaComparacion(s.replace(/[^\wáéíóúñÁÉÍÓÚÑ\s]/g, ' '));
+        const tokensDe = (s: string) => normalizarNombreParaReniec(s).split(' ').filter(Boolean);
+
+        // Para el caso “no se parece en nada” usamos una similitud simple por tokens:
+        // coincidencia de palabras / tamaño del mayor conjunto.
+        const similitudTokens = (a: string, b: string) => {
+          const ta = tokensDe(a);
+          const tb = tokensDe(b);
+          if (ta.length === 0 || tb.length === 0) return 0;
+          const setA = new Set(ta);
+          const setB = new Set(tb);
+          let inter = 0;
+          for (const t of setA) if (setB.has(t)) inter++;
+          return inter / Math.max(setA.size, setB.size, 1);
+        };
+
+        const mismatches: Array<{
+          dni: string;
+          nombreArchivo: string;
+          nombreReniec: string;
+          codigoVerificacion?: string | null;
+          okReniec: boolean;
+          motivo?: 'formato_dni' | 'reniec_sin_respuesta' | 'nombre_no_coincide';
+        }> = [];
+
+        const dnisValidos = new Set<string>();
+        for (const emp of empleadosConExamenes) {
+          const dniOriginal = (emp.dni || '').trim();
+          const dniDigit = dniSoloDigitos(dniOriginal);
+          const dniToUse = dniDigit || dniOriginal;
+
+          if (!dniToUse || dniDigit.length !== 8) {
+            mismatches.push({
+              dni: dniToUse,
+              nombreArchivo: emp.nombre_completo,
+              nombreReniec: '—',
+              codigoVerificacion: null,
+              okReniec: false,
+              motivo: 'formato_dni',
+            });
+            continue;
+          }
+          dnisValidos.add(dniDigit);
+        }
+
+        const dnisUnicos = Array.from(dnisValidos);
+        const cache = new Map<
+          string,
+          Awaited<ReturnType<typeof validarDni>> & { nombreCompletoReniec?: string }
+        >();
+
+        const limit = Math.min(6, Math.max(1, dnisUnicos.length));
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < dnisUnicos.length) {
+            const idx = cursor++;
+            const dni = dnisUnicos[idx];
+            try {
+              const resp = await validarDni(dni);
+              const ren = resp?.reniec;
+              const nombreCompletoReniec =
+                ren?.nombre_completo ||
+                (ren?.nombres && ren?.apellido_paterno && ren?.apellido_materno
+                  ? `${ren.nombres} ${ren.apellido_paterno} ${ren.apellido_materno}`
+                  : '');
+              cache.set(dni, { ...resp, nombreCompletoReniec });
+            } catch (e) {
+              cache.set(dni, { ok: false, reniec: null, error: e instanceof Error ? e.message : String(e) });
+            }
+          }
+        };
+
+        await Promise.all(new Array(limit).fill(0).map(() => worker()));
+        if (reniecVerificacionRunIdRef.current !== runId) return; // importación reemplazada
+
+        for (const emp of empleadosConExamenes) {
+          const dniDigit = dniSoloDigitos((emp.dni || '').trim());
+          if (!dniDigit || dniDigit.length !== 8) continue;
+
+          const ren = cache.get(dniDigit);
+          const reniecNombre = ren?.nombreCompletoReniec || '';
+
+          if (!ren?.ok || !reniecNombre) {
+            mismatches.push({
+              dni: dniDigit,
+              nombreArchivo: emp.nombre_completo,
+              nombreReniec: reniecNombre || '—',
+              codigoVerificacion: ren?.reniec?.codigo_verificacion ?? null,
+              okReniec: false,
+              motivo: 'reniec_sin_respuesta',
+            });
+            continue;
+          }
+
+          const sim = similitudTokens(emp.nombre_completo, reniecNombre);
+          if (sim < 0.4) {
+            mismatches.push({
+              dni: dniDigit,
+              nombreArchivo: emp.nombre_completo,
+              nombreReniec: reniecNombre,
+              codigoVerificacion: ren?.reniec?.codigo_verificacion ?? null,
+              okReniec: true,
+              motivo: 'nombre_no_coincide',
+            });
+          }
+        }
+
+        const reniecDiags =
+          mismatches.length > 0 ? diagnosticosDesdeReniecDniNoCoincide(mismatches) : [];
+        if (mismatches.length > 0) {
+          agregarDiagnosticosImportacion(reniecDiags);
+        }
+        const nListos = contarPacientesSinErrorFuerteImport(empleadosConExamenes, [
+          ...diagsParser,
+          ...reniecDiags,
+        ]);
+        setNotificacionImportacionExito(`Se importaron ${nListos} paciente(s) correctamente.`);
+      })();
+
       resolverEmoPerfilBaseRef.current = false;
-      const tieneEmoPerfil = resultado.empleados.some((e) => e.perfil_nombre && e.emo_tipo);
+      const tieneEmoPerfil = empleadosConExamenes.some((e) => e.perfil_nombre && e.emo_tipo);
       setEmoBaseResolucionCompleta(!tieneEmoPerfil);
-      setNotificacionImportacionExito(`Se importaron ${resultado.empleados.length} empleado(s) correctamente.`);
       const tieneCotizacion = empleadosConExamenes.some(
         (e) => e.precio_total_sugerido != null || (e.precios_por_examen?.length ?? 0) > 0
       );
       if (tieneCotizacion) {
         setMostrarAlertaCotizacionDetectada(true);
-        setTimeout(() => {
-          Alert.alert(
-            'Cotización detectada',
-            'Se ha detectado una cotización en el archivo (precios por examen o monto total). ¿Desea agregarla al pedido? El vendedor podrá revisarla.',
-            [
-              {
-                text: 'No',
-                onPress: () => {
-                  setMostrarAlertaCotizacionDetectada(false);
-                  setIncluirCotizacionDelArchivo(false);
-                  setEmpleadosPendientes((prev) =>
-                    prev.map((emp) => ({
-                      ...emp,
-                      precios_por_examen: undefined,
-                      precio_total_sugerido: undefined,
-                    }))
-                  );
-                },
-              },
-              {
-                text: 'Sí',
-                onPress: () => {
-                  setMostrarAlertaCotizacionDetectada(false);
-                  setIncluirCotizacionDelArchivo(true);
-                },
-              },
-            ]
-          );
-        }, 100);
       } else {
         setIncluirCotizacionDelArchivo(false);
       }
-      if (resultado.mensajes.length > 0 && !tieneCotizacion) {
-        setTimeout(
-          () =>
-            Alert.alert(
-              'Importación completada',
-              [`Se importaron ${resultado.empleados.length} empleado(s).`, ...resultado.mensajes].join('\n\n')
-            ),
-          100
-        );
-      }
     },
-    [setExamenesNoEncontradosCtx, setIncluirCotizacionDelArchivo]
+    [
+      diagnosticosImportacion,
+      ignorarErroresImportacion,
+      setIgnorarErroresImportacion,
+      setDiagnosticosImportacion,
+      agregarDiagnosticosImportacion,
+      setExamenesNoEncontradosCtx,
+      setIncluirCotizacionDelArchivo,
+      setValidarReniecAlAplicarImportacion,
+      validarReniecAlAplicarImportacion,
+      validarDni,
+    ]
   );
 
   const confirmarMapeoImportacion = useCallback(
     (mapeo: Record<number, CampoMapeo>) => {
-      if (!contenidoImportPendiente || !vistaPreviaImport) return;
-      const resultado = parseEmpleadosFile(contenidoImportPendiente, {
+      const { contenido, vista } = importMapeoRef.current;
+      if (!contenido || !vista) return;
+      const resultado = parseEmpleadosFile(contenido, {
         mapeoPorColumna: mapeo,
-        filaEncabezadoEnLineasNoVacias: vistaPreviaImport.filaEncabezadoEnLineasNoVacias,
+        filaEncabezadoEnLineasNoVacias: vista.filaEncabezadoEnLineasNoVacias,
+        fusionarEncabezadoConSiguiente: vista.fusionarEncabezadoConSiguiente,
       });
+
+      console.log('[Import][debug] ========== Confirmar mapeo (parser) ==========');
+      console.log('[Import][debug] Parser: total filas empleados', resultado.empleados.length);
+      resultado.empleados.forEach((e, idx) => {
+        console.log(`[Import][debug] Paciente ${idx + 1}/${resultado.empleados.length} (raw parser)`, {
+          nombre_completo: e.nombre_completo,
+          dni: e.dni,
+          perfil_nombre: e.perfil_nombre ?? null,
+          emo_tipo: e.emo_tipo ?? null,
+          nombres_examenes: e.nombres_examenes ?? null,
+          cargo: e.cargo ?? null,
+          area: e.area ?? null,
+        });
+      });
+
       setVistaPreviaImport(null);
       setContenidoImportPendiente(null);
+
+      setValidarReniecAlAplicarImportacion(true);
       aplicarResultadoImportacion(resultado);
     },
-    [contenidoImportPendiente, vistaPreviaImport, aplicarResultadoImportacion]
+    [aplicarResultadoImportacion, setValidarReniecAlAplicarImportacion]
   );
 
   const cancelarMapeoImportacion = useCallback(() => {
@@ -458,9 +710,18 @@ export default function EditarPedidoScreen() {
         muestras: preview.muestras,
         sugerencias: preview.sugerencias,
         filaEncabezadoEnLineasNoVacias: preview.filaEncabezadoEnLineasNoVacias,
+        fusionarEncabezadoConSiguiente: preview.fusionarEncabezadoConSiguiente,
       });
     }
   }, [datosImportadosPendientes, setDatosImportadosPendientes]);
+
+  /** Importación ya parseada en la pantalla dedicada (sin pasar por el modal de mapeo). */
+  useEffect(() => {
+    if (!resultadoImportacionPendiente) return;
+    const r = resultadoImportacionPendiente;
+    setResultadoImportacionPendiente(null);
+    aplicarResultadoImportacion(r);
+  }, [resultadoImportacionPendiente, setResultadoImportacionPendiente, aplicarResultadoImportacion]);
 
   // Resolver exámenes base a partir de (perfilNombre + emoTipo) cuando el archivo viene en formato EMO.
   useEffect(() => {
@@ -468,6 +729,7 @@ export default function EditarPedidoScreen() {
     if (!sedeId || !tieneEmoPerfil || emoBaseResolucionCompleta) return;
     if (resolverEmoPerfilBaseRef.current) return;
 
+    let cancelado = false;
     resolverEmoPerfilBaseRef.current = true;
     setEmoBaseResolucionCompleta(false);
     setResolviendoExamenesArchivo(true);
@@ -476,27 +738,37 @@ export default function EditarPedidoScreen() {
       const keys = new Map<string, { perfilNombre: string; emoTipo: EmoTipo }>();
       empleadosPendientes.forEach((e) => {
         if (!e.perfil_nombre || !e.emo_tipo) return;
-        const perfilNombre = String(e.perfil_nombre).trim();
+        const perfilNombre = normalizarNombrePerfilEmoImport(String(e.perfil_nombre));
         const emoTipo = String(e.emo_tipo).trim().toUpperCase() as EmoTipo;
         if (!perfilNombre || !emoTipo) return;
         const key = `${perfilNombre}|||${emoTipo}`;
         if (!keys.has(key)) keys.set(key, { perfilNombre, emoTipo });
       });
 
-      const pendientes: string[] = [];
-      const examIdsByKey = new Map<string, { perfil_id: number | null; examenIds: number[] }>();
+      const fallosResolucion: FalloResolucionPerfilItem[] = [];
+      const examIdsByKey = new Map<
+        string,
+        { perfil_id: number | null; examenIds: number[]; nombre_perfil_bd?: string }
+      >();
       const examInfoUpdate: Record<number, { id: number; nombre: string; precio: number }> = {};
+      const lineasAlertaNombreBd = new Set<string>();
 
       for (const [_key, payload] of keys.entries()) {
+        if (cancelado) return;
         try {
           const res = await resolveEmoPerfil({
             perfilNombre: payload.perfilNombre,
             emoTipo: payload.emoTipo,
             sedeId: sedeId!,
           });
+          if (cancelado) return;
           const key = `${payload.perfilNombre}|||${payload.emoTipo}`;
           const examenIds = (res.examenes ?? []).map((x) => x.examen_id);
-          examIdsByKey.set(key, { perfil_id: res.perfil_id ?? null, examenIds });
+          examIdsByKey.set(key, {
+            perfil_id: res.perfil_id ?? null,
+            examenIds,
+            nombre_perfil_bd: res.nombre_perfil_bd,
+          });
           (res.examenes ?? []).forEach((x) => {
             examInfoUpdate[x.examen_id] = {
               id: x.examen_id,
@@ -504,22 +776,54 @@ export default function EditarPedidoScreen() {
               precio: x.precio ?? 0,
             };
           });
+          if (res.coincidencia_laxa || res.coincidencia_parcial || res.texto_distinto_de_bd) {
+            const bd = res.nombre_perfil_bd ?? '—';
+            const sufijo = res.coincidencia_laxa
+              ? ' [sin espacios]'
+              : res.coincidencia_parcial
+                ? ' [coincidencia parcial]'
+                : '';
+            const linea = `• «${payload.perfilNombre}» → «${bd}» (${payload.emoTipo})${sufijo}`;
+            lineasAlertaNombreBd.add(linea);
+          }
         } catch (err: unknown) {
+          if (cancelado) return;
           const msg = err instanceof Error ? err.message : String(err);
-          pendientes.push(`${payload.perfilNombre} (${payload.emoTipo})${msg ? `: ${msg}` : ''}`);
+          const keyFallo = `${payload.perfilNombre}|||${payload.emoTipo}`;
+          const pacientes = empleadosPendientes
+            .filter((e) => {
+              if (!e.perfil_nombre || !e.emo_tipo) return false;
+              const pn = normalizarNombrePerfilEmoImport(String(e.perfil_nombre));
+              const et = String(e.emo_tipo).trim().toUpperCase() as EmoTipo;
+              return `${pn}|||${et}` === keyFallo;
+            })
+            .map((e) => e.nombre_completo);
+          fallosResolucion.push({
+            perfilNombre: payload.perfilNombre,
+            emoTipo: payload.emoTipo,
+            errorMsg: msg || undefined,
+            pacientes,
+          });
         }
       }
 
-      if (pendientes.length > 0) {
+      if (cancelado) return;
+
+      if (fallosResolucion.length > 0) {
         const detalle = [
-          'Perfil EMO no identificado en BD. Bloqueando auto-asignación del pedido.',
-          'Ingrese los exámenes manualmente desde "Ver pacientes".',
+          'No se pudo resolver el perfil EMO en la base de datos (nombre exacto o sede).',
+          'Revise que exista el perfil y exámenes para ese tipo EMO, o asigne manualmente en «Ver pacientes».',
           '',
-          ...pendientes.slice(0, 5).map((p) => `• ${p}`),
+          ...fallosResolucion.flatMap((f) =>
+            (f.pacientes.length > 0 ? f.pacientes : ['(sin nombre)']).map((nombre) => {
+              const errPart = f.errorMsg ? ` (${f.errorMsg})` : '';
+              return `• «${nombre}»: Perfil «${f.perfilNombre}» con tipo EMO «${f.emoTipo}» no existe${errPart}`;
+            })
+          ),
         ].join('\n');
 
         setErrorImportacion(detalle);
-        Alert.alert('Error al importar', detalle, [{ text: 'Entendido' }]);
+        agregarDiagnosticosImportacion(diagnosticosDesdeFallosResolucionPerfil(fallosResolucion));
         setEmpleadosPendientes((prev) =>
           prev.map((emp) => ({
             ...emp,
@@ -527,22 +831,43 @@ export default function EditarPedidoScreen() {
             emo_perfil_id: null,
           }))
         );
-        setEmoBaseResolucionCompleta(false);
+        setEmoBaseResolucionCompleta(true);
         return;
       }
+
+      if (cancelado) return;
+
+      const alertasNombreArr = Array.from(lineasAlertaNombreBd);
+      if (alertasNombreArr.length > 0) {
+        agregarDiagnosticosImportacion(diagnosticosDesdeLineasNombrePerfilBd(alertasNombreArr));
+      }
+
+      const perfilesSinExamenesEnCat: string[] = [];
+      for (const [_k, payload] of keys.entries()) {
+        const key = `${payload.perfilNombre}|||${payload.emoTipo}`;
+        const ids = examIdsByKey.get(key)?.examenIds ?? [];
+        if (ids.length === 0) perfilesSinExamenesEnCat.push(`${payload.perfilNombre} (${payload.emoTipo})`);
+      }
+      if (perfilesSinExamenesEnCat.length > 0) {
+        agregarDiagnosticosImportacion(diagnosticosDesdePerfilesSinExamenes(perfilesSinExamenesEnCat));
+      }
+
+      if (cancelado) return;
 
       setExamenesConocidos((prev) => ({ ...prev, ...examInfoUpdate }));
       setEmpleadosPendientes((prev) =>
         prev.map((emp) => {
           if (!emp.perfil_nombre || !emp.emo_tipo) return emp;
-          const perfilNombre = String(emp.perfil_nombre).trim();
+          const perfilNombre = normalizarNombrePerfilEmoImport(String(emp.perfil_nombre));
           const emoTipo = String(emp.emo_tipo).trim().toUpperCase() as EmoTipo;
           const key = `${perfilNombre}|||${emoTipo}`;
           const data = examIdsByKey.get(key);
           if (!data) return emp;
           const idsSet = new Set<number>([...emp.examenes_asignados, ...data.examenIds]);
+          const nombreCanonico = data.nombre_perfil_bd?.trim() || perfilNombre;
           return {
             ...emp,
+            perfil_nombre: nombreCanonico,
             emo_perfil_id: data.perfil_id ?? null,
             examenes_asignados: Array.from(idsSet),
           };
@@ -552,15 +877,40 @@ export default function EditarPedidoScreen() {
       setEmoBaseResolucionCompleta(true);
     })()
       .catch(() => {
-        setErrorImportacion('Error al resolver exámenes base EMO del archivo.');
-        setEmoBaseResolucionCompleta(false);
+        if (!cancelado) {
+          setErrorImportacion('Error al resolver exámenes base EMO del archivo.');
+          setEmoBaseResolucionCompleta(true);
+        }
       })
       .finally(() => {
-        setResolviendoExamenesArchivo(false);
+        if (!cancelado) {
+          resolverEmoPerfilBaseRef.current = false;
+          setResolviendoExamenesArchivo(false);
+        }
       });
-  }, [sedeId, empleadosPendientes, emoBaseResolucionCompleta, resolveEmoPerfil]);
 
-  // Resolver nombres de exámenes del archivo a IDs de la base de datos (cuando ya hay sede)
+    return () => {
+      cancelado = true;
+      resolverEmoPerfilBaseRef.current = false;
+    };
+  }, [sedeId, empleadosPendientes, emoBaseResolucionCompleta, resolveEmoPerfil, agregarDiagnosticosImportacion]);
+
+  /** Al cambiar de sede, volver a intentar resolver perfil+EMO (precios y catálogo pueden variar). */
+  useEffect(() => {
+    if (sedeId == null) {
+      prevSedeIdParaEmoRef.current = null;
+      return;
+    }
+    const anterior = prevSedeIdParaEmoRef.current;
+    prevSedeIdParaEmoRef.current = sedeId;
+    if (anterior != null && anterior !== sedeId) {
+      resolverEmoPerfilBaseRef.current = false;
+      setEmoBaseResolucionCompleta(false);
+    }
+  }, [sedeId]);
+
+  // Exámenes por nombre (columnas «examen» o «evaluaciones adicionales / condicionales» del import):
+  // solo se asignan si `buscarExamenes` (GET /api/precios/buscar por sede) devuelve coincidencia exacta normalizada.
   const resolverNombresExamenesRef = useRef(false);
   useEffect(() => {
     const tienePendientes = empleadosPendientes.some((e) => e.nombres_examenes?.length);
@@ -598,6 +948,14 @@ export default function EditarPedidoScreen() {
       const listaNoEncontrados = Array.from(noEncontrados).sort();
       setExamenesNoEncontrados(listaNoEncontrados);
       setExamenesNoEncontradosCtx(listaNoEncontrados.length > 0 ? listaNoEncontrados : null);
+
+      // 2do nivel (diagnósticos): registrar como errores cuando un examen adicional del archivo
+      // no coincide con ningún examen en la BD (normalización por mayúsculas/minúsculas y espacios).
+      setDiagnosticosImportacion((prev) => prev.filter((d) => d.categoria !== 'examen_adicional_no_encontrado'));
+      if (listaNoEncontrados.length > 0) {
+        agregarDiagnosticosImportacion(diagnosticosDesdeExamenesAdicionalesNoEncontrados(listaNoEncontrados));
+      }
+
       if (listaNoEncontrados.length > 0) {
         const visibles = listaNoEncontrados.slice(0, 5);
         const restantes = Math.max(0, listaNoEncontrados.length - visibles.length);
@@ -631,18 +989,31 @@ export default function EditarPedidoScreen() {
       });
   }, [sedeId, empleadosPendientes, buscarExamenes, emoBaseResolucionCompleta]);
 
-  const handleAgregarEmpleado = useCallback((data: EmpleadoFormData) => {
-    setEmpleadosPendientes((prev) => [
-      ...prev,
-      {
-        dni: data.dni,
-        nombre_completo: data.nombre_completo,
-        cargo: data.cargo,
-        area: data.area,
-        examenes_asignados: [],
-      },
-    ]);
-  }, []);
+  const handleAgregarEmpleado = useCallback(
+    (data: EmpleadoFormData) => {
+      const k = claveDniParaDedupImport(data.dni);
+      setEmpleadosPendientes((prev) => {
+        if (k && prev.some((e) => claveDniParaDedupImport(e.dni) === k)) {
+          Alert.alert(
+            'DNI duplicado',
+            `Ya hay un paciente en la lista con el mismo documento (${data.dni.trim()}). No se añadió la fila repetida.`
+          );
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            dni: data.dni,
+            nombre_completo: data.nombre_completo,
+            cargo: data.cargo,
+            area: data.area,
+            examenes_asignados: [],
+          },
+        ];
+      });
+    },
+    []
+  );
 
   const eliminarEmpleado = (index: number) => {
     setEmpleadosPendientes((prev) => prev.filter((_, i) => i !== index));
@@ -797,11 +1168,20 @@ export default function EditarPedidoScreen() {
   const faltaEmoParaPerfilTodos = () =>
     empleadosPendientes.some((emp) => emp.emo_perfil_id == null && !emp?.emo_tipo);
 
-  const setEmoTipoEmpleado = useCallback((index: number, tipo: EmoTipo) => {
+  const setEmoTipoEmpleado = useCallback(
+    (index: number, tipo: EmoTipo) => {
+    const dniSeleccionado = empleadosPendientes[index]?.dni;
     setEmpleadosPendientes((prev) =>
-      prev.map((e, i) => (i === index ? { ...e, emo_tipo: tipo } : e))
+      prev.map((e, i) => (i === index ? { ...e, emo_tipo: tipo, emo_multiples_tipos_marcados: false } : e))
     );
-  }, []);
+    if (dniSeleccionado) {
+      setDiagnosticosImportacion((prev) =>
+        prev.filter((d) => !(d.categoria === 'perfil_sin_emo_tipo' && d.dni === dniSeleccionado))
+      );
+    }
+    },
+    [empleadosPendientes, setDiagnosticosImportacion]
+  );
 
   const cerrarModalModoAgregarExamen = () => setModalModoAgregarExamen(null);
 
@@ -859,14 +1239,21 @@ export default function EditarPedidoScreen() {
         const res = await resolveEmoPerfil({ perfilNombre: perfilNombreResolucion, emoTipo: tipo, sedeId });
         const examenes = res.examenes ?? [];
         if (examenes.length === 0) {
-          Alert.alert(
-            'Perfil sin exámenes',
-            `El perfil "${perfilNombreResolucion}" (${tipo}) no tiene exámenes con precio en la sede seleccionada. Revise precios o el catálogo del perfil.`
-          );
+          agregarDiagnosticosImportacion([
+            crearDiagnostico({
+              severidad: 'advertencia',
+              categoria: 'perfil_sin_examenes',
+              titulo: 'Perfil sin exámenes',
+              detalle: `El perfil "${perfilNombreResolucion}" (${tipo}) no tiene exámenes con precio en la sede seleccionada. Revise precios o el catálogo del perfil.`,
+            }),
+          ]);
           return;
         }
+        const diagBd = diagnosticoPerfilModalNombreDistinto(res, perfilNombreResolucion);
+        if (diagBd) agregarDiagnosticosImportacion([diagBd]);
         const examIds = examenes.map((x) => x.examen_id);
         mergeExamenesConocidos(examenes);
+        const nombreCanonico = res.nombre_perfil_bd?.trim() || perfilNombreResolucion;
 
         // No usar perfilYaDefinidoEmpleado aquí: importación puede traer perfil_nombre+emo_tipo sin exámenes resueltos;
         // el usuario debe poder aplicar el catálogo desde este modal.
@@ -876,7 +1263,7 @@ export default function EditarPedidoScreen() {
             const ids = new Set<number>([...(emp.examenes_asignados ?? []), ...examIds]);
             return {
               ...emp,
-              perfil_nombre: perfilNombreResolucion,
+              perfil_nombre: nombreCanonico,
               emo_tipo: tipo,
               emo_perfil_id: res.perfil_id ?? null,
               examenes_asignados: Array.from(ids),
@@ -896,6 +1283,7 @@ export default function EditarPedidoScreen() {
         }
 
         let acumulado: EmpleadoPendiente[] = [...empleadosPendientes];
+        const lineasNombreDistintoBd = new Set<string>();
         for (let i = 0; i < acumulado.length; i++) {
           const emp = acumulado[i];
           if (emp.emo_perfil_id != null) continue;
@@ -903,22 +1291,36 @@ export default function EditarPedidoScreen() {
           const res = await resolveEmoPerfil({ perfilNombre: perfilNombreResolucion, emoTipo: tipo, sedeId });
           const examenes = res.examenes ?? [];
           if (examenes.length === 0) {
-            Alert.alert(
-              'Perfil sin exámenes',
-              `El perfil "${perfilNombreResolucion}" (${tipo}) no tiene exámenes con precio en la sede seleccionada. Revise precios o el catálogo del perfil.`
-            );
+            agregarDiagnosticosImportacion([
+              crearDiagnostico({
+                severidad: 'advertencia',
+                categoria: 'perfil_sin_examenes',
+                titulo: 'Perfil sin exámenes (aplicación masiva)',
+                detalle: `El perfil "${perfilNombreResolucion}" (${tipo}) no tiene exámenes con precio en la sede seleccionada. Revise precios o el catálogo del perfil.`,
+              }),
+            ]);
             return;
+          }
+          if (res.coincidencia_laxa || res.texto_distinto_de_bd) {
+            const bd = res.nombre_perfil_bd ?? '—';
+            lineasNombreDistintoBd.add(
+              `• (${tipo}) «${perfilNombreResolucion}» → «${bd}»${res.coincidencia_laxa ? ' [sin espacios]' : ''}`
+            );
           }
           const examIds = examenes.map((x) => x.examen_id);
           mergeExamenesConocidos(examenes);
           const ids = new Set<number>([...(emp.examenes_asignados ?? []), ...examIds]);
+          const nombreCanonico = res.nombre_perfil_bd?.trim() || perfilNombreResolucion;
           acumulado[i] = {
             ...emp,
-            perfil_nombre: perfilNombreResolucion,
+            perfil_nombre: nombreCanonico,
             emo_tipo: tipo,
             emo_perfil_id: res.perfil_id ?? null,
             examenes_asignados: Array.from(ids),
           };
+        }
+        if (lineasNombreDistintoBd.size > 0) {
+          agregarDiagnosticosImportacion(diagnosticosDesdeLineasModalMasivo(Array.from(lineasNombreDistintoBd)));
         }
         setEmpleadosPendientes(acumulado);
       }
@@ -927,6 +1329,18 @@ export default function EditarPedidoScreen() {
       setPerfilDraft('');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      const tipoInfo =
+        modalAgregarPorPerfil.scope === 'empleado'
+          ? ` (${empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo ?? 'EMO'})`
+          : ' (aplicación masiva)';
+      agregarDiagnosticosImportacion([
+        crearDiagnostico({
+          severidad: 'advertencia',
+          categoria: 'perfil_no_en_catalogo',
+          titulo: 'Perfil EMO no encontrado en la base de datos',
+          detalle: `No se pudo resolver «${perfilNombreResolucion}»${tipoInfo}${msg ? `: ${msg}` : ''}`,
+        }),
+      ]);
       Alert.alert('Perfil EMO no identificado', msg);
     } finally {
       setResolviendoEmoPorPerfil(false);
@@ -986,6 +1400,14 @@ export default function EditarPedidoScreen() {
   };
 
   const handleCrearPedido = async () => {
+    const sinConfirmarEmoMultiple = empleadosPendientes.filter((e) => e.emo_multiples_tipos_marcados);
+    if (sinConfirmarEmoMultiple.length > 0) {
+      Alert.alert(
+        'Confirme el tipo de EMO',
+        `Hay ${sinConfirmarEmoMultiple.length} paciente(s) con más de un tipo EMO marcado en el archivo importado. Debe quedar un solo tipo por paciente.\n\nAbra «Ver pacientes» y pulse el tipo correcto (o el mismo de nuevo) para confirmar.`
+      );
+      return;
+    }
     const faltan: string[] = [];
     if (!empresaId || !sedeId) faltan.push('• Empresa y sede (paso 1)');
     if (empleadosPendientes.length === 0) faltan.push('• Al menos un empleado (paso 2)');
@@ -1277,6 +1699,36 @@ export default function EditarPedidoScreen() {
   const flowPacientesOk = empleadosPendientes.length > 0;
   const flowFinalizarOk = !crearPedidoDisabled;
 
+  const conteosDiagsImportacion = useMemo(() => {
+    let advertencia = 0;
+    let info = 0;
+    let error = 0;
+    for (const d of diagnosticosImportacion) {
+      if (d.severidad === 'advertencia') advertencia += 1;
+      else if (d.severidad === 'info') info += 1;
+      else if (d.severidad === 'error') error += 1;
+    }
+    return { advertencia, info, error };
+  }, [diagnosticosImportacion]);
+
+  const filasNoIncluidasImport = resumenFilasImportacion
+    ? Math.max(0, resumenFilasImportacion.totalFilas - resumenFilasImportacion.pacientesEnLista)
+    : 0;
+
+  const mostrarBannerResumenImportacion = useMemo(() => {
+    if (!isNuevo) return false;
+    return diagnosticosImportacion.length > 0 || filasNoIncluidasImport > 0;
+  }, [isNuevo, diagnosticosImportacion.length, filasNoIncluidasImport]);
+
+  const tituloBannerResumenImport = useMemo(() => {
+    const { advertencia, info, error } = conteosDiagsImportacion;
+    const suaves = advertencia > 0 || info > 0;
+    if (error > 0) return suaves ? 'Importación con errores y avisos' : 'Importación con errores';
+    if (suaves) return 'Importación con advertencias';
+    if (filasNoIncluidasImport > 0) return 'Parte del archivo no se incluyó';
+    return 'Resumen de importación';
+  }, [conteosDiagsImportacion, filasNoIncluidasImport]);
+
   return (
     <ThemedView
       style={styles.container}
@@ -1395,6 +1847,191 @@ export default function EditarPedidoScreen() {
             </View>
           </View>
         )}
+        {mostrarBannerResumenImportacion ? (
+          <View
+            style={[
+              styles.bannerResumenImportacion,
+              {
+                borderColor:
+                  conteosDiagsImportacion.error > 0
+                    ? colorScheme === 'light'
+                      ? '#f97316'
+                      : '#fb923c'
+                    : colorScheme === 'light'
+                      ? '#fbbf24'
+                      : '#d97706',
+                backgroundColor:
+                  conteosDiagsImportacion.error > 0
+                    ? colorScheme === 'light'
+                      ? '#fffbeb'
+                      : 'rgba(251, 146, 60, 0.14)'
+                    : colorScheme === 'light'
+                      ? '#fffbeb'
+                      : 'rgba(251, 191, 36, 0.12)',
+                borderLeftWidth: 4,
+                borderLeftColor:
+                  conteosDiagsImportacion.error > 0
+                    ? colorScheme === 'light'
+                      ? '#ea580c'
+                      : '#f97316'
+                    : colorScheme === 'light'
+                      ? '#d97706'
+                      : '#fbbf24',
+              },
+            ]}
+          >
+            <View style={styles.bannerResumenImportacionHeader}>
+              <View
+                style={[
+                  styles.bannerResumenImportacionIconWrap,
+                  {
+                    backgroundColor:
+                      conteosDiagsImportacion.error > 0
+                        ? colorScheme === 'light'
+                          ? '#ffedd5'
+                          : 'rgba(249, 115, 22, 0.25)'
+                        : colorScheme === 'light'
+                          ? '#fef3c7'
+                          : 'rgba(251, 191, 36, 0.22)',
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={conteosDiagsImportacion.error > 0 ? 'alert-circle' : 'information-circle-outline'}
+                  size={28}
+                  color={conteosDiagsImportacion.error > 0 ? '#c2410c' : '#b45309'}
+                />
+              </View>
+              <View style={styles.bannerResumenImportacionHeaderText}>
+                <ThemedText
+                  style={[
+                    styles.bannerResumenImportacionTitulo,
+                    {
+                      color:
+                        conteosDiagsImportacion.error > 0
+                          ? colorScheme === 'light'
+                            ? '#9a3412'
+                            : '#fdba74'
+                          : colorScheme === 'light'
+                            ? '#92400e'
+                            : '#fcd34d',
+                    },
+                  ]}
+                >
+                  {tituloBannerResumenImport}
+                </ThemedText>
+                <ThemedText style={[styles.bannerResumenImportacionSubtitulo, { color: textColor, opacity: 0.82 }]}>
+                  Revise el detalle de cada incidencia y corrija en «Ver pacientes» cuando corresponda.
+                </ThemedText>
+              </View>
+            </View>
+
+            <View style={styles.bannerResumenImportacionChipsRow}>
+              {conteosDiagsImportacion.error > 0 ? (
+                <View
+                  style={[
+                    styles.bannerResumenImportChip,
+                    colorScheme === 'light'
+                      ? { backgroundColor: '#fee2e2', borderColor: '#fecaca' }
+                      : { backgroundColor: 'rgba(239, 68, 68, 0.2)', borderColor: 'rgba(248, 113, 113, 0.45)' },
+                  ]}
+                >
+                  <Ionicons name="close-circle" size={16} color={colorScheme === 'light' ? '#b91c1c' : '#fca5a5'} />
+                  <ThemedText
+                    style={[
+                      styles.bannerResumenImportChipText,
+                      { color: colorScheme === 'light' ? '#991b1b' : '#fecaca' },
+                    ]}
+                  >
+                    {conteosDiagsImportacion.error} error{conteosDiagsImportacion.error !== 1 ? 'es' : ''}
+                  </ThemedText>
+                </View>
+              ) : null}
+              {conteosDiagsImportacion.advertencia > 0 ? (
+                <View
+                  style={[
+                    styles.bannerResumenImportChip,
+                    colorScheme === 'light'
+                      ? { backgroundColor: '#fef3c7', borderColor: '#fde68a' }
+                      : { backgroundColor: 'rgba(245, 158, 11, 0.2)', borderColor: 'rgba(251, 191, 36, 0.45)' },
+                  ]}
+                >
+                  <Ionicons name="warning" size={16} color={colorScheme === 'light' ? '#b45309' : '#fcd34d'} />
+                  <ThemedText
+                    style={[
+                      styles.bannerResumenImportChipText,
+                      { color: colorScheme === 'light' ? '#92400e' : '#fde68a' },
+                    ]}
+                  >
+                    {conteosDiagsImportacion.advertencia} advertencia
+                    {conteosDiagsImportacion.advertencia !== 1 ? 's' : ''}
+                  </ThemedText>
+                </View>
+              ) : null}
+              {conteosDiagsImportacion.info > 0 ? (
+                <View
+                  style={[
+                    styles.bannerResumenImportChip,
+                    colorScheme === 'light'
+                      ? { backgroundColor: '#e0f2fe', borderColor: '#bae6fd' }
+                      : { backgroundColor: 'rgba(14, 165, 233, 0.18)', borderColor: 'rgba(56, 189, 248, 0.4)' },
+                  ]}
+                >
+                  <Ionicons name="document-text-outline" size={16} color={colorScheme === 'light' ? '#0369a1' : '#7dd3fc'} />
+                  <ThemedText
+                    style={[
+                      styles.bannerResumenImportChipText,
+                      { color: colorScheme === 'light' ? '#0c4a6e' : '#bae6fd' },
+                    ]}
+                  >
+                    {conteosDiagsImportacion.info} aviso{conteosDiagsImportacion.info !== 1 ? 's' : ''} del archivo
+                  </ThemedText>
+                </View>
+              ) : null}
+              {filasNoIncluidasImport > 0 ? (
+                <View
+                  style={[
+                    styles.bannerResumenImportChip,
+                    colorScheme === 'light'
+                      ? { backgroundColor: '#f1f5f9', borderColor: '#e2e8f0' }
+                      : { backgroundColor: 'rgba(148, 163, 184, 0.2)', borderColor: 'rgba(148, 163, 184, 0.4)' },
+                  ]}
+                >
+                  <Ionicons name="remove-circle-outline" size={16} color={colorScheme === 'light' ? '#475569' : '#cbd5e1'} />
+                  <ThemedText
+                    style={[
+                      styles.bannerResumenImportChipText,
+                      { color: colorScheme === 'light' ? '#334155' : '#e2e8f0' },
+                    ]}
+                  >
+                    {filasNoIncluidasImport} fila{filasNoIncluidasImport !== 1 ? 's' : ''} no incluida
+                    {filasNoIncluidasImport !== 1 ? 's' : ''}
+                  </ThemedText>
+                </View>
+              ) : null}
+            </View>
+
+            {diagnosticosImportacion.length > 0 ? (
+              <TouchableOpacity
+                style={[
+                  styles.bannerResumenImportacionCta,
+                  {
+                    borderColor: primaryColor + (colorScheme === 'light' ? '55' : '66'),
+                    backgroundColor: primaryColor + (colorScheme === 'light' ? '12' : '22'),
+                  },
+                ]}
+                onPress={() => router.push('/diagnosticos-importacion' as Href)}
+                activeOpacity={0.75}
+              >
+                <Ionicons name="list-outline" size={20} color={primaryColor} />
+                <ThemedText style={[styles.bannerResumenImportacionCtaText, { color: primaryColor }]}>
+                  Ver detalle de incidencias
+                </ThemedText>
+                <Ionicons name="chevron-forward" size={20} color={primaryColor} />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
         {isNuevo && (
           <View
             style={[
@@ -1691,7 +2328,7 @@ export default function EditarPedidoScreen() {
                 Exámenes del archivo no encontrados en la base de datos
               </ThemedText>
               <ThemedText style={styles.bannerNoEncontradosBody}>
-                Asigne manualmente desde 'Ver pacientes': {examenesNoEncontrados.slice(0, 5).join(', ')}
+                Asigne manualmente desde Ver pacientes: {examenesNoEncontrados.slice(0, 5).join(', ')}
                 {examenesNoEncontrados.length > 5 ? ` (+${examenesNoEncontrados.length - 5} más)` : ''}
               </ThemedText>
               {examenesNoEncontrados.length > 0 && (
@@ -1931,7 +2568,7 @@ export default function EditarPedidoScreen() {
                   const nombresRest = Math.max(0, nombresEx.length - nombresVis.length);
                   return (
                 <View
-                  key={emp.dni || String(idx)}
+                  key={`asignar-emp-${idx}`}
                   style={[
                     styles.empleadoCardAsignar,
                     sectionCardSurface,
@@ -2058,6 +2695,11 @@ export default function EditarPedidoScreen() {
                     {perfilBloqueado ? (
                       <ThemedText style={styles.emoTipoRowPacienteHint}>
                         Perfil ya asignado; el tipo EMO no se puede cambiar aquí.
+                      </ThemedText>
+                    ) : null}
+                    {!perfilBloqueado && emp.emo_multiples_tipos_marcados ? (
+                      <ThemedText style={[styles.emoTipoRowPacienteHint, { color: '#b45309' }]}>
+                        El archivo marcó más de un tipo EMO en esta fila; deje solo uno (el actual es el sugerido).
                       </ThemedText>
                     ) : null}
                   </View>
@@ -3179,6 +3821,83 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     alignSelf: 'flex-start',
     marginBottom: 12,
+  },
+  bannerResumenImportacion: {
+    width: '100%',
+    alignSelf: 'stretch',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 18,
+    paddingHorizontal: 18,
+    marginBottom: 16,
+    gap: 14,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.07,
+    shadowRadius: 14,
+    elevation: 4,
+  },
+  bannerResumenImportacionHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 14,
+  },
+  bannerResumenImportacionIconWrap: {
+    width: 52,
+    height: 52,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bannerResumenImportacionHeaderText: {
+    flex: 1,
+    minWidth: 0,
+    paddingTop: 2,
+  },
+  bannerResumenImportacionTitulo: {
+    fontSize: 18,
+    fontWeight: '800',
+    lineHeight: 25,
+    letterSpacing: 0.2,
+  },
+  bannerResumenImportacionSubtitulo: {
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 8,
+  },
+  bannerResumenImportacionChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  bannerResumenImportChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  bannerResumenImportChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 0.15,
+  },
+  bannerResumenImportacionCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  bannerResumenImportacionCtaText: {
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 },
   loadingText: { fontSize: 14, opacity: 0.8 },

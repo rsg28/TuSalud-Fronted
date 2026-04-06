@@ -293,8 +293,8 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
         lineCount: content.split(/\r?\n/).length,
       });
       setDatosImportadosPendientes(content);
-      router.push('/editar-pedido');
-      console.log('[Import] setDatosImportadosPendientes + router.push(/editar-pedido)');
+      router.push('/importar-empleados-pedido');
+      console.log('[Import] setDatosImportadosPendientes + router.push(/importar-empleados-pedido)');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo leer el archivo';
       console.log('[Import] Error al leer/subir:', err);
@@ -311,7 +311,7 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
     if (!ocrPreview?.contenido) return;
     setDatosImportadosPendientes(ocrPreview.contenido);
     setOcrPreview(null);
-    router.push('/editar-pedido');
+    router.push('/importar-empleados-pedido');
   };
 
   return (

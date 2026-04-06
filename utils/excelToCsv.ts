@@ -12,6 +12,14 @@ function escapeCsvField(val: unknown): string {
   return s;
 }
 
+/** Primera hoja como TSV: evita que comas dentro de celdas rompan el import (plantillas EMO con texto largo). */
+function escapeTsvField(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  const s = String(val);
+  if (/[\t\n\r"]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
 function cellToPrimitive(value: ExcelJS.CellValue): unknown {
   if (value === null || value === undefined) return '';
   if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
@@ -58,14 +66,18 @@ export async function excelToCsv(data: ArrayBuffer | string, isBase64 = false): 
   if (!ws) return '';
 
   const lines: string[] = [];
+  // Antes se usaba `row.actualCellCount` (solo celdas no vacías): cada fila tenía distinto número
+  // de columnas y el TSV desalineaba cabeceras fusionadas vs datos. `columnCount` de la hoja es
+  // el máximo de `row.cellCount` entre todas las filas (incluye huecos por celdas combinadas).
+  const maxCol = Math.max(1, ws.columnCount);
+
   ws.eachRow((row) => {
-    const maxCol = row.actualCellCount;
     const cells: string[] = [];
     for (let c = 1; c <= maxCol; c++) {
       const cell = row.getCell(c);
-      cells.push(escapeCsvField(cellToPrimitive(cell.value)));
+      cells.push(escapeTsvField(cellToPrimitive(cell.value)));
     }
-    lines.push(cells.join(','));
+    lines.push(cells.join('\t'));
   });
   return lines.join('\n');
 }

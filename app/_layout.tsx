@@ -98,6 +98,11 @@ export default function RootLayout() {
             }} 
           />
         <Stack.Screen name="editar-pedido" options={{ title: 'Editar pedido' }} />
+        <Stack.Screen name="importar-empleados-pedido" options={{ title: 'Importar empleados' }} />
+        <Stack.Screen
+          name="diagnosticos-importacion"
+          options={{ title: 'Importación y validación', presentation: 'modal' }}
+        />
         <Stack.Screen name="detalle-pedido" options={{ title: 'Detalle Pedido' }} />
         <Stack.Screen name="pacientes-examenes-pedido" options={{ title: 'Pacientes y exámenes' }} />
         <Stack.Screen name="nueva-cotizacion" options={{ title: 'Nueva cotización' }} />
