@@ -1,4 +1,4 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   StyleSheet,
@@ -102,12 +102,30 @@ export default function PacientesExamenesPedidoScreen() {
     );
   }, [pacientes, buscar]);
 
+  const handleVolver = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    if (pedidoIdValid) {
+      router.replace({ pathname: '/detalle-pedido', params: { id: String(pedidoIdValid) } } as Href);
+      return;
+    }
+    router.replace('/(tabs)/cliente-pacientes' as Href);
+  }, [router, pedidoIdValid]);
+
   if (!pedidoIdValid) {
     return (
       <ThemedView style={styles.container}>
         <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
           <View style={styles.header}>
-            <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+            <TouchableOpacity
+              style={styles.backBtn}
+              onPress={handleVolver}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityRole="button"
+              accessibilityLabel="Volver"
+            >
               <Ionicons name="arrow-back" size={24} color={primaryColor} />
             </TouchableOpacity>
             <ThemedText style={styles.errMsg}>Pedido no válido</ThemedText>
@@ -121,12 +139,20 @@ export default function PacientesExamenesPedidoScreen() {
     <ThemedView style={styles.container}>
       <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
       <View style={[styles.header, { borderBottomColor: primaryColor + '25' }]}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <ThemedText style={styles.title} numberOfLines={1}>
-          Pacientes y exámenes
-        </ThemedText>
+        <View style={styles.headerTopRow}>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={handleVolver}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            accessibilityRole="button"
+            accessibilityLabel="Volver"
+          >
+            <Ionicons name="arrow-back" size={24} color={primaryColor} />
+          </TouchableOpacity>
+          <ThemedText style={styles.title} numberOfLines={1}>
+            Pacientes y exámenes
+          </ThemedText>
+        </View>
         {numeroPedido ? (
           <ThemedText style={[styles.subtitle, { color: primaryColor }]} numberOfLines={1}>
             {numeroPedido}
@@ -261,18 +287,21 @@ const styles = StyleSheet.create({
   inner: { flex: 1 },
   innerDesktop: { maxWidth: 960, alignSelf: 'center', width: '100%' },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
     paddingHorizontal: 16,
     paddingTop: 52,
     paddingBottom: 10,
-    gap: 6,
+    gap: 8,
     borderBottomWidth: 1,
   },
-  backBtn: { padding: 4, marginRight: 2 },
+  headerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    width: '100%',
+  },
+  backBtn: { padding: 8, marginRight: 0 },
   title: { flex: 1, minWidth: 0, fontSize: 18, fontWeight: '700' },
-  subtitle: { fontSize: 12, fontWeight: '600', width: '100%', marginLeft: 28 },
+  subtitle: { fontSize: 12, fontWeight: '600', paddingLeft: 4 },
   errMsg: { fontSize: 16, padding: 20 },
   centered: {
     flex: 1,

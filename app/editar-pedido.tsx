@@ -1,18 +1,21 @@
-import { useState, useEffect, useCallback, useRef, memo, Fragment, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, memo, Fragment, useMemo } from 'react';
 import {
   StyleSheet,
   View,
   TouchableOpacity,
   ScrollView,
+  FlatList,
   TextInput,
   Alert,
   Platform,
   Pressable,
   Modal,
   ActivityIndicator,
+  BackHandler,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -27,6 +30,7 @@ import { usePedidos } from '@/hooks/usePedidos';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { Notification } from '@/components/notification';
+import { TuSaludScreenShell, TUSALUD_SHELL_MAX_WIDTH } from '@/components/layout/TuSaludScreenShell';
 import { useReniec } from '@/hooks/useReniec';
 import {
   parseEmpleadosFile,
@@ -173,9 +177,12 @@ function normalizarNombrePerfilEMO(s: string): string {
 const TIPOS_EMO: EmoTipo[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA'];
 
 export default function EditarPedidoScreen() {
-  const params = useLocalSearchParams<{ id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; verPacientes?: string }>();
   const pedidoId = params.id ? parseInt(params.id, 10) : null;
   const isNuevo = !pedidoId;
+  const panelVerPacientes = String(params.verPacientes ?? '') === '1';
+  /** Si no está enfocada, no consumir `datosImportadosPendientes`: la pantalla de revisar importación lo necesita. */
+  const isFocused = useIsFocused();
 
   const colorScheme = useColorScheme() ?? 'light';
   const primaryColor = useThemeColor({}, 'primary');
@@ -184,6 +191,8 @@ export default function EditarPedidoScreen() {
   const headerSurface = useThemeColor({ light: '#ffffff' }, 'cardBackground');
   const inputSurfaceColor = useThemeColor({ light: '#ffffff' }, 'cardBackground');
   const textColor = useThemeColor({}, 'text');
+  const borderMuted = useThemeColor({ light: '#e2e8f0', dark: '#334155' }, 'text');
+  const mutedText = useThemeColor({ light: '#64748b', dark: '#94a3b8' }, 'text');
   const { user, isCliente } = useUser();
   const {
     datosImportadosPendientes,
@@ -207,7 +216,7 @@ export default function EditarPedidoScreen() {
   } = useVentasContext();
   const { getMisEmpresas } = useEmpresas();
   const { listarSedes } = useSedes();
-  const { buscarExamenes } = usePrecios();
+  const { buscarExamenes, obtenerMatrizArticulos } = usePrecios();
   const { crearPedido, obtenerPedido } = usePedidos();
   const { crearCotizacion: crearCotizacionApi, actualizarEstado: actualizarEstadoCotizacion } = useCotizaciones();
   const { resolveEmoPerfil, listarPerfilesFiltrados } = useEmoPerfiles();
@@ -230,6 +239,10 @@ export default function EditarPedidoScreen() {
   const [modalExamenATodos, setModalExamenATodos] = useState(false);
   const [examenesParaTodos, setExamenesParaTodos] = useState<number[]>([]);
   const [modalExamenesEmpleadoIndex, setModalExamenesEmpleadoIndex] = useState<number | null>(null);
+  /** Precarga catálogo (matriz) al abrir el modal de lista de exámenes del paciente. */
+  const [cargandoModalListaExamenes, setCargandoModalListaExamenes] = useState(false);
+  /** Precarga catálogo al abrir «Añadir examen» (búsqueda). */
+  const [cargandoModalBuscarExamen, setCargandoModalBuscarExamen] = useState(false);
   const [resolviendoExamenesArchivo, setResolviendoExamenesArchivo] = useState(false);
   const [modalModoAgregarExamen, setModalModoAgregarExamen] = useState<
     | null
@@ -256,7 +269,14 @@ export default function EditarPedidoScreen() {
   const [loadingBusqueda, setLoadingBusqueda] = useState(false);
   const [busquedaRealizada, setBusquedaRealizada] = useState(false);
   const [filtroEmpleado, setFiltroEmpleado] = useState('');
-  const [pantallaAsignarExamenesVisible, setPantallaAsignarExamenesVisible] = useState(false);
+  /** GET del pedido existente (pacientes, exámenes); la lista no está lista hasta que sea false. */
+  const [loadingPedidoDetalle, setLoadingPedidoDetalle] = useState(() => Boolean(pedidoId && !isNuevo));
+  /** Pantalla «Ver pacientes»: overlay mientras no se ha pintado la lista completa. */
+  const [loadingVerPacientes, setLoadingVerPacientes] = useState(false);
+  /** Evita montar cientos de filas en el mismo frame que el shell: primero pantalla vacía, luego lista. */
+  const [verPacientesMontarLista, setVerPacientesMontarLista] = useState(false);
+  /** Tras volver de «Ver pacientes» a Nuevo pedido: overlay hasta que la vista principal esté lista. */
+  const [loadingVolverNuevoPedido, setLoadingVolverNuevoPedido] = useState(false);
   /** Exámenes del archivo que no se encontraron en la base de datos (para informar al usuario) */
   const [examenesNoEncontrados, setExamenesNoEncontrados] = useState<string[]>([]);
   /** Error al importar archivo (sin columnas/datos válidos); se muestra en pantalla y con Alert */
@@ -270,6 +290,8 @@ export default function EditarPedidoScreen() {
   } | null>(null);
   /** Mostrar modal "¿Agregar cotización al pedido?" cuando el archivo trae precios (visible en web donde Alert puede no mostrarse) */
   const [mostrarAlertaCotizacionDetectada, setMostrarAlertaCotizacionDetectada] = useState(false);
+  /** Confirmación al volver desde «Nuevo pedido» (Alert no funciona en web). */
+  const [modalConfirmarSalirPedido, setModalConfirmarSalirPedido] = useState(false);
   /** Vista previa de importación (encabezados + muestras) antes de confirmar mapeo de columnas */
   const [vistaPreviaImport, setVistaPreviaImport] = useState<
     | null
@@ -324,6 +346,166 @@ export default function EditarPedidoScreen() {
     }
   }, []);
 
+  /** Al abrir modales de exámenes: el modal se muestra ya; dentro, carga hasta tener matriz de precios/sede. */
+  useEffect(() => {
+    const listOpen = modalExamenesEmpleadoIndex !== null;
+    const addOpen = modalExamenParaIndex !== null;
+    const addTodosOpen = modalExamenATodos;
+    if (!listOpen && !addOpen && !addTodosOpen) {
+      setCargandoModalListaExamenes(false);
+      setCargandoModalBuscarExamen(false);
+      return;
+    }
+    if (!sedeId) {
+      setCargandoModalListaExamenes(false);
+      setCargandoModalBuscarExamen(false);
+      return;
+    }
+    if (listOpen) setCargandoModalListaExamenes(true);
+    if (addOpen || addTodosOpen) setCargandoModalBuscarExamen(true);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const matriz = await obtenerMatrizArticulos(sedeId, empresaId ?? undefined);
+        if (cancelled) return;
+        setExamenesConocidos((prev) => {
+          const next = { ...prev };
+          for (const arr of Object.values(matriz.matriz || {})) {
+            for (const a of arr) {
+              next[a.examen_id] = {
+                id: a.examen_id,
+                nombre: a.nombre_examen,
+                precio: Number(a.precio_aplicable ?? a.precio_lista) || 0,
+              };
+            }
+          }
+          return next;
+        });
+      } catch {
+        // Sin matriz igual se puede buscar por término
+      } finally {
+        if (!cancelled) {
+          if (listOpen) setCargandoModalListaExamenes(false);
+          if (addOpen || addTodosOpen) setCargandoModalBuscarExamen(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      setCargandoModalListaExamenes(false);
+      setCargandoModalBuscarExamen(false);
+    };
+  }, [
+    modalExamenesEmpleadoIndex,
+    modalExamenParaIndex,
+    modalExamenATodos,
+    sedeId,
+    empresaId,
+    obtenerMatrizArticulos,
+  ]);
+
+  /** Tab «Realizar pedido» (cliente): destino al salir de «Nuevo pedido». */
+  const irARealizarPedidoTab = useCallback(() => {
+    router.replace('/(tabs)/cliente-pacientes' as Href);
+  }, []);
+
+  const cerrarVerPacientes = useCallback(() => {
+    const next: Record<string, string> = { verPacientes: '' };
+    if (pedidoId) next.id = String(pedidoId);
+    router.setParams(next);
+    requestAnimationFrame(() => {
+      setLoadingVolverNuevoPedido(true);
+    });
+  }, [pedidoId]);
+
+  /** Tras volver a Nuevo pedido: quitar overlay en el siguiente pintado (sin InteractionManager: evita demoras largas). */
+  useEffect(() => {
+    if (!loadingVolverNuevoPedido || panelVerPacientes) return;
+    let cancelled = false;
+    let id2 = 0;
+    const id1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      id2 = requestAnimationFrame(() => {
+        if (!cancelled) setLoadingVolverNuevoPedido(false);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(id1);
+      cancelAnimationFrame(id2);
+    };
+  }, [loadingVolverNuevoPedido, panelVerPacientes]);
+
+  const datosListosParaListaVerPacientes =
+    !pedidoId || isNuevo || !loadingPedidoDetalle;
+
+  /**
+   * Abrir «Ver pacientes»: 1) shell vacío (sin map pesado), 2) overlay de carga, 3) montar lista cuando haya datos.
+   * Pedido existente: espera a loadingPedidoDetalle antes de montar filas.
+   */
+  useEffect(() => {
+    if (!panelVerPacientes) {
+      setVerPacientesMontarLista(false);
+      setLoadingVerPacientes(false);
+      return;
+    }
+    setVerPacientesMontarLista(false);
+    let cancelled = false;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      setLoadingVerPacientes(true);
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        if (!datosListosParaListaVerPacientes) return;
+        setVerPacientesMontarLista(true);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [panelVerPacientes, datosListosParaListaVerPacientes]);
+
+  /** Quitar overlay tras pintar la lista (o estado vacío). */
+  useEffect(() => {
+    if (!panelVerPacientes) return;
+    if (!datosListosParaListaVerPacientes) return;
+    if (!verPacientesMontarLista) return;
+    let cancelled = false;
+    let id2 = 0;
+    const id1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      id2 = requestAnimationFrame(() => {
+        if (!cancelled) setLoadingVerPacientes(false);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(id1);
+      cancelAnimationFrame(id2);
+    };
+  }, [panelVerPacientes, datosListosParaListaVerPacientes, verPacientesMontarLista]);
+
+  useEffect(() => {
+    if (!panelVerPacientes || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      cerrarVerPacientes();
+      return true;
+    });
+    return () => sub.remove();
+  }, [panelVerPacientes, cerrarVerPacientes]);
+
+  const volverTrasErrorImportacion = useCallback(() => {
+    setErrorImportacion(null);
+    if (isNuevo) {
+      irARealizarPedidoTab();
+    } else {
+      router.back();
+    }
+  }, [isNuevo, irARealizarPedidoTab]);
+
   const aplicarResultadoImportacion = useCallback(
     (resultado: ResultadoParseoEmpleados) => {
       console.log('[Import] Resultado del parser:', { empleadosCount: resultado.empleados.length, mensajes: resultado.mensajes });
@@ -336,7 +518,7 @@ export default function EditarPedidoScreen() {
         Alert.alert(
           'Error al importar',
           mensajeCompleto,
-          [{ text: 'Entendido', onPress: () => { setErrorImportacion(null); router.back(); } }]
+          [{ text: 'Entendido', onPress: volverTrasErrorImportacion }]
         );
         return;
       }
@@ -582,6 +764,7 @@ export default function EditarPedidoScreen() {
       setValidarReniecAlAplicarImportacion,
       validarReniecAlAplicarImportacion,
       validarDni,
+      volverTrasErrorImportacion,
     ]
   );
 
@@ -621,8 +804,12 @@ export default function EditarPedidoScreen() {
   const cancelarMapeoImportacion = useCallback(() => {
     setVistaPreviaImport(null);
     setContenidoImportPendiente(null);
-    router.back();
-  }, []);
+    if (isNuevo) {
+      irARealizarPedidoTab();
+    } else {
+      router.back();
+    }
+  }, [isNuevo, irARealizarPedidoTab]);
 
   // Cargar mis empresas (del usuario) y sedes al montar (solo para nuevo pedido)
   useEffect(() => {
@@ -649,8 +836,12 @@ export default function EditarPedidoScreen() {
 
   // Edición: cargar pedido existente
   useEffect(() => {
-    if (!pedidoId || isNuevo) return;
+    if (!pedidoId || isNuevo) {
+      setLoadingPedidoDetalle(false);
+      return;
+    }
     let cancelled = false;
+    setLoadingPedidoDetalle(true);
     obtenerPedido(pedidoId)
       .then((p) => {
         if (cancelled) return;
@@ -674,24 +865,27 @@ export default function EditarPedidoScreen() {
               examenes_asignados: [...(pac.examenes_asignados ?? [])],
             }))
           );
+        } else {
+          setEmpleadosPendientes([]);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingPedidoDetalle(false);
+      });
     return () => { cancelled = true; };
   }, [pedidoId, isNuevo, obtenerPedido]);
 
   useEffect(() => {
-    console.log('[Import] editar-pedido useEffect, datosImportadosPendientes:', datosImportadosPendientes ? `length=${datosImportadosPendientes.length}` : 'null');
+    if (!isFocused) return;
     if (datosImportadosPendientes) {
       const contenido = datosImportadosPendientes;
       setDatosImportadosPendientes(null);
-      console.log('[Import] Contenido a procesar:', { length: contenido?.length, trimLength: contenido?.trim?.()?.length, preview: contenido?.slice?.(0, 150) });
       if (!contenido || contenido.trim().length === 0) {
-        console.log('[Import] Contenido vacío -> mostrar error');
         const mensaje = 'El archivo está vacío o no tiene contenido. Use un archivo con datos de empleados (columnas como DNI, Nombre, Cargo, Área).';
         setErrorImportacion(mensaje);
         Alert.alert('Error al importar', mensaje, [
-          { text: 'Entendido', onPress: () => { setErrorImportacion(null); router.back(); } },
+          { text: 'Entendido', onPress: volverTrasErrorImportacion },
         ]);
         return;
       }
@@ -700,7 +894,7 @@ export default function EditarPedidoScreen() {
         const mensajeCompleto = preview.mensaje;
         setErrorImportacion(mensajeCompleto);
         Alert.alert('Error al importar', mensajeCompleto, [
-          { text: 'Entendido', onPress: () => { setErrorImportacion(null); router.back(); } },
+          { text: 'Entendido', onPress: volverTrasErrorImportacion },
         ]);
         return;
       }
@@ -713,15 +907,20 @@ export default function EditarPedidoScreen() {
         fusionarEncabezadoConSiguiente: preview.fusionarEncabezadoConSiguiente,
       });
     }
-  }, [datosImportadosPendientes, setDatosImportadosPendientes]);
+  }, [isFocused, datosImportadosPendientes, setDatosImportadosPendientes, volverTrasErrorImportacion]);
 
-  /** Importación ya parseada en la pantalla dedicada (sin pasar por el modal de mapeo). */
-  useEffect(() => {
-    if (!resultadoImportacionPendiente) return;
+  /**
+   * Importación ya parseada en «Revisar importación».
+   * Solo la instancia enfocada de Nuevo pedido debe consumir el handoff: si hay otra pantalla `editar-pedido`
+   * montada debajo en el stack, no debe vaciar el contexto ni el usuario vería la vista rápida sin pacientes.
+   * useLayoutEffect evita un frame en blanco antes de `setEmpleadosPendientes`.
+   */
+  useLayoutEffect(() => {
+    if (!isFocused || !resultadoImportacionPendiente) return;
     const r = resultadoImportacionPendiente;
     setResultadoImportacionPendiente(null);
     aplicarResultadoImportacion(r);
-  }, [resultadoImportacionPendiente, setResultadoImportacionPendiente, aplicarResultadoImportacion]);
+  }, [isFocused, resultadoImportacionPendiente, setResultadoImportacionPendiente, aplicarResultadoImportacion]);
 
   // Resolver exámenes base a partir de (perfilNombre + emoTipo) cuando el archivo viene en formato EMO.
   useEffect(() => {
@@ -810,30 +1009,17 @@ export default function EditarPedidoScreen() {
       if (cancelado) return;
 
       if (fallosResolucion.length > 0) {
-        const detalle = [
-          'No se pudo resolver el perfil EMO en la base de datos (nombre exacto o sede).',
-          'Revise que exista el perfil y exámenes para ese tipo EMO, o asigne manualmente en «Ver pacientes».',
-          '',
-          ...fallosResolucion.flatMap((f) =>
-            (f.pacientes.length > 0 ? f.pacientes : ['(sin nombre)']).map((nombre) => {
-              const errPart = f.errorMsg ? ` (${f.errorMsg})` : '';
-              return `• «${nombre}»: Perfil «${f.perfilNombre}» con tipo EMO «${f.emoTipo}» no existe${errPart}`;
-            })
-          ),
-        ].join('\n');
-
-        setErrorImportacion(detalle);
+        setErrorImportacion(null);
         agregarDiagnosticosImportacion(diagnosticosDesdeFallosResolucionPerfil(fallosResolucion));
-        setEmpleadosPendientes((prev) =>
-          prev.map((emp) => ({
-            ...emp,
-            examenes_asignados: [],
-            emo_perfil_id: null,
-          }))
-        );
-        setEmoBaseResolucionCompleta(true);
-        return;
       }
+
+      /** Claves perfil+EMO que no resolvieron: solo esos pacientes quedan sin exámenes de catálogo; el resto sigue el flujo normal. */
+      const clavesPerfilResolucionFallida = new Set(
+        fallosResolucion.map(
+          (f) =>
+            `${normalizarNombrePerfilEmoImport(String(f.perfilNombre))}|||${String(f.emoTipo).trim().toUpperCase()}`
+        )
+      );
 
       if (cancelado) return;
 
@@ -842,14 +1028,33 @@ export default function EditarPedidoScreen() {
         agregarDiagnosticosImportacion(diagnosticosDesdeLineasNombrePerfilBd(alertasNombreArr));
       }
 
-      const perfilesSinExamenesEnCat: string[] = [];
+      const sinExamenesPorClave = new Map<
+        string,
+        { perfilNombre: string; emoTipo: string; pacientes: string[] }
+      >();
       for (const [_k, payload] of keys.entries()) {
         const key = `${payload.perfilNombre}|||${payload.emoTipo}`;
+        if (clavesPerfilResolucionFallida.has(key)) continue;
         const ids = examIdsByKey.get(key)?.examenIds ?? [];
-        if (ids.length === 0) perfilesSinExamenesEnCat.push(`${payload.perfilNombre} (${payload.emoTipo})`);
+        if (ids.length > 0) continue;
+        const pacientes = empleadosPendientes
+          .filter((e) => {
+            if (!e.perfil_nombre || !e.emo_tipo) return false;
+            const pn = normalizarNombrePerfilEmoImport(String(e.perfil_nombre));
+            const et = String(e.emo_tipo).trim().toUpperCase() as EmoTipo;
+            return `${pn}|||${et}` === key;
+          })
+          .map((e) => e.nombre_completo);
+        sinExamenesPorClave.set(key, {
+          perfilNombre: payload.perfilNombre,
+          emoTipo: payload.emoTipo,
+          pacientes,
+        });
       }
-      if (perfilesSinExamenesEnCat.length > 0) {
-        agregarDiagnosticosImportacion(diagnosticosDesdePerfilesSinExamenes(perfilesSinExamenesEnCat));
+      if (sinExamenesPorClave.size > 0) {
+        agregarDiagnosticosImportacion(
+          diagnosticosDesdePerfilesSinExamenes(Array.from(sinExamenesPorClave.values()))
+        );
       }
 
       if (cancelado) return;
@@ -861,6 +1066,13 @@ export default function EditarPedidoScreen() {
           const perfilNombre = normalizarNombrePerfilEmoImport(String(emp.perfil_nombre));
           const emoTipo = String(emp.emo_tipo).trim().toUpperCase() as EmoTipo;
           const key = `${perfilNombre}|||${emoTipo}`;
+          if (clavesPerfilResolucionFallida.has(key)) {
+            return {
+              ...emp,
+              examenes_asignados: [],
+              emo_perfil_id: null,
+            };
+          }
           const data = examIdsByKey.get(key);
           if (!data) return emp;
           const idsSet = new Set<number>([...emp.examenes_asignados, ...data.examenIds]);
@@ -878,7 +1090,16 @@ export default function EditarPedidoScreen() {
     })()
       .catch(() => {
         if (!cancelado) {
-          setErrorImportacion('Error al resolver exámenes base EMO del archivo.');
+          setErrorImportacion(null);
+          agregarDiagnosticosImportacion([
+            crearDiagnostico({
+              severidad: 'error',
+              categoria: 'import_parser',
+              titulo: 'Error al resolver exámenes base EMO del archivo',
+              detalle:
+                'Ocurrió un fallo al resolver los perfiles EMO. Revise los detalles en «Importación y validación» o vuelva a intentar.',
+            }),
+          ]);
           setEmoBaseResolucionCompleta(true);
         }
       })
@@ -1081,10 +1302,22 @@ export default function EditarPedidoScreen() {
     );
   };
 
+  const abrirModalExamenesDetalle = useCallback((index: number) => {
+    setCargandoModalListaExamenes(true);
+    setModalExamenesEmpleadoIndex(index);
+  }, []);
+
+  const cerrarModalExamenesEmpleado = useCallback(() => {
+    setModalExamenesEmpleadoIndex(null);
+    setCargandoModalListaExamenes(false);
+  }, []);
+
   const abrirModalExamenIndividual = (index: number) => {
     setQueryBusqueda('');
     queryBusquedaRef.current = '';
     setResultadosBusqueda([]);
+    setBusquedaRealizada(false);
+    setCargandoModalBuscarExamen(true);
     setModalExamenParaIndex(index);
   };
 
@@ -1099,6 +1332,7 @@ export default function EditarPedidoScreen() {
   const cerrarModalExamen = () => {
     setModalExamenParaIndex(null);
     setResultadosBusqueda([]);
+    setCargandoModalBuscarExamen(false);
   };
 
   const ejecutarBusqueda = useCallback(async () => {
@@ -1142,6 +1376,7 @@ export default function EditarPedidoScreen() {
     queryBusquedaRef.current = '';
     setResultadosBusqueda([]);
     setBusquedaRealizada(false);
+    setCargandoModalBuscarExamen(true);
     setModalExamenATodos(true);
   };
 
@@ -1153,9 +1388,15 @@ export default function EditarPedidoScreen() {
     setModalModoAgregarExamen({ scope: 'todos' });
   };
 
-  const perfilYaDefinidoEmpleado = (index: number) => {
+  /**
+   * Bloquea los chips PREOC/ANUAL/… solo si ya hay exámenes y además hay perfil (catálogo o texto de importación).
+   * Sin exámenes asignados el tipo EMO puede cambiarse aunque venga perfil del Excel o resolución previa.
+   */
+  const tipoEmoBloqueadoPorPerfil = (index: number) => {
     const emp = empleadosPendientes[index];
-    return Boolean(emp?.perfil_nombre && emp?.emo_tipo) || emp?.emo_perfil_id != null;
+    if (!emp) return false;
+    if ((emp.examenes_asignados?.length ?? 0) === 0) return false;
+    return emp?.emo_perfil_id != null || Boolean(emp?.perfil_nombre && emp?.emo_tipo);
   };
 
   /** Todos ya enlazados a un perfil del catálogo (emo_perfil_id); «Por perfil masivo» no aplica. */
@@ -1172,7 +1413,16 @@ export default function EditarPedidoScreen() {
     (index: number, tipo: EmoTipo) => {
     const dniSeleccionado = empleadosPendientes[index]?.dni;
     setEmpleadosPendientes((prev) =>
-      prev.map((e, i) => (i === index ? { ...e, emo_tipo: tipo, emo_multiples_tipos_marcados: false } : e))
+      prev.map((e, i) => {
+        if (i !== index) return e;
+        return {
+          ...e,
+          emo_tipo: tipo,
+          emo_multiples_tipos_marcados: false,
+          emo_perfil_id: null,
+          perfil_nombre: undefined,
+        };
+      })
     );
     if (dniSeleccionado) {
       setDiagnosticosImportacion((prev) =>
@@ -1239,14 +1489,12 @@ export default function EditarPedidoScreen() {
         const res = await resolveEmoPerfil({ perfilNombre: perfilNombreResolucion, emoTipo: tipo, sedeId });
         const examenes = res.examenes ?? [];
         if (examenes.length === 0) {
-          agregarDiagnosticosImportacion([
-            crearDiagnostico({
-              severidad: 'advertencia',
-              categoria: 'perfil_sin_examenes',
-              titulo: 'Perfil sin exámenes',
-              detalle: `El perfil "${perfilNombreResolucion}" (${tipo}) no tiene exámenes con precio en la sede seleccionada. Revise precios o el catálogo del perfil.`,
-            }),
-          ]);
+          const nom = empleadosPendientes[idx]?.nombre_completo ?? '';
+          agregarDiagnosticosImportacion(
+            diagnosticosDesdePerfilesSinExamenes([
+              { perfilNombre: perfilNombreResolucion, emoTipo: tipo, pacientes: nom ? [nom] : [] },
+            ])
+          );
           return;
         }
         const diagBd = diagnosticoPerfilModalNombreDistinto(res, perfilNombreResolucion);
@@ -1255,7 +1503,7 @@ export default function EditarPedidoScreen() {
         mergeExamenesConocidos(examenes);
         const nombreCanonico = res.nombre_perfil_bd?.trim() || perfilNombreResolucion;
 
-        // No usar perfilYaDefinidoEmpleado aquí: importación puede traer perfil_nombre+emo_tipo sin exámenes resueltos;
+        // No usar tipoEmoBloqueadoPorPerfil aquí: importación puede traer perfil_nombre+emo_tipo sin exámenes resueltos;
         // el usuario debe poder aplicar el catálogo desde este modal.
         setEmpleadosPendientes((prev) =>
           prev.map((emp, i) => {
@@ -1284,6 +1532,17 @@ export default function EditarPedidoScreen() {
 
         let acumulado: EmpleadoPendiente[] = [...empleadosPendientes];
         const lineasNombreDistintoBd = new Set<string>();
+
+        type ResueltoOk = {
+          res: Awaited<ReturnType<typeof resolveEmoPerfil>>;
+          examenes: NonNullable<Awaited<ReturnType<typeof resolveEmoPerfil>>['examenes']>;
+        };
+        const resueltoPorIndice: (ResueltoOk | null)[] = new Array(acumulado.length).fill(null);
+        const sinExamenesMap = new Map<
+          string,
+          { perfilNombre: string; emoTipo: string; pacientes: string[] }
+        >();
+
         for (let i = 0; i < acumulado.length; i++) {
           const emp = acumulado[i];
           if (emp.emo_perfil_id != null) continue;
@@ -1291,16 +1550,33 @@ export default function EditarPedidoScreen() {
           const res = await resolveEmoPerfil({ perfilNombre: perfilNombreResolucion, emoTipo: tipo, sedeId });
           const examenes = res.examenes ?? [];
           if (examenes.length === 0) {
-            agregarDiagnosticosImportacion([
-              crearDiagnostico({
-                severidad: 'advertencia',
-                categoria: 'perfil_sin_examenes',
-                titulo: 'Perfil sin exámenes (aplicación masiva)',
-                detalle: `El perfil "${perfilNombreResolucion}" (${tipo}) no tiene exámenes con precio en la sede seleccionada. Revise precios o el catálogo del perfil.`,
-              }),
-            ]);
-            return;
+            const key = `${perfilNombreResolucion}|||${tipo}`;
+            if (!sinExamenesMap.has(key)) {
+              sinExamenesMap.set(key, {
+                perfilNombre: perfilNombreResolucion,
+                emoTipo: tipo,
+                pacientes: [],
+              });
+            }
+            sinExamenesMap.get(key)!.pacientes.push(emp.nombre_completo);
+            continue;
           }
+          resueltoPorIndice[i] = { res, examenes };
+        }
+
+        if (sinExamenesMap.size > 0) {
+          agregarDiagnosticosImportacion(
+            diagnosticosDesdePerfilesSinExamenes(Array.from(sinExamenesMap.values()))
+          );
+          return;
+        }
+
+        for (let i = 0; i < acumulado.length; i++) {
+          const bundle = resueltoPorIndice[i];
+          if (!bundle) continue;
+          const emp = acumulado[i];
+          const { res, examenes } = bundle;
+          const tipo = emp.emo_tipo!;
           if (res.coincidencia_laxa || res.texto_distinto_de_bd) {
             const bd = res.nombre_perfil_bd ?? '—';
             lineasNombreDistintoBd.add(
@@ -1352,13 +1628,16 @@ export default function EditarPedidoScreen() {
       alertaSedeEmpresaParaExamenes();
       return;
     }
-    setPantallaAsignarExamenesVisible(true);
+    const p: Record<string, string> = { verPacientes: '1' };
+    if (pedidoId) p.id = String(pedidoId);
+    router.setParams(p);
   };
 
   const cerrarModalExamenATodos = () => {
     setModalExamenATodos(false);
     setResultadosBusqueda([]);
     setBusquedaRealizada(false);
+    setCargandoModalBuscarExamen(false);
   };
 
   const seleccionarExamenParaTodos = useCallback((examen: { examen_id: number; nombre_examen: string; examen_principal?: string; precio: number }) => {
@@ -1380,14 +1659,18 @@ export default function EditarPedidoScreen() {
     (empleadoIndex: number, examenId: number) => {
       setEmpleadosPendientes((prev) => {
         const next = [...prev];
-        if (!next[empleadoIndex]) return prev;
+        const emp = next[empleadoIndex];
+        if (!emp) return prev;
+        const filtered = emp.examenes_asignados.filter((id) => id !== examenId);
+        /** Quitar enlace al perfil del catálogo al editar los exámenes (ya no aplica el paquete resuelto). */
+        const quitarPerfilCatalogo = emp.emo_perfil_id != null;
         next[empleadoIndex] = {
-          ...next[empleadoIndex],
-          examenes_asignados: next[empleadoIndex].examenes_asignados.filter((id) => id !== examenId),
+          ...emp,
+          examenes_asignados: filtered,
+          ...(quitarPerfilCatalogo ? { emo_perfil_id: null, perfil_nombre: undefined } : {}),
         };
-        // Recalcular qué exámenes siguen estando en todos los empleados
         setExamenesParaTodos((current) =>
-          current.filter((id) => next.every((emp) => emp.examenes_asignados.includes(id)))
+          current.filter((id) => next.every((e) => e.examenes_asignados.includes(id)))
         );
         return next;
       });
@@ -1395,9 +1678,22 @@ export default function EditarPedidoScreen() {
     [setEmpleadosPendientes, setExamenesParaTodos]
   );
 
-  const handleVolver = () => {
-    router.back();
-  };
+  const cancelarSalirPedido = useCallback(() => {
+    setModalConfirmarSalirPedido(false);
+  }, []);
+
+  const confirmarSalirPedido = useCallback(() => {
+    setModalConfirmarSalirPedido(false);
+    irARealizarPedidoTab();
+  }, [irARealizarPedidoTab]);
+
+  const handleVolver = useCallback(() => {
+    if (isNuevo) {
+      setModalConfirmarSalirPedido(true);
+    } else {
+      router.back();
+    }
+  }, [isNuevo]);
 
   const handleCrearPedido = async () => {
     const sinConfirmarEmoMultiple = empleadosPendientes.filter((e) => e.emo_multiples_tipos_marcados);
@@ -1596,11 +1892,21 @@ export default function EditarPedidoScreen() {
       setPerfilModalBuscando(false);
       return;
     }
+    /** En «un paciente»: solo perfiles que tengan mapeo en BD para el mismo tipo EMO que el paciente (p. ej. PREOC). */
+    const tipoEmoParaBusqueda =
+      modalAgregarPorPerfil.scope === 'empleado'
+        ? empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo
+        : undefined;
+
     setPerfilModalBuscando(true);
     const id = setTimeout(() => {
       void (async () => {
         try {
-          const list = await listarPerfilesFiltrados({ q: t, silent: true });
+          const list = await listarPerfilesFiltrados({
+            q: t,
+            silent: true,
+            ...(tipoEmoParaBusqueda ? { tipo: tipoEmoParaBusqueda } : {}),
+          });
           setPerfilModalSugerencias(list);
         } catch {
           setPerfilModalSugerencias([]);
@@ -1610,7 +1916,7 @@ export default function EditarPedidoScreen() {
       })();
     }, 400);
     return () => clearTimeout(id);
-  }, [perfilDraft, modalAgregarPorPerfil, listarPerfilesFiltrados]);
+  }, [perfilDraft, modalAgregarPorPerfil, empleadosPendientes, listarPerfilesFiltrados]);
 
   const perfilModalNombreExacto = useMemo(() => {
     if (perfilModalBuscando) return null;
@@ -1791,6 +2097,105 @@ export default function EditarPedidoScreen() {
         </Pressable>
       </Modal>
 
+      <Modal
+        visible={modalConfirmarSalirPedido}
+        animationType="fade"
+        transparent
+        onRequestClose={cancelarSalirPedido}
+      >
+        <Pressable style={styles.confirmSalirOverlay} onPress={cancelarSalirPedido}>
+          <Pressable
+            style={[
+              styles.confirmSalirCard,
+              {
+                backgroundColor: cardBackground,
+                borderColor: borderMuted,
+                ...(Platform.OS === 'android' ? { elevation: 16 } : {}),
+                shadowColor: '#0f172a',
+                shadowOffset: { width: 0, height: 12 },
+                shadowOpacity: colorScheme === 'light' ? 0.14 : 0.45,
+                shadowRadius: 28,
+              },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={[styles.confirmSalirHeader, { borderBottomColor: borderMuted }]}>
+              <View style={styles.confirmSalirHeaderLeft}>
+                <View style={[styles.confirmSalirIconBadge, { backgroundColor: primaryColor + '18' }]}>
+                  <Ionicons name="warning-outline" size={22} color={primaryColor} />
+                </View>
+                <View style={styles.confirmSalirTitleBlock}>
+                  <ThemedText style={[styles.confirmSalirTitle, { color: textColor }]}>¿Salir del pedido?</ThemedText>
+                  <ThemedText style={[styles.confirmSalirSubtitle, { color: mutedText }]}>
+                    Borrador sin guardar
+                  </ThemedText>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={[styles.confirmSalirCloseBtn, { backgroundColor: borderMuted + '66' }]}
+                onPress={cancelarSalirPedido}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar"
+              >
+                <Ionicons name="close" size={22} color={mutedText} />
+              </TouchableOpacity>
+            </View>
+
+            <View
+              style={[
+                styles.confirmSalirMessageBox,
+                {
+                  backgroundColor:
+                    colorScheme === 'light' ? primaryColor + '0d' : 'rgba(148, 163, 184, 0.12)',
+                  borderColor: primaryColor + '22',
+                },
+              ]}
+            >
+              <ThemedText style={[styles.confirmSalirMessage, { color: textColor }]}>
+                Si sale ahora, se descartará este pedido: pacientes importados, sede elegida y exámenes del borrador no se
+                guardarán.
+              </ThemedText>
+            </View>
+
+            <View
+              style={[
+                styles.confirmSalirActions,
+                isDesktop ? styles.confirmSalirActionsDesktop : styles.confirmSalirActionsMobile,
+              ]}
+            >
+              <TouchableOpacity
+                style={[
+                  styles.confirmSalirBtnOutline,
+                  { borderColor: borderMuted, backgroundColor: colorScheme === 'light' ? '#f8fafc' : 'rgba(30, 41, 59, 0.5)' },
+                  isDesktop && { flex: 1, minWidth: 140 },
+                ]}
+                onPress={cancelarSalirPedido}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Seguir editando el pedido"
+              >
+                <ThemedText style={[styles.confirmSalirBtnOutlineText, { color: textColor }]}>Seguir editando</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.confirmSalirBtnDanger, isDesktop && { flex: 1, minWidth: 140 }]}
+                onPress={confirmarSalirPedido}
+                activeOpacity={0.88}
+                accessibilityRole="button"
+                accessibilityLabel="Salir y cancelar el pedido"
+              >
+                <ThemedText style={styles.confirmSalirBtnDangerText}>Salir y cancelar</ThemedText>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {!panelVerPacientes && (
+      <View
+        style={{ flex: 1, minHeight: 0, width: '100%', alignSelf: 'stretch', position: 'relative' }}
+        pointerEvents="box-none"
+      >
       <View style={styles.pageColumn}>
         {colorScheme === 'light' ? (
           <LinearGradient
@@ -1840,7 +2245,7 @@ export default function EditarPedidoScreen() {
               <ThemedText style={styles.bannerErrorImportacionBody}>{errorImportacion}</ThemedText>
               <TouchableOpacity
                 style={[styles.bannerErrorImportacionBtn, { backgroundColor: '#b91c1c' }]}
-                onPress={() => { setErrorImportacion(null); router.back(); }}
+                onPress={volverTrasErrorImportacion}
               >
                 <ThemedText style={styles.bannerErrorImportacionBtnText}>Volver</ThemedText>
               </TouchableOpacity>
@@ -2271,7 +2676,7 @@ export default function EditarPedidoScreen() {
                       onPress={
                         requiereSedeYEmpresaParaExamenes
                           ? alertaSedeEmpresaParaExamenes
-                          : () => setModalExamenesEmpleadoIndex(globalIndex)
+                          : () => abrirModalExamenesDetalle(globalIndex)
                       }
                       hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                     >
@@ -2430,9 +2835,49 @@ export default function EditarPedidoScreen() {
           </View>
         </View>
       </ScrollView>
+        </View>
+      </View>
+      {loadingVolverNuevoPedido && (
+        <View
+          style={[
+            StyleSheet.absoluteFillObject,
+            {
+              backgroundColor: 'rgba(15, 23, 42, 0.55)',
+              zIndex: 9999,
+              elevation: 9999,
+              justifyContent: 'center',
+              alignItems: 'center',
+            },
+          ]}
+          pointerEvents="auto"
+        >
+          <View style={[styles.verPacientesLoadingCard, { borderColor: primaryColor + '30', backgroundColor: cardBackground }]}>
+            <ActivityIndicator size="large" color={primaryColor} />
+            <ThemedText style={{ marginTop: 14, fontSize: 15, fontWeight: '600', textAlign: 'center' }}>
+              Cargando pedido…
+            </ThemedText>
+          </View>
+        </View>
+      )}
+      </View>
+      )}
 
-      {/* Pantalla completa: asignar exámenes a empleados */}
-      <Modal visible={pantallaAsignarExamenesVisible} animationType="slide">
+      {panelVerPacientes && (
+      <View
+        style={{ flex: 1, minHeight: 0, width: '100%', alignSelf: 'stretch', position: 'relative' }}
+        pointerEvents="box-none"
+      >
+      <TuSaludScreenShell
+        title="Ver pacientes"
+        onBack={cerrarVerPacientes}
+        maxContentWidth={TUSALUD_SHELL_MAX_WIDTH}
+        scroll={false}
+        headerSubtitle={
+          <ThemedText style={{ opacity: 0.85, fontSize: 14, lineHeight: 20 }}>
+            Exámenes y tipo EMO por persona · {empleadosPendientes.length} en el pedido
+          </ThemedText>
+        }
+      >
         <ThemedView
           style={[
             styles.asignarScreen,
@@ -2440,32 +2885,6 @@ export default function EditarPedidoScreen() {
           ]}
         >
           <View style={[styles.asignarInner, isDesktop && styles.asignarInnerDesktop]}>
-            <View
-              style={[
-                styles.asignarHeader,
-                colorScheme === 'light' && styles.asignarHeaderLight,
-                { borderBottomColor: primaryColor + '18' },
-              ]}
-            >
-              <TouchableOpacity
-                style={[styles.btnBack, { backgroundColor: `${primaryColor}14` }]}
-                onPress={() => setPantallaAsignarExamenesVisible(false)}
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                activeOpacity={0.75}
-                accessibilityRole="button"
-                accessibilityLabel="Volver al pedido"
-              >
-                <Ionicons name="arrow-back" size={22} color={primaryColor} />
-              </TouchableOpacity>
-              <View style={styles.asignarHeaderTitles}>
-                <ThemedText type="title" style={[styles.asignarTitleMain, { color: primaryColor }]}>
-                  Ver pacientes
-                </ThemedText>
-                <ThemedText style={styles.asignarTitleSub}>
-                  Exámenes y tipo EMO por persona · {empleadosPendientes.length} en el pedido
-                </ThemedText>
-              </View>
-            </View>
             <View style={styles.asignarBody}>
             <View
               style={[
@@ -2525,14 +2944,47 @@ export default function EditarPedidoScreen() {
                 </TouchableOpacity>
               </View>
             </View>
-            <ScrollView
+            <FlatList
               style={styles.asignarEmpleadosScroll}
               contentContainerStyle={styles.asignarEmpleadosScrollContent}
               showsVerticalScrollIndicator={false}
-            >
-              {empleadosPendientes.length > 0 &&
-                filtroEmpleado.trim().length > 0 &&
-                pacientesFiltradosVerPacientes.length === 0 && (
+              data={verPacientesMontarLista ? pacientesFiltradosVerPacientes : []}
+              extraData={{ empleadosPendientes, examenesConocidos, filtroEmpleado }}
+              keyExtractor={(item) => `asignar-emp-${item.idx}`}
+              keyboardShouldPersistTaps="handled"
+              initialNumToRender={12}
+              maxToRenderPerBatch={16}
+              windowSize={8}
+              removeClippedSubviews={Platform.OS === 'android'}
+              ListHeaderComponent={
+                !verPacientesMontarLista && empleadosPendientes.length > 0 ? (
+                  <View style={{ minHeight: 160 }} />
+                ) : null
+              }
+              ListEmptyComponent={
+                !verPacientesMontarLista
+                  ? null
+                  : empleadosPendientes.length === 0
+                    ? (
+                  <View
+                    style={[
+                      styles.asignarEmptyState,
+                      { borderColor: primaryColor + '22', backgroundColor: cardBackground },
+                    ]}
+                  >
+                    <View style={[styles.asignarEmptyIconWrap, { backgroundColor: primaryColor + '12' }]}>
+                      <Ionicons name="people-outline" size={36} color={primaryColor} />
+                    </View>
+                    <ThemedText style={styles.asignarEmptyTitle}>No hay pacientes en el pedido</ThemedText>
+                    <ThemedText style={styles.asignarEmptySubtitle}>
+                      Agregue personas desde la pantalla anterior y vuelva a abrir «Ver pacientes».
+                    </ThemedText>
+                  </View>
+                    )
+                    : empleadosPendientes.length > 0 &&
+                        filtroEmpleado.trim().length > 0 &&
+                        pacientesFiltradosVerPacientes.length === 0
+                      ? (
                   <View
                     style={[
                       styles.asignarBusquedaVacia,
@@ -2556,9 +3008,11 @@ export default function EditarPedidoScreen() {
                       </ThemedText>
                     </TouchableOpacity>
                   </View>
-                )}
-              {pacientesFiltradosVerPacientes.map(({ emp, idx }) => {
-                  const perfilBloqueado = perfilYaDefinidoEmpleado(idx);
+                        )
+                      : null
+              }
+              renderItem={({ item: { emp, idx } }) => {
+                  const perfilBloqueado = tipoEmoBloqueadoPorPerfil(idx);
                   const idsEx = emp.examenes_asignados ?? [];
                   const maxNombres = 8;
                   const nombresEx = idsEx
@@ -2568,7 +3022,6 @@ export default function EditarPedidoScreen() {
                   const nombresRest = Math.max(0, nombresEx.length - nombresVis.length);
                   return (
                 <View
-                  key={`asignar-emp-${idx}`}
                   style={[
                     styles.empleadoCardAsignar,
                     sectionCardSurface,
@@ -2623,7 +3076,7 @@ export default function EditarPedidoScreen() {
                       onPress={
                         requiereSedeYEmpresaParaExamenes
                           ? alertaSedeEmpresaParaExamenes
-                          : () => setModalExamenesEmpleadoIndex(idx)
+                          : () => abrirModalExamenesDetalle(idx)
                       }
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       accessibilityRole="button"
@@ -2694,7 +3147,8 @@ export default function EditarPedidoScreen() {
                     </View>
                     {perfilBloqueado ? (
                       <ThemedText style={styles.emoTipoRowPacienteHint}>
-                        Perfil ya asignado; el tipo EMO no se puede cambiar aquí.
+                        Hay exámenes y perfil asociado: quite exámenes (o el enlace al perfil) para poder cambiar el tipo
+                        EMO.
                       </ThemedText>
                     ) : null}
                     {!perfilBloqueado && emp.emo_multiples_tipos_marcados ? (
@@ -2732,28 +3186,36 @@ export default function EditarPedidoScreen() {
                   </View>
                 </View>
                   );
-                })}
-              {empleadosPendientes.length === 0 && (
-                <View
-                  style={[
-                    styles.asignarEmptyState,
-                    { borderColor: primaryColor + '22', backgroundColor: cardBackground },
-                  ]}
-                >
-                  <View style={[styles.asignarEmptyIconWrap, { backgroundColor: primaryColor + '12' }]}>
-                    <Ionicons name="people-outline" size={36} color={primaryColor} />
-                  </View>
-                  <ThemedText style={styles.asignarEmptyTitle}>No hay pacientes en el pedido</ThemedText>
-                  <ThemedText style={styles.asignarEmptySubtitle}>
-                    Agregue personas desde la pantalla anterior y vuelva a abrir «Ver pacientes».
-                  </ThemedText>
-                </View>
-              )}
-            </ScrollView>
+              }}
+            />
           </View>
           </View>
         </ThemedView>
-      </Modal>
+      </TuSaludScreenShell>
+      {loadingVerPacientes && (
+        <View
+          style={[
+            StyleSheet.absoluteFillObject,
+            {
+              backgroundColor: 'rgba(15, 23, 42, 0.55)',
+              zIndex: 9999,
+              elevation: 9999,
+              justifyContent: 'center',
+              alignItems: 'center',
+            },
+          ]}
+          pointerEvents="auto"
+        >
+          <View style={[styles.verPacientesLoadingCard, { borderColor: primaryColor + '30', backgroundColor: cardBackground }]}>
+            <ActivityIndicator size="large" color={primaryColor} />
+            <ThemedText style={{ marginTop: 14, fontSize: 15, fontWeight: '600', textAlign: 'center' }}>
+              Cargando pacientes…
+            </ThemedText>
+          </View>
+        </View>
+      )}
+      </View>
+      )}
 
       {/* Modal: elegir modo de agregar exámenes */}
       <Modal
@@ -3044,6 +3506,13 @@ export default function EditarPedidoScreen() {
               <View style={[styles.modalMessage, { backgroundColor: primaryColor + '10', borderRadius: 12, marginTop: 8 }]}>
                 <ThemedText style={[styles.modalMessageText, { color: primaryColor }]}>Seleccione empresa y sede en el paso 1.</ThemedText>
               </View>
+            ) : cargandoModalBuscarExamen ? (
+              <View style={{ paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', gap: 14 }}>
+                <ActivityIndicator size="large" color={primaryColor} />
+                <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center' }}>
+                  Cargando catálogo de exámenes…
+                </ThemedText>
+              </View>
             ) : (
               <>
                 <View style={styles.searchRow}>
@@ -3112,6 +3581,13 @@ export default function EditarPedidoScreen() {
               <View style={[styles.modalMessage, { backgroundColor: primaryColor + '10', borderRadius: 12, marginTop: 8 }]}>
                 <ThemedText style={[styles.modalMessageText, { color: primaryColor }]}>Seleccione empresa y sede en el paso 1.</ThemedText>
               </View>
+            ) : cargandoModalBuscarExamen ? (
+              <View style={{ paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', gap: 14 }}>
+                <ActivityIndicator size="large" color={primaryColor} />
+                <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center' }}>
+                  Cargando catálogo de exámenes…
+                </ThemedText>
+              </View>
             ) : (
               <>
                 <View style={styles.searchRow}>
@@ -3165,7 +3641,7 @@ export default function EditarPedidoScreen() {
 
       {/* Modal: detalle de exámenes del empleado */}
       <Modal visible={modalExamenesEmpleadoIndex !== null} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlayCentered} onPress={() => setModalExamenesEmpleadoIndex(null)}>
+        <Pressable style={styles.modalOverlayCentered} onPress={cerrarModalExamenesEmpleado}>
           <Pressable style={[styles.modalContent, styles.modalContentCentered, isDesktop && styles.modalContentCenteredDesktop, { borderColor: primaryColor + '25', backgroundColor: '#fff', ...(Platform.OS === 'android' ? { elevation: 8 } : {}), shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12 }]} onPress={(e) => e.stopPropagation()}>
             {modalExamenesEmpleadoIndex !== null && (() => {
               const emp = empleadosPendientes[modalExamenesEmpleadoIndex];
@@ -3177,11 +3653,19 @@ export default function EditarPedidoScreen() {
                       <View style={styles.modalTitleWrap}>
                         <ThemedText style={[styles.modalTitle, { color: primaryColor, textAlign: 'center' }]}>Exámenes de {emp.nombre_completo || 'Sin nombre'}</ThemedText>
                       </View>
-                      <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setModalExamenesEmpleadoIndex(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                      <TouchableOpacity style={styles.modalCloseBtn} onPress={cerrarModalExamenesEmpleado} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                         <Ionicons name="close" size={24} color="#6b7280" />
                       </TouchableOpacity>
                     </View>
                   </View>
+                  {cargandoModalListaExamenes ? (
+                    <View style={{ paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', gap: 14 }}>
+                      <ActivityIndicator size="large" color={primaryColor} />
+                      <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center' }}>
+                        Cargando catálogo de exámenes…
+                      </ThemedText>
+                    </View>
+                  ) : (
                   <ScrollView style={[styles.modalExamenesScroll, isDesktop && styles.modalExamenesScrollDesktop]}>
                     {(() => {
                       const nombresArchivo =
@@ -3264,14 +3748,13 @@ export default function EditarPedidoScreen() {
                       );
                     })()}
                   </ScrollView>
+                  )}
                 </>
               );
             })()}
           </Pressable>
         </Pressable>
       </Modal>
-        </View>
-      </View>
 
       {resolviendoExamenesArchivo && (
         <View style={styles.overlayResolviendo}>
@@ -4329,6 +4812,118 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 20,
   },
+  confirmSalirOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.48)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+  },
+  confirmSalirCard: {
+    width: '100%',
+    maxWidth: 400,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  confirmSalirHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: 18,
+    paddingRight: 12,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  confirmSalirHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 12,
+    minWidth: 0,
+  },
+  confirmSalirIconBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmSalirTitleBlock: {
+    flex: 1,
+    minWidth: 0,
+  },
+  confirmSalirTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+  },
+  confirmSalirSubtitle: {
+    fontSize: 13,
+    marginTop: 2,
+    fontWeight: '500',
+  },
+  confirmSalirCloseBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmSalirMessageBox: {
+    marginHorizontal: 16,
+    marginTop: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  confirmSalirMessage: {
+    fontSize: 15,
+    lineHeight: 22,
+    opacity: 0.95,
+  },
+  confirmSalirActions: {
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 18,
+    gap: 10,
+  },
+  confirmSalirActionsMobile: {
+    flexDirection: 'column',
+  },
+  confirmSalirActionsDesktop: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 12,
+  },
+  confirmSalirBtnOutline: {
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmSalirBtnOutlineText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  confirmSalirBtnDanger: {
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    backgroundColor: '#dc2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmSalirBtnDangerText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
   modalContent: {
     backgroundColor: '#fff',
     borderTopLeftRadius: 20,
@@ -4425,6 +5020,15 @@ const styles = StyleSheet.create({
   confirmActions: { flexDirection: 'row', gap: 12 },
   confirmCancel: { paddingVertical: 12, paddingHorizontal: 24 },
   confirmOk: { paddingVertical: 12, paddingHorizontal: 24, borderRadius: 12 },
+  verPacientesLoadingCard: {
+    paddingVertical: 24,
+    paddingHorizontal: 28,
+    borderRadius: 16,
+    borderWidth: 1,
+    maxWidth: 320,
+    width: '88%',
+    alignItems: 'center',
+  },
   overlayResolviendo: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(15,23,42,0.35)',

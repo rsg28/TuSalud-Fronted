@@ -1,5 +1,10 @@
+import type { EmoTipo } from '@/hooks/useEmoPerfiles';
 import { normalizarParaComparacion, type ResultadoParseoEmpleados } from '@/utils/parseEmpleadosFile';
-import { perfilNombreResuelveEnCatalogo, type PerfilNombreRow } from '@/utils/emoPerfilMatchLocal';
+import {
+  perfilNombreResuelveEnCatalogo,
+  perfilResueltoDesdeCatalogo,
+  type PerfilNombreRow,
+} from '@/utils/emoPerfilMatchLocal';
 import { cargoPareceContenerNombrePropio } from '@/utils/nombresPropiosComunesEs';
 
 export type SeveridadDiagnostico = 'error' | 'advertencia' | 'info';
@@ -28,6 +33,8 @@ export interface DiagnosticoImportacion {
   detalle: string;
   nombrePaciente?: string;
   dni?: string;
+  /** Mismo tipo de aviso/error en varias filas: permite un solo bloque y matching por paciente. */
+  afectados?: Array<{ dni?: string; nombrePaciente?: string }>;
 }
 
 /** Agrupación temática en la pantalla «Importación y validación». */
@@ -198,18 +205,25 @@ export function diagnosticosDesdeResultadoParseo(r: ResultadoParseoEmpleados): D
     );
   });
 
-  r.duplicados_dni_omitidos?.forEach((d) => {
+  if (r.duplicados_dni_omitidos && r.duplicados_dni_omitidos.length > 0) {
+    const dup = r.duplicados_dni_omitidos;
+    const lines = dup.map(
+      (d) =>
+        `• DNI ${d.dni}: fila omitida «${d.nombre_omitido}» (el mismo documento ya apareció antes).`
+    );
     out.push(
       crearDiagnostico({
         severidad: 'advertencia',
         categoria: 'dni_duplicado_import',
-        titulo: 'DNI duplicado en el archivo',
-        detalle: `Se omitió la fila de «${d.nombre_omitido}» porque el mismo documento ya apareció antes (DNI ${d.dni}). Solo se importa la primera fila con ese DNI.`,
-        nombrePaciente: d.nombre_omitido,
-        dni: d.dni,
+        titulo:
+          dup.length === 1 ? 'DNI duplicado en el archivo' : `DNI duplicado en el archivo (${dup.length} filas omitidas)`,
+        detalle: `${lines.join('\n')}\n\nSolo se importa la primera fila con ese DNI.`,
+        nombrePaciente: dup[0].nombre_omitido,
+        dni: dup[0].dni,
+        afectados: dup.map((d) => ({ dni: d.dni, nombrePaciente: d.nombre_omitido })),
       })
     );
-  });
+  }
 
   return out;
 }
@@ -225,15 +239,28 @@ export function diagnosticosDesdeLineasNombrePerfilBd(lineas: string[]): Diagnos
   );
 }
 
-export function diagnosticosDesdePerfilesSinExamenes(perfiles: string[]): DiagnosticoImportacion[] {
-  return perfiles.map((p) =>
-    crearDiagnostico({
+/** Un aviso por combinación perfil + tipo EMO; `pacientes` lista todos los nombres afectados. */
+export type PerfilSinExamenesGrupo = {
+  perfilNombre: string;
+  emoTipo: string;
+  pacientes: string[];
+};
+
+export function diagnosticosDesdePerfilesSinExamenes(grupos: PerfilSinExamenesGrupo[]): DiagnosticoImportacion[] {
+  return grupos.map((g) => {
+    const label = `${g.perfilNombre} (${g.emoTipo})`;
+    const pacientesTexto =
+      g.pacientes.length > 0
+        ? g.pacientes.map((n) => `«${String(n).trim()}»`).join(', ')
+        : '(sin nombre de paciente)';
+    return crearDiagnostico({
       severidad: 'advertencia',
       categoria: 'perfil_sin_examenes',
-      titulo: 'Perfil sin exámenes en catálogo',
-      detalle: `No hay exámenes activos mapeados para ese tipo EMO: ${p}. Configure en administración (Perfiles EMO) o asigne manualmente en «Ver pacientes».`,
-    })
-  );
+      titulo: `Perfil sin exámenes en catálogo — ${label}`,
+      detalle: `Pacientes: ${pacientesTexto}. No hay exámenes activos mapeados para ese tipo EMO: ${label}. Configure en administración (Perfiles EMO) o asigne manualmente en «Ver pacientes».`,
+      nombrePaciente: g.pacientes[0],
+    });
+  });
 }
 
 export type FalloResolucionPerfilItem = {
@@ -245,53 +272,168 @@ export type FalloResolucionPerfilItem = {
   pacientes: string[];
 };
 
-/** Fallos al resolver perfil+tipo con la sede del pedido (uno o más avisos por paciente). */
+/** Fallos al resolver perfil+tipo con la sede del pedido: un aviso agrupado por perfil + tipo EMO (+ mensaje de error). */
 export function diagnosticosDesdeFallosResolucionPerfil(
   fallos: FalloResolucionPerfilItem[]
 ): DiagnosticoImportacion[] {
-  const out: DiagnosticoImportacion[] = [];
+  const map = new Map<
+    string,
+    { perfilNombre: string; emoTipo: string; errorMsg?: string; pacientes: string[] }
+  >();
+
   for (const f of fallos) {
+    const errKey = (f.errorMsg ?? '').trim();
+    const k = `${f.perfilNombre}|||${f.emoTipo}|||${errKey}`;
     const nombres = f.pacientes.length > 0 ? f.pacientes : ['(fila sin nombre)'];
-    for (const nombrePaciente of nombres) {
-      const errPart = f.errorMsg ? ` (${f.errorMsg})` : '';
-      out.push(
-        crearDiagnostico({
-          severidad: 'advertencia',
-          categoria: 'perfil_no_en_catalogo',
-          titulo: `Perfil «${f.perfilNombre}» no encontrado (EMO ${f.emoTipo})`,
-          detalle: `Paciente «${nombrePaciente}»: el nombre de perfil «${f.perfilNombre}» con tipo EMO «${f.emoTipo}» no existe en la base de datos${errPart}. Revise el catálogo o asigne exámenes en «Ver pacientes».`,
-          nombrePaciente,
-        })
-      );
+    const prev = map.get(k);
+    if (prev) {
+      for (const n of nombres) {
+        const t = String(n).trim();
+        if (!prev.pacientes.some((p) => p === t)) prev.pacientes.push(t);
+      }
+    } else {
+      map.set(k, {
+        perfilNombre: f.perfilNombre,
+        emoTipo: f.emoTipo,
+        errorMsg: f.errorMsg,
+        pacientes: nombres.map((n) => String(n).trim()),
+      });
     }
+  }
+
+  const out: DiagnosticoImportacion[] = [];
+  for (const g of map.values()) {
+    const errPart = g.errorMsg ? ` (${g.errorMsg})` : '';
+    const pacientesTexto =
+      g.pacientes.length > 0
+        ? g.pacientes.map((n) => `«${n}»`).join(', ')
+        : '(sin nombre de paciente)';
+    out.push(
+      crearDiagnostico({
+        severidad: 'advertencia',
+        categoria: 'perfil_no_en_catalogo',
+        titulo: `Perfil «${g.perfilNombre}» no encontrado (EMO ${g.emoTipo})`,
+        detalle: `Pacientes: ${pacientesTexto}. El nombre de perfil «${g.perfilNombre}» con tipo EMO «${g.emoTipo}» no existe en la base de datos${errPart}. Revise el catálogo o asigne exámenes en «Ver pacientes».`,
+        nombrePaciente: g.pacientes[0],
+        afectados: g.pacientes.map((nombrePaciente) => ({ nombrePaciente })),
+      })
+    );
   }
   return out;
 }
 
-/** Avisos cuando el archivo trae perfil+tipo EMO pero el nombre no coincide con ningún perfil en BD (revisión previa, sin sede). Un aviso por fila/paciente. */
+/** Avisos cuando el archivo trae perfil+tipo EMO pero el nombre no coincide con ningún perfil en BD (revisión previa, sin sede). Un aviso por combinación perfil + tipo. */
 export function diagnosticosPerfilesEmoNoEnCatalogo(
   r: ResultadoParseoEmpleados,
   perfiles: PerfilNombreRow[]
 ): DiagnosticoImportacion[] {
-  const out: DiagnosticoImportacion[] = [];
+  const grupos = new Map<
+    string,
+    { perfil: string; tipo: string; filas: Array<{ nombre: string; dni?: string }> }
+  >();
+
   for (const e of r.empleados) {
     if (!e.perfil_nombre || !e.emo_tipo) continue;
     const perfil = String(e.perfil_nombre).trim();
     const tipo = String(e.emo_tipo).trim().toUpperCase();
     if (!perfil || !tipo) continue;
     if (perfilNombreResuelveEnCatalogo(perfiles, perfil)) continue;
+    const k = `${perfil}|||${tipo}`;
+    if (!grupos.has(k)) grupos.set(k, { perfil, tipo, filas: [] });
+    grupos.get(k)!.filas.push({ nombre: e.nombre_completo, dni: e.dni });
+  }
+
+  const out: DiagnosticoImportacion[] = [];
+  for (const g of grupos.values()) {
+    const seen = new Set<string>();
+    const filas: Array<{ nombre: string; dni?: string }> = [];
+    for (const row of g.filas) {
+      const key = `${String(row.dni ?? '').trim()}|${String(row.nombre).trim()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      filas.push(row);
+    }
+    const pacientesTexto =
+      filas.length > 0
+        ? filas.map((r) => `«${String(r.nombre).trim()}»`).join(', ')
+        : '(sin nombre de paciente)';
     out.push(
       crearDiagnostico({
         severidad: 'advertencia',
         categoria: 'perfil_no_en_catalogo',
-        titulo: `Perfil «${perfil}» no encontrado (EMO ${tipo})`,
-        detalle: `Paciente «${e.nombre_completo}»: el nombre de perfil «${perfil}» con tipo EMO «${tipo}» no existe en la base de datos. Cree el perfil en administración o corrija el archivo; en el pedido podrá asignar exámenes manualmente en «Ver pacientes».`,
-        nombrePaciente: e.nombre_completo,
-        dni: e.dni,
+        titulo: `Perfil «${g.perfil}» no encontrado (EMO ${g.tipo})`,
+        detalle: `Pacientes: ${pacientesTexto}. El nombre de perfil «${g.perfil}» con tipo EMO «${g.tipo}» no existe en la base de datos. Cree el perfil en administración o corrija el archivo; en el pedido podrá asignar exámenes manualmente en «Ver pacientes».`,
+        nombrePaciente: filas[0]?.nombre,
+        dni: filas[0]?.dni,
+        afectados: filas.map((row) => ({ dni: row.dni, nombrePaciente: row.nombre })),
       })
     );
   }
   return out;
+}
+
+/**
+ * Comprueba (sin sede) si el perfil resuelto tiene al menos un examen mapeado para el tipo EMO
+ * (`GET /emo-perfiles` con filtro `tipo_emo`, misma regla que en BD).
+ * Así las advertencias por «perfil sin exámenes para ese tipo» pueden mostrarse ya en Revisar importación,
+ * no solo tras elegir sede en Nuevo pedido (donde además se aplican precios por sede).
+ */
+export async function diagnosticosPerfilSinExamenesParaTipoEmoEnImportacion(
+  r: ResultadoParseoEmpleados,
+  perfiles: PerfilNombreRow[],
+  listarPerfilesFiltrados: (params: {
+    q?: string;
+    tipo?: EmoTipo;
+    silent?: boolean;
+  }) => Promise<Array<{ id: number; nombre: string }>>
+): Promise<DiagnosticoImportacion[]> {
+  const porClave = new Map<
+    string,
+    { resolved: PerfilNombreRow; tipo: string; pacientes: string[] }
+  >();
+
+  for (const e of r.empleados) {
+    if (!e.perfil_nombre || !e.emo_tipo) continue;
+    const perfilRaw = String(e.perfil_nombre).trim();
+    const tipo = String(e.emo_tipo).trim().toUpperCase();
+    if (!perfilRaw || !tipo) continue;
+    const resolved = perfilResueltoDesdeCatalogo(perfiles, perfilRaw);
+    if (!resolved) continue;
+    const k = `${resolved.id}|||${tipo}`;
+    if (!porClave.has(k)) {
+      porClave.set(k, { resolved, tipo, pacientes: [] });
+    }
+    porClave.get(k)!.pacientes.push(e.nombre_completo);
+  }
+
+  const grupos: PerfilSinExamenesGrupo[] = [];
+  for (const { resolved, tipo, pacientes } of porClave.values()) {
+    const rows = await listarPerfilesFiltrados({
+      q: resolved.nombre,
+      tipo: tipo as EmoTipo,
+      silent: true,
+    });
+    const tieneMapa = rows.some((row) => row.id === resolved.id);
+    if (tieneMapa) continue;
+    grupos.push({ perfilNombre: resolved.nombre, emoTipo: tipo, pacientes });
+  }
+
+  if (grupos.length === 0) return [];
+
+  return grupos.map((g) => {
+    const label = `${g.perfilNombre} (${g.emoTipo})`;
+    const pacientesTexto =
+      g.pacientes.length > 0
+        ? g.pacientes.map((n) => `«${String(n).trim()}»`).join(', ')
+        : '(sin nombre de paciente)';
+    return crearDiagnostico({
+      severidad: 'advertencia',
+      categoria: 'perfil_sin_examenes',
+      titulo: `Perfil sin exámenes en catálogo — ${label}`,
+      detalle: `Pacientes: ${pacientesTexto}. El nombre del perfil existe en el catálogo, pero no hay exámenes mapeados para el tipo EMO ${label}. Configúrelo en administración (Perfiles EMO). En Nuevo pedido, al elegir sede, se aplican precios por sede y solo entonces se completan los exámenes si el mapeo y los exámenes activos lo permiten.`,
+      nombrePaciente: g.pacientes[0],
+    });
+  });
 }
 
 export function diagnosticoPerfilModalNombreDistinto(
@@ -337,33 +479,119 @@ export function diagnosticosDesdeReniecDniNoCoincide(items: Array<{
   okReniec: boolean;
   motivo?: 'formato_dni' | 'reniec_sin_respuesta' | 'nombre_no_coincide';
 }>): DiagnosticoImportacion[] {
-  return items.map((it) => {
-    const codigo = it.codigoVerificacion ? ` (código verificación: ${it.codigoVerificacion})` : '';
-    return crearDiagnostico({
-      severidad: 'error',
-      categoria: 'reniec_dni_no_coincide',
-      titulo: 'RENIEC: DNI no coincide con nombre',
-      detalle:
-        it.motivo === 'formato_dni'
-          ? `DNI ${it.dni}: El DNI no tiene 8 dígitos. Revise el DNI del paciente en el archivo.`
-          : it.okReniec
-            ? `DNI ${it.dni}: Archivo («${it.nombreArchivo}») vs RENIEC («${it.nombreReniec}»)${codigo}. Revise el DNI del paciente en el archivo.`
-            : `DNI ${it.dni}: No se pudo obtener una respuesta legible de RENIEC con ese DNI. Revise el DNI del paciente en el archivo.`,
-      nombrePaciente: it.nombreArchivo,
-      dni: it.dni,
+  if (items.length === 0) return [];
+
+  type Item = (typeof items)[number];
+  const porMotivo = (m: NonNullable<Item['motivo']>) => items.filter((it) => it.motivo === m);
+
+  const fmt = porMotivo('formato_dni');
+  const sinResp = porMotivo('reniec_sin_respuesta');
+  const nomMal = porMotivo('nombre_no_coincide');
+
+  const out: DiagnosticoImportacion[] = [];
+
+  const afectadosDe = (arr: Item[]) =>
+    arr.map((it) => ({ dni: it.dni, nombrePaciente: it.nombreArchivo }));
+
+  if (fmt.length > 0) {
+    const lines = fmt.map(
+      (it) => `• «${it.nombreArchivo}» — DNI ${it.dni}: no tiene 8 dígitos.`
+    );
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'reniec_dni_no_coincide',
+        titulo:
+          fmt.length === 1
+            ? 'RENIEC: formato de DNI inválido'
+            : `RENIEC: formato de DNI inválido (${fmt.length} filas)`,
+        detalle: `${lines.join('\n')}\n\nRevise el DNI del paciente en el archivo.`,
+        nombrePaciente: fmt[0].nombreArchivo,
+        dni: fmt[0].dni,
+        afectados: afectadosDe(fmt),
+      })
+    );
+  }
+
+  if (sinResp.length > 0) {
+    const lines = sinResp.map((it) => `• «${it.nombreArchivo}» — DNI ${it.dni}`);
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'reniec_dni_no_coincide',
+        titulo:
+          sinResp.length === 1
+            ? 'RENIEC: sin respuesta legible del servicio'
+            : `RENIEC: sin respuesta legible del servicio (${sinResp.length} filas)`,
+        detalle: `No se pudo obtener una respuesta legible de RENIEC para:\n${lines.join('\n')}\n\nRevise el DNI del paciente en el archivo.`,
+        nombrePaciente: sinResp[0].nombreArchivo,
+        dni: sinResp[0].dni,
+        afectados: afectadosDe(sinResp),
+      })
+    );
+  }
+
+  if (nomMal.length > 0) {
+    const lines = nomMal.map((it) => {
+      const codigo = it.codigoVerificacion ? ` (código verificación: ${it.codigoVerificacion})` : '';
+      return `• «${it.nombreArchivo}» — DNI ${it.dni}: archivo vs RENIEC («${it.nombreReniec}»)${codigo}`;
     });
-  });
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'reniec_dni_no_coincide',
+        titulo:
+          nomMal.length === 1
+            ? 'RENIEC: DNI no coincide con nombre'
+            : `RENIEC: DNI no coincide con nombre (${nomMal.length} filas)`,
+        detalle: `${lines.join('\n')}\n\nRevise el DNI del paciente en el archivo.`,
+        nombrePaciente: nomMal[0].nombreArchivo,
+        dni: nomMal[0].dni,
+        afectados: afectadosDe(nomMal),
+      })
+    );
+  }
+
+  const cubiertos = new Set([...fmt, ...sinResp, ...nomMal]);
+  const resto = items.filter((it) => !cubiertos.has(it));
+  for (const it of resto) {
+    const codigo = it.codigoVerificacion ? ` (código verificación: ${it.codigoVerificacion})` : '';
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'reniec_dni_no_coincide',
+        titulo: 'RENIEC: DNI no coincide con nombre',
+        detalle:
+          it.motivo === 'formato_dni'
+            ? `DNI ${it.dni}: El DNI no tiene 8 dígitos. Revise el DNI del paciente en el archivo.`
+            : it.okReniec
+              ? `DNI ${it.dni}: Archivo («${it.nombreArchivo}») vs RENIEC («${it.nombreReniec}»)${codigo}. Revise el DNI del paciente en el archivo.`
+              : `DNI ${it.dni}: No se pudo obtener una respuesta legible de RENIEC con ese DNI. Revise el DNI del paciente en el archivo.`,
+        nombrePaciente: it.nombreArchivo,
+        dni: it.dni,
+        afectados: [{ dni: it.dni, nombrePaciente: it.nombreArchivo }],
+      })
+    );
+  }
+
+  return out;
 }
 
 export function diagnosticosDesdeExamenesAdicionalesNoEncontrados(nombres: string[]): DiagnosticoImportacion[] {
-  return nombres.map((nom) =>
+  if (nombres.length === 0) return [];
+  const sorted = [...nombres].sort();
+  const lista = sorted.map((n) => `«${n}»`).join(', ');
+  return [
     crearDiagnostico({
       severidad: 'error',
       categoria: 'examen_adicional_no_encontrado',
-      titulo: 'Examen adicional no encontrado en catálogo',
-      detalle: `El examen adicional «${nom}» no coincide con ningún examen activo en la base de datos (se compara ignorando mayúsculas/minúsculas y espacios). Revise «Ver pacientes» y asigne manualmente.`,
-    })
-  );
+      titulo:
+        sorted.length === 1
+          ? 'Examen adicional no encontrado en catálogo'
+          : `Exámenes adicionales no encontrados (${sorted.length})`,
+      detalle: `Los siguientes no coinciden con ningún examen activo en la base de datos (se compara ignorando mayúsculas/minúsculas y espacios): ${lista}. Revise «Ver pacientes» y asigne manualmente.`,
+    }),
+  ];
 }
 
 /** Errores de importación que invalidan la fila del paciente (no advertencias ni info). */
@@ -406,6 +634,19 @@ export function empleadoTieneErrorFuerteImportacion(
     if (d.categoria === 'dni_faltante') {
       if (digE) continue;
       if (nomD && nomE && nomE === nomD) return true;
+      continue;
+    }
+
+    if (d.categoria === 'reniec_dni_no_coincide' && d.afectados && d.afectados.length > 0) {
+      for (const a of d.afectados) {
+        const digA = digitOnly(String(a.dni ?? ''));
+        const nomA = a.nombrePaciente ? nombreNormalizado(a.nombrePaciente) : '';
+        if (digA) {
+          const setA = new Set(clavesDniNormalizadas(digA));
+          if (clavesDniNormalizadas(digE).some((k) => setA.has(k))) return true;
+        }
+        if (nomA && nomE && nomE === nomA) return true;
+      }
       continue;
     }
 

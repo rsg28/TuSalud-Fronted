@@ -26,6 +26,7 @@ import type { Pedido } from '@/hooks/usePedidos';
 import { excelToCsv } from '@/utils/excelToCsv';
 import { api, type DocumentoOcrImportResponse } from '@/services/api';
 import { storage } from '@/services/storage';
+import { setImportacionHandoffContenido } from '@/utils/importacionHandoff';
 
 type ClientePacientesProps = {
   onImportError?: (message: string) => void;
@@ -144,8 +145,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
       const asset = result.assets[0];
       const nombre = (asset.name || '').toLowerCase();
       const mime = (asset.mimeType || '').toLowerCase();
-      console.log('[Import] Archivo elegido:', { nombre: asset.name, mime, uri: asset.uri?.slice?.(0, 50) });
-
       const esPdf = mime === 'application/pdf' || /\.pdf$/i.test(nombre);
       const esImagenOcr =
         mime.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(nombre);
@@ -205,10 +204,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
         const msgToast = 'Formato de archivo no permitido';
         const msg =
           'Solo se aceptan archivos de texto, CSV, Excel, PDF o imagen (.txt, .csv, .xlsx, .xls, .pdf, .jpg, .png, .webp). PDF e imágenes se procesan en el servidor (OCR).';
-        console.log('[Import] Rechazado: formato no permitido', {
-          extensionPermitida,
-          mimePermitida: mime.includes('csv') || mime.includes('spreadsheet') || mime === 'text/plain',
-        });
         showImportError(setNotification, onImportError, msgToast);
         Alert.alert('Formato no permitido', msg);
         return;
@@ -243,7 +238,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
         if (!content || !content.trim()) {
           const msgToast = 'Archivo vacío';
           const msg = 'La hoja de Excel no tiene datos.';
-          console.log('[Import] Rechazado: Excel vacío');
           showImportError(setNotification, onImportError, msgToast);
           Alert.alert('Archivo vacío', msg);
           return;
@@ -259,7 +253,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
         if (!content || !content.trim()) {
           const msgToast = 'Archivo vacío';
           const msg = 'El archivo no contiene texto. Use un archivo CSV o de texto con datos de empleados.';
-          console.log('[Import] Rechazado: archivo de texto vacío');
           showImportError(setNotification, onImportError, msgToast);
           Alert.alert('Archivo vacío', msg);
           return;
@@ -270,7 +263,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
           const msgToast = 'Archivo no válido';
           const msg =
             'El contenido no parece ser un archivo de texto o CSV válido. Use un archivo con columnas (por ejemplo DNI, Nombre, Cargo, Área).';
-          console.log('[Import] Rechazado: contenido parece binario', { total, caracteresImprimibles });
           showImportError(setNotification, onImportError, msgToast);
           Alert.alert('Archivo no válido', msg);
           return;
@@ -281,23 +273,17 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
         const msgToast = 'Archivo vacío';
         const msg =
           'El archivo no tiene contenido. Use un archivo con datos de empleados (columnas como DNI, Nombre, Cargo, Área).';
-        console.log('[Import] Rechazado: contenido vacío');
         onImportError?.(msgToast);
         Alert.alert('Archivo vacío', msg);
         return;
       }
-      console.log('[Import] Contenido leído:', {
-        length: content.length,
-        trimLength: content.trim().length,
-        preview: content.slice(0, 300),
-        lineCount: content.split(/\r?\n/).length,
-      });
+      setImportacionHandoffContenido(content);
       setDatosImportadosPendientes(content);
-      router.push('/importar-empleados-pedido');
-      console.log('[Import] setDatosImportadosPendientes + router.push(/importar-empleados-pedido)');
+      queueMicrotask(() => {
+        router.push('/importar-empleados-pedido');
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo leer el archivo';
-      console.log('[Import] Error al leer/subir:', err);
       showImportError(setNotification, onImportError, 'Error al importar archivo');
       Alert.alert('Error al importar', msg);
     }
@@ -309,9 +295,11 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
 
   const confirmarPreviewOcr = () => {
     if (!ocrPreview?.contenido) return;
-    setDatosImportadosPendientes(ocrPreview.contenido);
+    const c = ocrPreview.contenido;
+    setImportacionHandoffContenido(c);
+    setDatosImportadosPendientes(c);
     setOcrPreview(null);
-    router.push('/importar-empleados-pedido');
+    queueMicrotask(() => router.push('/importar-empleados-pedido'));
   };
 
   return (

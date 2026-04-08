@@ -64,7 +64,9 @@ function chipColor(
 }
 
 function textoBusquedaDiag(d: DiagnosticoImportacion): string {
-  return `${d.titulo} ${d.detalle} ${d.nombrePaciente ?? ''} ${d.dni ?? ''}`.toLowerCase();
+  const extra =
+    d.afectados?.map((a) => `${a.nombrePaciente ?? ''} ${a.dni ?? ''}`).join(' ') ?? '';
+  return `${d.titulo} ${d.detalle} ${d.nombrePaciente ?? ''} ${d.dni ?? ''} ${extra}`.toLowerCase();
 }
 
 export default function DiagnosticosImportacionScreen() {
@@ -102,7 +104,15 @@ export default function DiagnosticosImportacionScreen() {
   const counts = useMemo(() => {
     const d = diagnosticosImportacion;
     const reniecItems = d.filter((x) => x.categoria === 'reniec_dni_no_coincide');
-    const reniecUniqueDnis = new Set(reniecItems.map((x) => (x.dni ? String(x.dni) : '')).filter(Boolean)).size;
+    const reniecDniSet = new Set<string>();
+    for (const x of reniecItems) {
+      if (x.afectados?.length) {
+        x.afectados.forEach((a) => {
+          if (a.dni) reniecDniSet.add(String(a.dni));
+        });
+      } else if (x.dni) reniecDniSet.add(String(x.dni));
+    }
+    const reniecUniqueDnis = reniecDniSet.size;
     return {
       total: d.length,
       e: d.filter((x) => x.severidad === 'error').length,
@@ -540,7 +550,14 @@ export default function DiagnosticosImportacionScreen() {
                 </View>
               </View>
               <ThemedText style={[styles.cardTitle, { color: textColor }]}>{item.titulo}</ThemedText>
-              {item.nombrePaciente || item.dni ? (
+              {item.afectados && item.afectados.length > 1 ? (
+                <View style={styles.cardMetaRow}>
+                  <Ionicons name="people-outline" size={14} color={mutedTextColor} />
+                  <ThemedText style={[styles.cardMeta, { color: mutedTextColor }]}>
+                    {item.afectados.length} pacientes
+                  </ThemedText>
+                </View>
+              ) : item.nombrePaciente || item.dni ? (
                 <View style={styles.cardMetaRow}>
                   <Ionicons name="person-outline" size={14} color={mutedTextColor} />
                   <ThemedText style={[styles.cardMeta, { color: mutedTextColor }]}>

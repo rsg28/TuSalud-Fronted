@@ -41,10 +41,12 @@ import {
   diagnosticosDesdeResultadoParseo,
   diagnosticosDesdeReniecDniNoCoincide,
   diagnosticosPerfilesEmoNoEnCatalogo,
+  diagnosticosPerfilSinExamenesParaTipoEmoEnImportacion,
   type DiagnosticoImportacion,
 } from '@/utils/diagnosticosImportacion';
 import { useReniec } from '@/hooks/useReniec';
 import { useEmoPerfiles } from '@/hooks/useEmoPerfiles';
+import { takeImportacionHandoffContenido } from '@/utils/importacionHandoff';
 
 const IMPORT_SHELL_MAX = 1280;
 
@@ -65,6 +67,7 @@ export default function ImportarEmpleadosPedidoScreen() {
   const borderMuted = useThemeColor({ light: '#e2e8f0', dark: '#334155' }, 'text');
   const mutedText = useThemeColor({ light: '#64748b', dark: '#94a3b8' }, 'text');
   const surfaceAlt = useThemeColor({ light: '#f8fafc', dark: '#0f172a' }, 'surfaceAlt');
+  const textColor = useThemeColor({}, 'text');
 
   const {
     datosImportadosPendientes,
@@ -85,7 +88,7 @@ export default function ImportarEmpleadosPedidoScreen() {
   }, [diagnosticosImportacion]);
 
   const { validarDni } = useReniec();
-  const { listarPerfiles } = useEmoPerfiles();
+  const { listarPerfiles, listarPerfilesFiltrados } = useEmoPerfiles();
 
   const [contenido, setContenido] = useState<string | null>(null);
   const [vista, setVista] = useState<VistaOk | null>(null);
@@ -133,6 +136,17 @@ export default function ImportarEmpleadosPedidoScreen() {
         setValidarConReniec(false);
       }
     }, [validarReniecImportacionBloqueado])
+  );
+
+  /** Handoff síncrono (ver `importacionHandoff.ts`): no depende del commit del contexto. */
+  useFocusEffect(
+    useCallback(() => {
+      const h = takeImportacionHandoffContenido();
+      if (h) {
+        setContenido(h);
+        setDatosImportadosPendientes(null);
+      }
+    }, [setDatosImportadosPendientes])
   );
 
   useEffect(() => {
@@ -418,13 +432,19 @@ export default function ImportarEmpleadosPedidoScreen() {
     try {
       const baseDiags = diagnosticosDesdeResultadoParseo(resultado);
       let catalogoPerfilDiags: DiagnosticoImportacion[] = [];
+      let sinMapaTipoEmoDiags: DiagnosticoImportacion[] = [];
       try {
         const perfilesBd = await listarPerfiles();
         catalogoPerfilDiags = diagnosticosPerfilesEmoNoEnCatalogo(resultado, perfilesBd);
+        sinMapaTipoEmoDiags = await diagnosticosPerfilSinExamenesParaTipoEmoEnImportacion(
+          resultado,
+          perfilesBd,
+          listarPerfilesFiltrados
+        );
       } catch {
         // Sin sesión o red: se omite la comprobación del catálogo; no bloquea la importación.
       }
-      const allDiags: DiagnosticoImportacion[] = [...baseDiags, ...catalogoPerfilDiags];
+      const allDiags: DiagnosticoImportacion[] = [...baseDiags, ...catalogoPerfilDiags, ...sinMapaTipoEmoDiags];
 
       setDiagnosticosImportacion(allDiags);
       diagnosticosRef.current = allDiags;
@@ -449,7 +469,7 @@ export default function ImportarEmpleadosPedidoScreen() {
             setValidarReniecAlAplicarImportacion(
               bloqueadoReniecRef.current || validarConReniecRef.current
             );
-            router.push('/editar-pedido');
+            // Quedarse en «Revisar importación»; el usuario continúa al pedido con el botón del pie.
           }
         } else {
           setValidacionEjecutada(true);
@@ -457,7 +477,7 @@ export default function ImportarEmpleadosPedidoScreen() {
           setValidarReniecAlAplicarImportacion(
             bloqueadoReniecRef.current || validarConReniecRef.current
           );
-          router.push('/editar-pedido');
+          // Igual: no saltar a editar-pedido hasta que el usuario pulse «Continuar al pedido».
         }
       }
     } finally {
@@ -482,6 +502,7 @@ export default function ImportarEmpleadosPedidoScreen() {
     setValidarReniecAlAplicarImportacion,
     ejecutarReniecIncremental,
     listarPerfiles,
+    listarPerfilesFiltrados,
   ]);
 
   // Auto-ejecuta la validación apenas ya existe vista + mapeo inicial,
@@ -566,8 +587,30 @@ export default function ImportarEmpleadosPedidoScreen() {
     );
   };
 
+  const bloqueIntroInformacion = () => (
+    <View style={[styles.introInfoCard, { borderColor: primaryColor + '24', backgroundColor: cardBackground }]}>
+      <View style={styles.introInfoTitleRow}>
+        <Ionicons name="information-circle-outline" size={22} color={primaryColor} />
+        <ThemedText style={[styles.introInfoTitle, { color: textColor }]}>Información</ThemedText>
+      </View>
+      <ThemedText style={[styles.introInfoPara, { color: mutedText }]}>
+        Confirme el mapeo de columnas y revise las primeras filas antes de cargar los pacientes en el pedido.
+      </ThemedText>
+      <ThemedText style={[styles.introInfoPara, { color: mutedText }]}>
+        Aquí se valida el archivo, el mapeo y el catálogo de perfiles y tipos EMO. Más adelante, en «Nuevo pedido»,
+        indicará la sede del pedido; allí se terminarán de analizar los datos (precios por sede, exámenes activos para
+        esa sede y el resto de validaciones que dependan de la sede).
+      </ThemedText>
+      <ThemedText style={[styles.introInfoParaLast, { color: mutedText }]}>
+        La validación con RENIEC es opcional hasta que la active: tras confirmar el aviso, el interruptor queda encendido
+        y no se puede apagar para este archivo; al subir un archivo nuevo vuelve a estar desactivado.
+      </ThemedText>
+    </View>
+  );
+
   const resumenChipsYBanners = () => (
     <>
+      {bloqueIntroInformacion()}
       <View
         style={[
           styles.resumenArchivoCard,
@@ -712,6 +755,35 @@ export default function ImportarEmpleadosPedidoScreen() {
         })()
       ) : null}
 
+      {validacionEjecutada &&
+      !analizandoArchivo &&
+      !diagnosticosImportacion.some((d) => d.severidad === 'error') ? (
+        <View
+          style={[
+            styles.bannerReniecError,
+            { borderColor: '#86efac', backgroundColor: '#f0fdf4' },
+          ]}
+        >
+          <Ionicons name="checkmark-circle" size={28} color="#15803d" />
+          <View style={styles.bannerReniecErrorText}>
+            <ThemedText style={[styles.bannerReniecErrorTitle, { color: '#166534' }]}>
+              Validación lista
+            </ThemedText>
+            <ThemedText style={[styles.bannerReniecErrorBody, { color: '#14532d' }]}>
+              {diagnosticosImportacion.length > 0
+                ? 'Revise el detalle de importación y validación (avisos informativos o advertencias) antes de continuar al pedido.'
+                : 'No se detectaron incidencias en el archivo. Puede continuar al pedido cuando lo desee.'}
+            </ThemedText>
+            <TouchableOpacity
+              style={[styles.bannerReniecErrorBtn, { backgroundColor: '#15803d' }]}
+              onPress={() => router.push('/diagnosticos-importacion')}
+            >
+              <ThemedText style={styles.bannerReniecErrorBtnText}>Importación y validación</ThemedText>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+
       {errorPreview ? (
         <View style={[styles.bannerError, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}>
           <ThemedText style={styles.bannerErrorText}>{errorPreview}</ThemedText>
@@ -792,7 +864,7 @@ export default function ImportarEmpleadosPedidoScreen() {
               setValidarReniecAlAplicarImportacion(
                 bloqueadoReniecRef.current || validarConReniecRef.current
               );
-              router.push('/editar-pedido');
+              router.replace('/editar-pedido');
               return;
             }
             setPopupContinuarConErroresVisible(true);
@@ -867,12 +939,6 @@ export default function ImportarEmpleadosPedidoScreen() {
         onBack={handleVolver}
         maxContentWidth={IMPORT_SHELL_MAX}
         scroll={false}
-        headerSubtitle={
-          <ThemedText style={{ opacity: 0.85, fontSize: 15, lineHeight: 22 }}>
-            Confirme el mapeo de columnas y revise las primeras filas antes de cargar los pacientes en el pedido.
-            La validación con RENIEC es opcional hasta que la active: tras confirmar el aviso, el interruptor queda encendido y no se puede apagar para este archivo; al subir un archivo nuevo vuelve a estar desactivado.
-          </ThemedText>
-        }
         footer={footer}
       >
         <View style={{ flex: 1, minHeight: 0 }}>{tablaLista}</View>
@@ -961,7 +1027,7 @@ export default function ImportarEmpleadosPedidoScreen() {
                     bloqueadoReniecRef.current || validarConReniecRef.current
                   );
                   setPopupContinuarConErroresVisible(false);
-                  router.push('/editar-pedido');
+                  router.replace('/editar-pedido');
                 }}
               >
                 <ThemedText style={styles.popupBtnText}>Ignorar y continuar</ThemedText>
@@ -1064,6 +1130,31 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     width: '100%',
     marginVertical: 4,
+  },
+  introInfoCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 16,
+  },
+  introInfoTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
+  introInfoTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  introInfoPara: {
+    fontSize: 14,
+    lineHeight: 21,
+    marginBottom: 12,
+  },
+  introInfoParaLast: {
+    fontSize: 14,
+    lineHeight: 21,
   },
   reniecOptionCard: {
     borderRadius: 14,

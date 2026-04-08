@@ -34,8 +34,11 @@ function normalizarNombrePerfilCompactoMatch(s: string): string {
   return normalizarNombrePerfilMatch(s).replace(/\s/g, '');
 }
 
-/** True si el texto del archivo resolvería a algún perfil del catálogo (mismas reglas que el backend). */
-export function perfilNombreResuelveEnCatalogo(perfiles: PerfilNombreRow[], perfilNombreRaw: string): boolean {
+/** Fila del catálogo que correspondería al texto del archivo (mismas reglas que el backend), o null. */
+export function perfilResueltoDesdeCatalogo(
+  perfiles: PerfilNombreRow[],
+  perfilNombreRaw: string
+): PerfilNombreRow | null {
   const perfilNombreNorm = normalizarNombrePerfilMatch(perfilNombreRaw);
   const perfilNombreCompact = normalizarNombrePerfilCompactoMatch(perfilNombreRaw);
   let match = perfiles.find((p) => normalizarNombrePerfilMatch(p.nombre) === perfilNombreNorm);
@@ -61,5 +64,10 @@ export function perfilNombreResuelveEnCatalogo(perfiles: PerfilNombreRow[], perf
       return pn.length >= 5 && perfilNombreNorm.includes(pn);
     });
   }
-  return Boolean(match);
+  return match ?? null;
+}
+
+/** True si el texto del archivo resolvería a algún perfil del catálogo (mismas reglas que el backend). */
+export function perfilNombreResuelveEnCatalogo(perfiles: PerfilNombreRow[], perfilNombreRaw: string): boolean {
+  return perfilResueltoDesdeCatalogo(perfiles, perfilNombreRaw) != null;
 }
