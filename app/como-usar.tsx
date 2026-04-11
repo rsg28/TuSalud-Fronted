@@ -20,7 +20,7 @@ const HOW_TO_STEPS: StepItem[] = [
     icon: 'people-outline',
     title: 'Realiza tu pedido',
     desc:
-      'Desde Realizar pedido registra a los trabajadores y la sede donde se harán los exámenes. Puedes cargar datos manualmente o importar desde archivo (CSV, Excel o, cuando esté disponible, PDF). Asigna exámenes del catálogo o según perfiles EMO.',
+      'Desde Realizar pedido registra a los trabajadores y la sede donde se harán los exámenes. Puedes cargar datos manualmente o importar desde archivo (CSV o Excel). Asigna exámenes del catálogo o según perfiles EMO.',
   },
   {
     step: 2,

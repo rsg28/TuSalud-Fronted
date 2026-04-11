@@ -6,6 +6,7 @@
  * Tras cambiar .env, reinicia Metro (`npx expo start -c`).
  * En Android emulador, suele ser http://10.0.2.2:3000 ; en dispositivo físico, la IP LAN de tu PC.
  */
+import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { storage } from '@/services/storage';
@@ -33,28 +34,29 @@ function getBaseUrl(): string {
 
 const BASE_URL = getBaseUrl();
 
-export type DocumentoOcrImportResponse = {
+function arrayBufferToBase64(ab: ArrayBuffer): string {
+  const bytes = new Uint8Array(ab);
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk) as unknown as number[]);
+  }
+  return btoa(binary);
+}
+
+export type PdfTextoEmbebidoResponse = {
   text: string;
-  mode?: string;
-  textoParaImportar: string;
-  extracted?: {
-    dni?: string | null;
-    nombre_completo?: string | null;
-    fecha_nacimiento?: string | null;
-    montos_cotizacion?: number[];
-    texto_cotizacion_fragmento?: string | null;
-  };
-  maxPages?: number;
+  numpages: number;
+  mode: 'pdf-text';
 };
 
 export const api = {
   baseUrl: BASE_URL,
 
   /**
-   * PDF o imagen (JPEG/PNG/WebP): OCR en servidor + inferencia de DNI, nombre, fecha, montos (cotización).
-   * `textoParaImportar` está listo para parseEmpleadosFile / mapeo de columnas.
+   * Solo texto embebido del PDF (sin OCR). Envía JSON `{ file_base64 }` (evita fallos de multipart en móvil).
    */
-  async importDocumentoEmpleados(
+  async importPdfTextoEmbebido(
     asset: {
       uri?: string;
       name?: string | null;
@@ -62,62 +64,24 @@ export const api = {
       mimeType?: string | null;
     },
     token: string
-  ): Promise<DocumentoOcrImportResponse> {
-    const formData = new FormData();
-    const defaultName = asset.name || 'documento.pdf';
+  ): Promise<PdfTextoEmbebidoResponse> {
+    let fileBase64: string;
     if (Platform.OS === 'web' && asset.file) {
-      formData.append('file', asset.file, defaultName);
+      const ab = await asset.file.arrayBuffer();
+      fileBase64 = arrayBufferToBase64(ab);
     } else if (asset.uri) {
-      formData.append(
-        'file',
-        {
-          uri: asset.uri,
-          name: defaultName,
-          type: asset.mimeType || 'application/pdf',
-        } as unknown as Blob
-      );
+      fileBase64 = await FileSystem.readAsStringAsync(asset.uri, {
+        encoding: 'base64',
+      });
     } else {
-      throw new Error('No se pudo leer el archivo.');
+      throw new Error('No se pudo leer el archivo (sin uri ni file).');
     }
 
-    const url = `${BASE_URL}/api/import/documento-empleados`;
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-    };
-    await appendActingUserId(headers);
-    const res = await fetch(url, {
+    return api.request<PdfTextoEmbebidoResponse>('/api/import/pdf-texto-embebido', {
       method: 'POST',
-      headers,
-      body: formData,
+      body: { file_base64: fileBase64 },
+      token,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const message =
-        typeof data.error === 'string'
-          ? data.error
-          : res.status === 401
-            ? 'Credenciales inválidas o usuario inactivo'
-            : `Error ${res.status}`;
-      throw new Error(message);
-    }
-    return data as DocumentoOcrImportResponse;
-  },
-
-  /**
-   * @deprecated Usar importDocumentoEmpleados; conservado por compatibilidad (solo devuelve texto listo para import).
-   */
-  async importEmpleadosPdf(
-    asset: {
-      uri?: string;
-      name?: string | null;
-      file?: File | null;
-      mimeType?: string | null;
-    },
-    token: string
-  ): Promise<{ text: string; mode?: string }> {
-    const d = await api.importDocumentoEmpleados(asset, token);
-    const text = (d.textoParaImportar || d.text || '').trim();
-    return { text, mode: d.mode };
   },
 
   async request<T>(

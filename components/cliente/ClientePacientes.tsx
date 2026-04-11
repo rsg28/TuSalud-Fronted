@@ -9,8 +9,6 @@ import {
   Platform,
   RefreshControl,
   ActivityIndicator,
-  Modal,
-  Pressable,
 } from 'react-native';
 import { router } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
@@ -24,7 +22,11 @@ import { useUser } from '@/contexts/UserContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import type { Pedido } from '@/hooks/usePedidos';
 import { excelToCsv } from '@/utils/excelToCsv';
-import { api, type DocumentoOcrImportResponse } from '@/services/api';
+import {
+  normalizePdfTextoEmbebidoParaImportacion,
+  pdfTextoEmbebidoEsProbablementeVacio,
+} from '@/utils/pdfTextoEmbebido';
+import { api } from '@/services/api';
 import { storage } from '@/services/storage';
 import { setImportacionHandoffContenido } from '@/utils/importacionHandoff';
 
@@ -51,12 +53,8 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
-  const [pdfProcessing, setPdfProcessing] = useState(false);
-  const [ocrPreview, setOcrPreview] = useState<{
-    contenido: string;
-    mode?: string;
-    extracted?: DocumentoOcrImportResponse['extracted'];
-  } | null>(null);
+  /** Solo mientras se envía un PDF al servidor (texto embebido). */
+  const [pdfSubiendo, setPdfSubiendo] = useState(false);
 
   const cargar = useCallback(async () => {
     console.log('[TuSalud:pedidos] LISTAR → GET /api/pedidos/mios', {
@@ -130,9 +128,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
           'text/csv',
           'application/csv',
           'application/pdf',
-          'image/jpeg',
-          'image/png',
-          'image/webp',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'application/vnd.ms-excel',
         ],
@@ -145,24 +140,19 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
       const asset = result.assets[0];
       const nombre = (asset.name || '').toLowerCase();
       const mime = (asset.mimeType || '').toLowerCase();
-      const esPdf = mime === 'application/pdf' || /\.pdf$/i.test(nombre);
-      const esImagenOcr =
-        mime.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(nombre);
-      const esDocumentoServidor = esPdf || esImagenOcr;
 
-      if (esDocumentoServidor) {
-        setPdfProcessing(true);
+      const esPdf = mime === 'application/pdf' || /\.pdf$/i.test(nombre);
+      if (esPdf) {
+        setPdfSubiendo(true);
         try {
           const token = await storage.getToken();
           if (!token) {
             showImportError(setNotification, onImportError, 'Inicie sesión');
-            Alert.alert('Sesión requerida', 'Inicie sesión para procesar PDF o imagen en el servidor.');
+            Alert.alert('Sesión requerida', 'Inicie sesión para probar la lectura del PDF en el servidor.');
             return;
           }
-          const mimeEnv =
-            asset.mimeType ||
-            (esPdf ? 'application/pdf' : /\.png$/i.test(nombre) ? 'image/png' : 'image/jpeg');
-          const res = await api.importDocumentoEmpleados(
+          const mimeEnv = asset.mimeType || 'application/pdf';
+          const res = await api.importPdfTextoEmbebido(
             {
               uri: asset.uri,
               name: asset.name,
@@ -171,39 +161,42 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
             },
             token
           );
-          const contenido = (res.textoParaImportar || res.text || '').trim();
-          if (!contenido) {
-            showImportError(setNotification, onImportError, 'Sin datos');
+          if (pdfTextoEmbebidoEsProbablementeVacio(res.text)) {
             Alert.alert(
-              'Documento vacío',
-              'No se obtuvo texto importable. Si es una foto, mejore la luz y el enfoque. En el servidor hace falta Tesseract para OCR.'
+              'PDF sin texto seleccionable',
+              'No se obtuvo texto útil del PDF (suele pasar con PDF escaneado). Más adelante podrá usarse OCR; por ahora use Excel o un PDF con texto embebido.'
             );
             return;
           }
-          setOcrPreview({
-            contenido,
-            mode: res.mode,
-            extracted: res.extracted,
+          const contenidoPdf = normalizePdfTextoEmbebidoParaImportacion(res.text);
+          setImportacionHandoffContenido(contenidoPdf);
+          setDatosImportadosPendientes(contenidoPdf);
+          queueMicrotask(() => {
+            router.push('/importar-empleados-pedido');
           });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'No se pudo procesar el documento';
-          showImportError(setNotification, onImportError, 'Error al importar documento');
-          Alert.alert('Error al importar', msg);
+          const msg = err instanceof Error ? err.message : 'No se pudo leer el PDF';
+          console.error('[PDF texto embebido] fallo completo:', err);
+          showImportError(setNotification, onImportError, msg.slice(0, 80));
+          Alert.alert(
+            'No se pudo leer el PDF',
+            `${msg}\n\nSi usa el API de producción, despliega el backend con la ruta /api/import/pdf-texto-embebido. En local, ponga EXPO_PUBLIC_API_URL apuntando a su servidor.`
+          );
         } finally {
-          setPdfProcessing(false);
+          setPdfSubiendo(false);
         }
         return;
       }
 
       const extensionPermitida = /\.(txt|csv|xlsx|xls)$/i.test(nombre);
       const formatoNoPermitido =
-        /\.(zip|rar|exe|doc|docx|ppt|pptx|json|xml|html|htm|gif|bmp|svg|heic)$/i.test(nombre) ||
+        /\.(jpe?g|png|webp|zip|rar|exe|doc|docx|ppt|pptx|json|xml|html|htm|gif|bmp|svg|heic)$/i.test(nombre) ||
         (!extensionPermitida && !mime.includes('csv') && !mime.includes('spreadsheet') && !mime.includes('excel') && mime !== 'text/plain');
 
       if (formatoNoPermitido) {
         const msgToast = 'Formato de archivo no permitido';
         const msg =
-          'Solo se aceptan archivos de texto, CSV, Excel, PDF o imagen (.txt, .csv, .xlsx, .xls, .pdf, .jpg, .png, .webp). PDF e imágenes se procesan en el servidor (OCR).';
+          'Solo se aceptan archivos de texto, CSV, Excel o PDF (.txt, .csv, .xlsx, .pdf). El formato .xls antiguo no está soportado; guárdelo como .xlsx.';
         showImportError(setNotification, onImportError, msgToast);
         Alert.alert('Formato no permitido', msg);
         return;
@@ -293,15 +286,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
     router.push({ pathname: '/detalle-pedido', params: { id: String(id) } });
   };
 
-  const confirmarPreviewOcr = () => {
-    if (!ocrPreview?.contenido) return;
-    const c = ocrPreview.contenido;
-    setImportacionHandoffContenido(c);
-    setDatosImportadosPendientes(c);
-    setOcrPreview(null);
-    queueMicrotask(() => router.push('/importar-empleados-pedido'));
-  };
-
   return (
     <View style={styles.container}>
       {notification && (
@@ -316,62 +300,6 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
           />
         </View>
       )}
-      <Modal visible={!!ocrPreview} transparent animationType="fade" onRequestClose={() => setOcrPreview(null)}>
-        <Pressable style={styles.modalOverlay} onPress={() => setOcrPreview(null)}>
-          <Pressable style={[styles.modalBox, { borderColor: primaryColor + '30' }]} onPress={(e) => e.stopPropagation()}>
-            <View style={[styles.modalIconWrap, { backgroundColor: primaryColor + '15' }]}>
-              <Ionicons name="scan-outline" size={28} color={primaryColor} />
-            </View>
-            <ThemedText style={styles.modalTitle}>Previsualización OCR</ThemedText>
-            <ThemedText style={styles.modalMessage}>
-              Revise los datos detectados automáticamente antes de continuar.
-            </ThemedText>
-            {ocrPreview?.mode ? (
-              <View style={styles.ocrRow}>
-                <ThemedText style={styles.ocrKey}>Modo</ThemedText>
-                <ThemedText style={styles.ocrValue}>{ocrPreview.mode}</ThemedText>
-              </View>
-            ) : null}
-            <View style={styles.ocrRow}>
-              <ThemedText style={styles.ocrKey}>DNI</ThemedText>
-              <ThemedText style={styles.ocrValue}>{ocrPreview?.extracted?.dni || 'No detectado'}</ThemedText>
-            </View>
-            <View style={styles.ocrRow}>
-              <ThemedText style={styles.ocrKey}>Nombre</ThemedText>
-              <ThemedText style={styles.ocrValue}>{ocrPreview?.extracted?.nombre_completo || 'No detectado'}</ThemedText>
-            </View>
-            <View style={styles.ocrRow}>
-              <ThemedText style={styles.ocrKey}>F. Nacimiento</ThemedText>
-              <ThemedText style={styles.ocrValue}>{ocrPreview?.extracted?.fecha_nacimiento || 'No detectada'}</ThemedText>
-            </View>
-            <View style={styles.ocrRow}>
-              <ThemedText style={styles.ocrKey}>Montos cotización</ThemedText>
-              <ThemedText style={styles.ocrValue}>
-                {ocrPreview?.extracted?.montos_cotizacion?.length
-                  ? ocrPreview.extracted.montos_cotizacion.slice(0, 3).map((m) => `S/ ${m}`).join(', ')
-                  : 'No detectados'}
-              </ThemedText>
-            </View>
-            <ThemedText style={styles.ocrHint}>
-              Luego podrá ajustar columnas en el mapeo inteligente antes de importar.
-            </ThemedText>
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.modalBtnSecondary, { borderColor: primaryColor + '50' }]}
-                onPress={() => setOcrPreview(null)}
-              >
-                <ThemedText style={[styles.modalBtnTextSecondary, { color: primaryColor }]}>Cancelar</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: primaryColor }]}
-                onPress={confirmarPreviewOcr}
-              >
-                <ThemedText style={styles.modalBtnText}>Continuar</ThemedText>
-              </TouchableOpacity>
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
       <TouchableOpacity
         style={[styles.btnNuevo, { backgroundColor: primaryColor }]}
         onPress={handleNuevoPedido}
@@ -383,15 +311,15 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
       <TouchableOpacity
         style={[styles.btnImportar, styles.btnImportarMain, { borderColor: primaryColor }]}
         onPress={handleImportarYAbrir}
-        disabled={pdfProcessing}
+        disabled={pdfSubiendo}
       >
-        {pdfProcessing ? (
+        {pdfSubiendo ? (
           <ActivityIndicator size="small" color={primaryColor} />
         ) : (
           <Ionicons name="document-attach-outline" size={22} color={primaryColor} />
         )}
         <ThemedText style={[styles.btnImportarText, { color: primaryColor }]}>
-          {pdfProcessing ? 'Procesando documento…' : 'Subir archivo (.csv, .txt, .xlsx, .pdf, .jpg, .png)'}
+          {pdfSubiendo ? 'Leyendo PDF…' : 'Subir archivo (.csv, .txt, .xlsx, .pdf)'}
         </ThemedText>
       </TouchableOpacity>
       <ScrollView
@@ -520,99 +448,4 @@ const styles = StyleSheet.create({
   },
   numero: { fontSize: 16, fontWeight: '700', marginBottom: 4 },
   meta: { fontSize: 13, opacity: 0.7 },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  modalBox: {
-    width: '100%',
-    maxWidth: 360,
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    borderWidth: 1,
-    padding: 24,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  modalIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  modalMessage: {
-    fontSize: 15,
-    opacity: 0.85,
-    textAlign: 'center',
-    marginBottom: 20,
-    lineHeight: 22,
-  },
-  modalError: {
-    fontSize: 13,
-    color: '#e74c3c',
-    marginBottom: 12,
-    textAlign: 'center',
-  },
-  modalActions: {
-    flexDirection: 'row',
-    gap: 12,
-    width: '100%',
-    justifyContent: 'center',
-  },
-  modalBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 44,
-  },
-  modalBtnSecondary: {
-    backgroundColor: 'transparent',
-    borderWidth: 1.5,
-  },
-  modalBtnDanger: {},
-  modalBtnText: { color: '#fff', fontWeight: '600', fontSize: 15 },
-  modalBtnTextSecondary: { fontWeight: '600', fontSize: 15 },
-  ocrRow: {
-    width: '100%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 10,
-    paddingVertical: 4,
-  },
-  ocrKey: {
-    fontSize: 13,
-    opacity: 0.7,
-    minWidth: 120,
-  },
-  ocrValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    flex: 1,
-    textAlign: 'right',
-  },
-  ocrHint: {
-    marginTop: 8,
-    marginBottom: 12,
-    fontSize: 12,
-    opacity: 0.75,
-    textAlign: 'center',
-  },
 });

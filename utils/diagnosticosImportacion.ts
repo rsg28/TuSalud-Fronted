@@ -119,82 +119,231 @@ export function crearDiagnostico(
   return { ...partial, id: nextId() };
 }
 
+type ItemAfectadoNombreDni = { nombrePaciente: string; dni?: string };
+
+function listaAfectadosEnDetalle(items: ItemAfectadoNombreDni[], maxBullets = 35): string {
+  const n = items.length;
+  const slice = items.slice(0, maxBullets);
+  const lines = slice.map((a) => {
+    const dn = a.dni != null && String(a.dni).trim() ? ` · DNI ${String(a.dni).trim()}` : '';
+    return `• «${a.nombrePaciente}»${dn}`;
+  });
+  const more = n > maxBullets ? `\n… y ${n - maxBullets} filas más.` : '';
+  return `${lines.join('\n')}${more}`;
+}
+
+function afectadosDiagFrom(items: ItemAfectadoNombreDni[]) {
+  return items.map((a) => ({
+    nombrePaciente: a.nombrePaciente,
+    dni: a.dni != null && String(a.dni).trim() ? String(a.dni).trim() : undefined,
+  }));
+}
+
 /** Incidencias generadas a partir del resultado del parser (importación). */
 export function diagnosticosDesdeResultadoParseo(r: ResultadoParseoEmpleados): DiagnosticoImportacion[] {
   const out: DiagnosticoImportacion[] = [];
-  r.empleados.forEach((e) => {
+
+  const dniFaltante: ItemAfectadoNombreDni[] = [];
+  const emoMultiples: ItemAfectadoNombreDni[] = [];
+  const perfilSinEmo: ItemAfectadoNombreDni[] = [];
+  const sinPerfilNiExam: ItemAfectadoNombreDni[] = [];
+  type CargoSospechosoRow = ItemAfectadoNombreDni & { cargo: string; coincidencias: string[] };
+  const cargoSospechoso: CargoSospechosoRow[] = [];
+
+  for (const e of r.empleados) {
+    const nombrePaciente = String(e.nombre_completo ?? '').trim() || '(fila sin nombre)';
+    const cargoStr = String(e.cargo ?? '');
     const dni = String(e.dni ?? '').trim();
     if (!dni) {
-      out.push(
-        crearDiagnostico({
-          severidad: 'error',
-          categoria: 'dni_faltante',
-          titulo: 'Falta DNI',
-          detalle: `La fila de «${e.nombre_completo}» no tiene DNI en la columna mapeada como DNI. El DNI es obligatorio.`,
-          nombrePaciente: e.nombre_completo,
-          dni: undefined,
-        })
-      );
+      dniFaltante.push({ nombrePaciente, dni: e.dni });
     }
 
     if (e.emo_multiples_tipos_marcados) {
-      out.push(
-        crearDiagnostico({
-          severidad: 'advertencia',
-          categoria: 'emo_multiples_tipos',
-          titulo: 'Varios tipos EMO en la misma fila',
-          detalle:
-            'El archivo marcó más de un tipo EMO (PREOC, Anual, Retiro o Visita). Solo puede usarse uno por paciente; se aplicó el de la columna más a la izquierda. Revise en «Ver pacientes».',
-          nombrePaciente: e.nombre_completo,
-          dni: e.dni,
-        })
-      );
+      emoMultiples.push({ nombrePaciente, dni: e.dni });
     }
 
-    // Si hay perfil pero no se asignó tipo EMO desde el archivo, debe mostrarse como error.
     if (e.perfil_nombre && !e.emo_tipo) {
-      out.push(
-        crearDiagnostico({
-          severidad: 'error',
-          categoria: 'perfil_sin_emo_tipo',
-          titulo: 'Falta tipo EMO para el perfil',
-          detalle: `El archivo indica un perfil pero no marcó un tipo EMO para ese paciente. Abra «Ver pacientes» y asigne un tipo EMO al perfil.`,
-          nombrePaciente: e.nombre_completo,
-          dni: e.dni,
-        })
-      );
+      perfilSinEmo.push({ nombrePaciente, dni: e.dni });
     }
 
-    const cargoCheck = cargoPareceContenerNombrePropio(e.cargo);
+    const cargoCheck = cargoPareceContenerNombrePropio(cargoStr);
     if (cargoCheck.sospechoso) {
-      out.push(
-        crearDiagnostico({
-          severidad: 'advertencia',
-          categoria: 'cargo_parece_nombre',
-          titulo: 'Cargo con palabras típicas de nombre propio',
-          detalle: `Para «${e.nombre_completo}», el cargo/puesto («${e.cargo}») contiene términos muy frecuentes como nombre o apellido (${cargoCheck.coincidencias.join(', ')}). Revise el mapeo de columnas por si hubo datos de persona en la columna equivocada.`,
-          nombrePaciente: e.nombre_completo,
-          dni: e.dni,
-        })
-      );
+      cargoSospechoso.push({
+        nombrePaciente,
+        dni: e.dni,
+        cargo: cargoStr,
+        coincidencias: cargoCheck.coincidencias,
+      });
     }
 
     const sinPerfilCol = !String(e.perfil_nombre ?? '').trim();
     const sinExamenesCol = !(e.nombres_examenes && e.nombres_examenes.length > 0);
     if (sinPerfilCol && sinExamenesCol) {
+      sinPerfilNiExam.push({ nombrePaciente, dni: e.dni });
+    }
+  }
+
+  if (dniFaltante.length === 1) {
+    const e = dniFaltante[0];
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'dni_faltante',
+        titulo: 'Falta DNI',
+        detalle: `La fila de «${e.nombrePaciente}» no tiene DNI en la columna mapeada como DNI. El DNI es obligatorio.`,
+        nombrePaciente: e.nombrePaciente,
+        dni: e.dni,
+        afectados: afectadosDiagFrom(dniFaltante),
+      })
+    );
+  } else if (dniFaltante.length > 1) {
+    const n = dniFaltante.length;
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'dni_faltante',
+        titulo: `Falta DNI (${n} filas)`,
+        detalle: `En ${n} filas no hay DNI en la columna mapeada como DNI. El DNI es obligatorio.\n\n${listaAfectadosEnDetalle(dniFaltante)}`,
+        nombrePaciente: dniFaltante[0].nombrePaciente,
+        dni: dniFaltante[0].dni,
+        afectados: afectadosDiagFrom(dniFaltante),
+      })
+    );
+  }
+
+  const emoDetalleBase =
+    'El archivo marcó más de un tipo EMO (PREOC, Anual, Retiro o Visita). Solo puede usarse uno por paciente; se aplicó el de la columna más a la izquierda. Revise en «Ver pacientes».';
+  if (emoMultiples.length === 1) {
+    const e = emoMultiples[0];
+    out.push(
+      crearDiagnostico({
+        severidad: 'advertencia',
+        categoria: 'emo_multiples_tipos',
+        titulo: 'Varios tipos EMO en la misma fila',
+        detalle: emoDetalleBase,
+        nombrePaciente: e.nombrePaciente,
+        dni: e.dni,
+        afectados: afectadosDiagFrom(emoMultiples),
+      })
+    );
+  } else if (emoMultiples.length > 1) {
+    const n = emoMultiples.length;
+    out.push(
+      crearDiagnostico({
+        severidad: 'advertencia',
+        categoria: 'emo_multiples_tipos',
+        titulo: `Varios tipos EMO en la misma fila (${n} pacientes)`,
+        detalle: `${emoDetalleBase}\n\n${listaAfectadosEnDetalle(emoMultiples)}`,
+        nombrePaciente: emoMultiples[0].nombrePaciente,
+        dni: emoMultiples[0].dni,
+        afectados: afectadosDiagFrom(emoMultiples),
+      })
+    );
+  }
+
+  const perfilEmoDetalleVarios =
+    'El archivo indica un perfil pero no marcó un tipo EMO para estos pacientes. Abra «Ver pacientes» y asigne un tipo EMO al perfil.';
+  if (perfilSinEmo.length === 1) {
+    const e = perfilSinEmo[0];
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'perfil_sin_emo_tipo',
+        titulo: 'Falta tipo EMO para el perfil',
+        detalle:
+          'El archivo indica un perfil pero no marcó un tipo EMO para ese paciente. Abra «Ver pacientes» y asigne un tipo EMO al perfil.',
+        nombrePaciente: e.nombrePaciente,
+        dni: e.dni,
+        afectados: afectadosDiagFrom(perfilSinEmo),
+      })
+    );
+  } else if (perfilSinEmo.length > 1) {
+    const n = perfilSinEmo.length;
+    out.push(
+      crearDiagnostico({
+        severidad: 'error',
+        categoria: 'perfil_sin_emo_tipo',
+        titulo: `Falta tipo EMO para el perfil (${n} pacientes)`,
+        detalle: `${perfilEmoDetalleVarios}\n\n${listaAfectadosEnDetalle(perfilSinEmo)}`,
+        nombrePaciente: perfilSinEmo[0].nombrePaciente,
+        dni: perfilSinEmo[0].dni,
+        afectados: afectadosDiagFrom(perfilSinEmo),
+      })
+    );
+  }
+
+  if (sinPerfilNiExam.length === 1) {
+    const e = sinPerfilNiExam[0];
+    out.push(
+      crearDiagnostico({
+        severidad: 'advertencia',
+        categoria: 'sin_perfil_ni_examenes_columna',
+        titulo: 'Sin perfil EMO ni exámenes en el archivo',
+        detalle: `«${e.nombrePaciente}» no tiene valor en la columna de perfil ni en la de exámenes. Se agregará el paciente sin exámenes asignados; puede asignarlos en «Ver pacientes».`,
+        nombrePaciente: e.nombrePaciente,
+        dni: e.dni,
+        afectados: afectadosDiagFrom(sinPerfilNiExam),
+      })
+    );
+  } else if (sinPerfilNiExam.length > 1) {
+    const n = sinPerfilNiExam.length;
+    out.push(
+      crearDiagnostico({
+        severidad: 'advertencia',
+        categoria: 'sin_perfil_ni_examenes_columna',
+        titulo: `Sin perfil EMO ni exámenes en el archivo (${n} pacientes)`,
+        detalle: `${n} pacientes no tienen valor en la columna de perfil ni en la de exámenes. Se agregarán sin exámenes asignados; puede asignarlos en «Ver pacientes».\n\n${listaAfectadosEnDetalle(sinPerfilNiExam)}`,
+        nombrePaciente: sinPerfilNiExam[0].nombrePaciente,
+        dni: sinPerfilNiExam[0].dni,
+        afectados: afectadosDiagFrom(sinPerfilNiExam),
+      })
+    );
+  }
+
+  const cargoPorCoincidencias = new Map<string, CargoSospechosoRow[]>();
+  for (const row of cargoSospechoso) {
+    const k = [...row.coincidencias].sort().join(', ');
+    const prev = cargoPorCoincidencias.get(k);
+    if (prev) prev.push(row);
+    else cargoPorCoincidencias.set(k, [row]);
+  }
+  for (const rows of cargoPorCoincidencias.values()) {
+    const coins = [...rows[0].coincidencias].sort().join(', ');
+    if (rows.length === 1) {
+      const e = rows[0];
       out.push(
         crearDiagnostico({
           severidad: 'advertencia',
-          categoria: 'sin_perfil_ni_examenes_columna',
-          titulo: 'Sin perfil EMO ni exámenes en el archivo',
-          detalle: `«${e.nombre_completo}» no tiene valor en la columna de perfil ni en la de exámenes. Se agregará el paciente sin exámenes asignados; puede asignarlos en «Ver pacientes».`,
-          nombrePaciente: e.nombre_completo,
+          categoria: 'cargo_parece_nombre',
+          titulo: 'Cargo con palabras típicas de nombre propio',
+          detalle: `Para «${e.nombrePaciente}», el cargo/puesto («${e.cargo}») contiene términos muy frecuentes como nombre o apellido (${coins}). Revise el mapeo de columnas por si hubo datos de persona en la columna equivocada.`,
+          nombrePaciente: e.nombrePaciente,
           dni: e.dni,
+          afectados: afectadosDiagFrom(rows),
+        })
+      );
+    } else {
+      const n = rows.length;
+      const base = rows.map((r) => ({ nombrePaciente: r.nombrePaciente, dni: r.dni }));
+      out.push(
+        crearDiagnostico({
+          severidad: 'advertencia',
+          categoria: 'cargo_parece_nombre',
+          titulo: `Cargo con palabras típicas de nombre propio (${n} filas · ${coins})`,
+          detalle: `En ${n} filas el cargo/puesto contiene términos muy frecuentes como nombre o apellido (${coins}). Revise el mapeo de columnas por si hubo datos de persona en la columna equivocada.\n\n${listaAfectadosEnDetalle(base)}`,
+          nombrePaciente: rows[0].nombrePaciente,
+          dni: rows[0].dni,
+          afectados: afectadosDiagFrom(base),
         })
       );
     }
-  });
-  r.mensajes.forEach((m) => {
+  }
+
+  const mensajesVistos = new Map<string, number>();
+  for (const m of r.mensajes) {
+    mensajesVistos.set(m, (mensajesVistos.get(m) ?? 0) + 1);
+  }
+  for (const [m] of mensajesVistos) {
     out.push(
       crearDiagnostico({
         severidad: 'info',
@@ -203,7 +352,7 @@ export function diagnosticosDesdeResultadoParseo(r: ResultadoParseoEmpleados): D
         detalle: m,
       })
     );
-  });
+  }
 
   if (r.duplicados_dni_omitidos && r.duplicados_dni_omitidos.length > 0) {
     const dup = r.duplicados_dni_omitidos;
@@ -228,15 +377,40 @@ export function diagnosticosDesdeResultadoParseo(r: ResultadoParseoEmpleados): D
   return out;
 }
 
-export function diagnosticosDesdeLineasNombrePerfilBd(lineas: string[]): DiagnosticoImportacion[] {
-  return lineas.map((linea) =>
-    crearDiagnostico({
+/** Una línea de aviso «archivo → BD» (EMO) y, si aplica, pacientes del archivo con esa clave perfil+EMO. */
+export type AlertaNombrePerfilBdItem = {
+  linea: string;
+  afectados?: { nombrePaciente: string; dni?: string }[];
+};
+
+function detalleNombrePerfilBdDesdeLinea(
+  linea: string,
+  afectados: { nombrePaciente: string; dni?: string }[]
+): string {
+  const detalleBase = linea.replace(/^\u2022\s*/, '').replace(/^•\s*/, '').trim();
+  if (afectados.length === 0) return detalleBase;
+  return `${detalleBase}\n\nPacientes del archivo con ese texto de perfil y tipo EMO:\n${listaAfectadosEnDetalle(afectados)}`;
+}
+
+export function diagnosticosDesdeLineasNombrePerfilBd(
+  lineas: Array<string | AlertaNombrePerfilBdItem>
+): DiagnosticoImportacion[] {
+  return lineas.map((raw) => {
+    const item: AlertaNombrePerfilBdItem =
+      typeof raw === 'string' ? { linea: raw } : raw;
+    const afectados = item.afectados ?? [];
+    const detalle = detalleNombrePerfilBdDesdeLinea(item.linea, afectados);
+    const first = afectados[0];
+    return crearDiagnostico({
       severidad: 'advertencia',
       categoria: 'perfil_bd',
       titulo: 'Nombre de perfil distinto al catálogo',
-      detalle: linea.replace(/^\u2022\s*/, '').replace(/^•\s*/, '').trim(),
-    })
-  );
+      detalle,
+      nombrePaciente: first?.nombrePaciente,
+      dni: first?.dni != null && String(first.dni).trim() ? String(first.dni).trim() : undefined,
+      afectados: afectados.length > 0 ? afectadosDiagFrom(afectados) : undefined,
+    });
+  });
 }
 
 /** Un aviso por combinación perfil + tipo EMO; `pacientes` lista todos los nombres afectados. */

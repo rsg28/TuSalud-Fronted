@@ -46,6 +46,7 @@ import {
   crearDiagnostico,
   diagnosticosDesdeResultadoParseo,
   diagnosticosDesdeLineasNombrePerfilBd,
+  type AlertaNombrePerfilBdItem,
   diagnosticosDesdePerfilesSinExamenes,
   diagnosticosDesdeFallosResolucionPerfil,
   type FalloResolucionPerfilItem,
@@ -301,6 +302,7 @@ export default function EditarPedidoScreen() {
         sugerencias: CampoMapeo[];
         filaEncabezadoEnLineasNoVacias: number;
         fusionarEncabezadoConSiguiente?: boolean;
+        colIndicesOrden: number[] | null;
       }
   >(null);
   const [contenidoImportPendiente, setContenidoImportPendiente] = useState<string | null>(null);
@@ -314,6 +316,7 @@ export default function EditarPedidoScreen() {
       sugerencias: CampoMapeo[];
       filaEncabezadoEnLineasNoVacias: number;
       fusionarEncabezadoConSiguiente?: boolean;
+      colIndicesOrden: number[] | null;
     } | null;
   }>({ contenido: null, vista: null });
   useEffect(() => {
@@ -508,12 +511,10 @@ export default function EditarPedidoScreen() {
 
   const aplicarResultadoImportacion = useCallback(
     (resultado: ResultadoParseoEmpleados) => {
-      console.log('[Import] Resultado del parser:', { empleadosCount: resultado.empleados.length, mensajes: resultado.mensajes });
       if (resultado.empleados.length === 0) {
-        console.log('[Import] 0 empleados -> mostrar error y volver');
         const mensajeCompleto =
           (resultado.mensajes.length > 0 ? resultado.mensajes.join(' ') : '') ||
-          'El archivo no tiene un formato válido o no contiene datos de empleados reconocibles (columnas como DNI, Nombre, Cargo, Área). Por favor use un archivo .csv, .txt, .xlsx o .pdf con encabezados y filas de datos correctos.';
+          'El archivo no tiene un formato válido o no contiene datos de empleados reconocibles (columnas como DNI, Nombre, Cargo, Área). Por favor use un archivo .csv, .txt o .xlsx con encabezados y filas de datos correctos.';
         setErrorImportacion(mensajeCompleto);
         Alert.alert(
           'Error al importar',
@@ -524,8 +525,6 @@ export default function EditarPedidoScreen() {
       }
 
       setErrorImportacion(null);
-      console.log('[Import] Importación OK, asignando', resultado.empleados.length, 'empleados');
-      console.log('[Import][debug] ========== Pacientes (normalizados para estado) ==========');
       let empleadosConExamenes: EmpleadoPendiente[] = resultado.empleados.map((e) => ({
         dni: e.dni,
         nombre_completo: e.nombre_completo,
@@ -542,19 +541,6 @@ export default function EditarPedidoScreen() {
         ...(e.precios_por_examen?.length ? { precios_por_examen: e.precios_por_examen } : {}),
         ...(e.precio_total_sugerido != null ? { precio_total_sugerido: e.precio_total_sugerido } : {}),
       }));
-      empleadosConExamenes.forEach((e, idx) => {
-        console.log(`[Import][debug] Paciente ${idx + 1}/${empleadosConExamenes.length}`, {
-          nombre_completo: e.nombre_completo,
-          dni: e.dni,
-          perfil_nombre: e.perfil_nombre ?? null,
-          emo_tipo: e.emo_tipo ?? null,
-          nombres_examenes: e.nombres_examenes ?? null,
-          cargo: e.cargo ?? null,
-          area: e.area ?? null,
-          emo_perfil_id: e.emo_perfil_id ?? null,
-          examenes_asignados: e.examenes_asignados?.length ?? 0,
-        });
-      });
 
       // Ignorar filas con errores (cuando el usuario lo confirma) eliminando del set base por DNI.
       // Filas sin DNI reconocible: mismo criterio que el parser (pareceDni: 7–9 dígitos), no exigir
@@ -776,20 +762,8 @@ export default function EditarPedidoScreen() {
         mapeoPorColumna: mapeo,
         filaEncabezadoEnLineasNoVacias: vista.filaEncabezadoEnLineasNoVacias,
         fusionarEncabezadoConSiguiente: vista.fusionarEncabezadoConSiguiente,
-      });
-
-      console.log('[Import][debug] ========== Confirmar mapeo (parser) ==========');
-      console.log('[Import][debug] Parser: total filas empleados', resultado.empleados.length);
-      resultado.empleados.forEach((e, idx) => {
-        console.log(`[Import][debug] Paciente ${idx + 1}/${resultado.empleados.length} (raw parser)`, {
-          nombre_completo: e.nombre_completo,
-          dni: e.dni,
-          perfil_nombre: e.perfil_nombre ?? null,
-          emo_tipo: e.emo_tipo ?? null,
-          nombres_examenes: e.nombres_examenes ?? null,
-          cargo: e.cargo ?? null,
-          area: e.area ?? null,
-        });
+        encabezadosVistaPrevia: vista.encabezados,
+        colIndicesOrdenVistaPrevia: vista.colIndicesOrden ?? null,
       });
 
       setVistaPreviaImport(null);
@@ -905,6 +879,7 @@ export default function EditarPedidoScreen() {
         sugerencias: preview.sugerencias,
         filaEncabezadoEnLineasNoVacias: preview.filaEncabezadoEnLineasNoVacias,
         fusionarEncabezadoConSiguiente: preview.fusionarEncabezadoConSiguiente,
+        colIndicesOrden: preview.colIndicesOrden,
       });
     }
   }, [isFocused, datosImportadosPendientes, setDatosImportadosPendientes, volverTrasErrorImportacion]);
@@ -950,7 +925,7 @@ export default function EditarPedidoScreen() {
         { perfil_id: number | null; examenIds: number[]; nombre_perfil_bd?: string }
       >();
       const examInfoUpdate: Record<number, { id: number; nombre: string; precio: number }> = {};
-      const lineasAlertaNombreBd = new Set<string>();
+      const alertasNombreBd: AlertaNombrePerfilBdItem[] = [];
 
       for (const [_key, payload] of keys.entries()) {
         if (cancelado) return;
@@ -983,7 +958,20 @@ export default function EditarPedidoScreen() {
                 ? ' [coincidencia parcial]'
                 : '';
             const linea = `• «${payload.perfilNombre}» → «${bd}» (${payload.emoTipo})${sufijo}`;
-            lineasAlertaNombreBd.add(linea);
+            const keyFallo = key;
+            const seenPac = new Set<string>();
+            const afectados: { nombrePaciente: string; dni?: string }[] = [];
+            for (const e of empleadosPendientes) {
+              if (!e.perfil_nombre || !e.emo_tipo) continue;
+              const pn = normalizarNombrePerfilEmoImport(String(e.perfil_nombre));
+              const et = String(e.emo_tipo).trim().toUpperCase() as EmoTipo;
+              if (`${pn}|||${et}` !== keyFallo) continue;
+              const rk = `${String(e.dni ?? '').trim()}|${String(e.nombre_completo).trim()}`;
+              if (seenPac.has(rk)) continue;
+              seenPac.add(rk);
+              afectados.push({ nombrePaciente: e.nombre_completo, dni: e.dni });
+            }
+            alertasNombreBd.push({ linea, afectados });
           }
         } catch (err: unknown) {
           if (cancelado) return;
@@ -1023,9 +1011,8 @@ export default function EditarPedidoScreen() {
 
       if (cancelado) return;
 
-      const alertasNombreArr = Array.from(lineasAlertaNombreBd);
-      if (alertasNombreArr.length > 0) {
-        agregarDiagnosticosImportacion(diagnosticosDesdeLineasNombrePerfilBd(alertasNombreArr));
+      if (alertasNombreBd.length > 0) {
+        agregarDiagnosticosImportacion(diagnosticosDesdeLineasNombrePerfilBd(alertasNombreBd));
       }
 
       const sinExamenesPorClave = new Map<

@@ -50,6 +50,15 @@ import { takeImportacionHandoffContenido } from '@/utils/importacionHandoff';
 
 const IMPORT_SHELL_MAX = 1280;
 
+/** En web, `Alert.alert` a veces no muestra nada; `window.alert` sí. */
+function alertImportacion(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}\n\n${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
 function truncar(s: string, max: number) {
   const t = (s || '').trim();
   if (t.length <= max) return t;
@@ -203,6 +212,8 @@ export default function ImportarEmpleadosPedidoScreen() {
     setDiagnosticosImportacion([]);
     ultimoResultadoRef.current = null;
     reniecCacheRef.current.clear();
+    autoAnalisisHechoRef.current = false;
+    setAutoAnalisisIniciado(false);
     const init: Record<number, CampoMapeo> = {};
     preview.encabezados.forEach((_, j) => {
       init[j] = preview.sugerencias[j] ?? 'ignorar';
@@ -397,14 +408,17 @@ export default function ImportarEmpleadosPedidoScreen() {
 
   const handleImportar = useCallback(async () => {
     if (!contenido || !vista) return;
-    if (analizandoArchivo) return;
+    if (analizandoArchivo) {
+      alertImportacion('Espere', 'El análisis anterior sigue en curso. Espere unos segundos o recargue la página.');
+      return;
+    }
     setErrorValidacion(null);
     setIgnorarErroresImportacion(false);
 
     const err = validarMapeoParaImportacion(mapeo, vista.encabezados.length);
     if (err) {
       setErrorValidacion(err);
-      Alert.alert('Revisar mapeo', err);
+      alertImportacion('Revisar mapeo', err);
       return;
     }
 
@@ -412,6 +426,8 @@ export default function ImportarEmpleadosPedidoScreen() {
       mapeoPorColumna: mapeo,
       filaEncabezadoEnLineasNoVacias: vista.filaEncabezadoEnLineasNoVacias,
       fusionarEncabezadoConSiguiente: vista.fusionarEncabezadoConSiguiente,
+      encabezadosVistaPrevia: vista.encabezados,
+      colIndicesOrdenVistaPrevia: vista.colIndicesOrden ?? null,
     });
 
     if (resultado.empleados.length === 0) {
@@ -419,7 +435,7 @@ export default function ImportarEmpleadosPedidoScreen() {
         resultado.mensajes.join(' ') ||
         'No se pudieron obtener filas de empleados con el mapeo actual. Ajuste las columnas e intente de nuevo.';
       setErrorValidacion(msg);
-      Alert.alert('Sin filas válidas', msg);
+      alertImportacion('Sin filas válidas', msg);
       return;
     }
 
@@ -529,7 +545,7 @@ export default function ImportarEmpleadosPedidoScreen() {
         style={[styles.celdaPreview, esDni && { color: primaryColor, fontWeight: '700' }]}
         numberOfLines={1}
       >
-        {truncar(text, 18)}
+        {truncar(text, 40)}
       </ThemedText>
     );
   };
@@ -876,12 +892,9 @@ export default function ImportarEmpleadosPedidoScreen() {
         </TouchableOpacity>
       ) : (
         <TouchableOpacity
-          style={[
-            styles.btnPrimary,
-            { backgroundColor: primaryColor, opacity: autoAnalisisIniciado && vista && !analizandoArchivo ? 1 : 0.5 },
-          ]}
+          style={[styles.btnPrimary, { backgroundColor: primaryColor, opacity: vista && !analizandoArchivo ? 1 : 0.5 }]}
           onPress={handleImportar}
-          disabled={!vista || analizandoArchivo || !autoAnalisisIniciado}
+          disabled={!vista || analizandoArchivo}
           activeOpacity={0.85}
         >
           <Ionicons name="checkmark-circle-outline" size={20} color="#fff" style={{ marginRight: 8 }} />
@@ -897,17 +910,16 @@ export default function ImportarEmpleadosPedidoScreen() {
         title="Revisar importación"
         onBack={handleVolver}
         maxContentWidth={IMPORT_SHELL_MAX}
-        headerSubtitle={
-          <ThemedText style={{ opacity: 0.85, fontSize: 15, lineHeight: 22 }}>
-            No se pudo interpretar el archivo. Corrija el formato o elija otro archivo.
-          </ThemedText>
-        }
         footer={footer}
         scroll
         contentContainerStyle={{ paddingTop: 8 }}
       >
         <View style={[styles.bannerError, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}>
-          <ThemedText style={styles.bannerErrorText}>{errorPreview}</ThemedText>
+          <ThemedText style={styles.bannerErrorText}>
+            No se pudo interpretar el archivo. Corrija el formato o elija otro archivo.
+            {'\n\n'}
+            {errorPreview}
+          </ThemedText>
         </View>
       </TuSaludScreenShell>
     );
@@ -928,6 +940,7 @@ export default function ImportarEmpleadosPedidoScreen() {
         isDesktop ? { paddingHorizontal: contentPaddingWeb } : null,
       ]}
       nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator
     />
   ) : null;
@@ -945,7 +958,7 @@ export default function ImportarEmpleadosPedidoScreen() {
       </TuSaludScreenShell>
 
       {analizandoArchivo && (
-        <View style={styles.loadingOverlay} pointerEvents="none">
+        <View style={styles.loadingOverlay} pointerEvents="auto">
           <View
             style={[
               styles.loadingCard,
@@ -1253,6 +1266,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
+    zIndex: 20,
+    elevation: 20,
   },
   btnSecondary: {
     paddingVertical: 12,
