@@ -22,10 +22,7 @@ import { useUser } from '@/contexts/UserContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import type { Pedido } from '@/hooks/usePedidos';
 import { excelToCsv } from '@/utils/excelToCsv';
-import {
-  normalizePdfTextoEmbebidoParaImportacion,
-  pdfTextoEmbebidoEsProbablementeVacio,
-} from '@/utils/pdfTextoEmbebido';
+import { pdfTextoEmbebidoEsProbablementeVacio } from '@/utils/pdfTextoEmbebido';
 import { api } from '@/services/api';
 import { storage } from '@/services/storage';
 import { setImportacionHandoffContenido } from '@/utils/importacionHandoff';
@@ -53,8 +50,8 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
-  /** Solo mientras se envía un PDF al servidor (texto embebido). */
-  const [pdfSubiendo, setPdfSubiendo] = useState(false);
+  /** PDF (texto embebido) o imagen (OCR en servidor). */
+  const [docServidorSubiendo, setDocServidorSubiendo] = useState(false);
 
   const cargar = useCallback(async () => {
     console.log('[TuSalud:pedidos] LISTAR → GET /api/pedidos/mios', {
@@ -128,6 +125,10 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
           'text/csv',
           'application/csv',
           'application/pdf',
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'image/gif',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'application/vnd.ms-excel',
         ],
@@ -142,16 +143,25 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
       const mime = (asset.mimeType || '').toLowerCase();
 
       const esPdf = mime === 'application/pdf' || /\.pdf$/i.test(nombre);
-      if (esPdf) {
-        setPdfSubiendo(true);
+      const esImagenOcr =
+        /^image\/(jpeg|jpg|png|webp|gif)$/i.test(mime) ||
+        /\.(jpe?g|png|webp|gif)$/i.test(nombre);
+
+      if (esPdf || esImagenOcr) {
+        setDocServidorSubiendo(true);
         try {
           const token = await storage.getToken();
           if (!token) {
             showImportError(setNotification, onImportError, 'Inicie sesión');
-            Alert.alert('Sesión requerida', 'Inicie sesión para probar la lectura del PDF en el servidor.');
+            Alert.alert(
+              'Sesión requerida',
+              'Inicie sesión para leer PDF o imagen en el servidor (texto embebido u OCR).'
+            );
             return;
           }
-          const mimeEnv = asset.mimeType || 'application/pdf';
+          const mimeEnv =
+            asset.mimeType ||
+            (esPdf ? 'application/pdf' : esImagenOcr ? 'image/jpeg' : 'application/octet-stream');
           const res = await api.importPdfTextoEmbebido(
             {
               uri: asset.uri,
@@ -162,41 +172,53 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
             token
           );
           if (pdfTextoEmbebidoEsProbablementeVacio(res.text)) {
-            Alert.alert(
-              'PDF sin texto seleccionable',
-              'No se obtuvo texto útil del PDF (suele pasar con PDF escaneado). Más adelante podrá usarse OCR; por ahora use Excel o un PDF con texto embebido.'
-            );
+            console.log('[Import · sin texto útil tras leer en servidor]', {
+              archivo: asset.name ?? null,
+              numpages: res.numpages,
+              modo: res.mode,
+              longitudTexto: (res.text || '').length,
+            });
+            if (res.mode === 'image-ocr') {
+              Alert.alert(
+                'Imagen sin texto reconocible',
+                'El OCR no obtuvo texto suficiente. Use una foto más nítida, buena luz y que el documento ocupe buena parte del encuadre. También puede usar PDF con texto, Excel o CSV.'
+              );
+            } else {
+              Alert.alert(
+                'PDF sin texto seleccionable',
+                'No se obtuvo texto útil del PDF (suele pasar con PDF escaneado). Use una imagen nítida del mismo documento (se aplicará OCR), Excel o un PDF con texto embebido.'
+              );
+            }
             return;
           }
-          const contenidoPdf = normalizePdfTextoEmbebidoParaImportacion(res.text);
-          setImportacionHandoffContenido(contenidoPdf);
-          setDatosImportadosPendientes(contenidoPdf);
+          setImportacionHandoffContenido(res.text);
+          setDatosImportadosPendientes(res.text);
           queueMicrotask(() => {
             router.push('/importar-empleados-pedido');
           });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'No se pudo leer el PDF';
-          console.error('[PDF texto embebido] fallo completo:', err);
+          const msg = err instanceof Error ? err.message : 'No se pudo leer el archivo';
+          console.error('[Import PDF/imagen] fallo:', err);
           showImportError(setNotification, onImportError, msg.slice(0, 80));
           Alert.alert(
-            'No se pudo leer el PDF',
-            `${msg}\n\nSi usa el API de producción, despliega el backend con la ruta /api/import/pdf-texto-embebido. En local, ponga EXPO_PUBLIC_API_URL apuntando a su servidor.`
+            'No se pudo leer el archivo',
+            `${msg}\n\nDespliegue el backend con /api/import/pdf-texto-embebido y dependencia tesseract.js. En local, EXPO_PUBLIC_API_URL a su servidor.`
           );
         } finally {
-          setPdfSubiendo(false);
+          setDocServidorSubiendo(false);
         }
         return;
       }
 
       const extensionPermitida = /\.(txt|csv|xlsx|xls)$/i.test(nombre);
       const formatoNoPermitido =
-        /\.(jpe?g|png|webp|zip|rar|exe|doc|docx|ppt|pptx|json|xml|html|htm|gif|bmp|svg|heic)$/i.test(nombre) ||
+        /\.(zip|rar|exe|doc|docx|ppt|pptx|json|xml|html|htm|bmp|svg|heic)$/i.test(nombre) ||
         (!extensionPermitida && !mime.includes('csv') && !mime.includes('spreadsheet') && !mime.includes('excel') && mime !== 'text/plain');
 
       if (formatoNoPermitido) {
         const msgToast = 'Formato de archivo no permitido';
         const msg =
-          'Solo se aceptan archivos de texto, CSV, Excel o PDF (.txt, .csv, .xlsx, .pdf). El formato .xls antiguo no está soportado; guárdelo como .xlsx.';
+          'Solo se aceptan texto, CSV, Excel, PDF o imagen (.txt, .csv, .xlsx, .pdf, .jpg, .png, .webp, .gif). El .xls antiguo no está soportado; guárdelo como .xlsx.';
         showImportError(setNotification, onImportError, msgToast);
         Alert.alert('Formato no permitido', msg);
         return;
@@ -311,15 +333,17 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
       <TouchableOpacity
         style={[styles.btnImportar, styles.btnImportarMain, { borderColor: primaryColor }]}
         onPress={handleImportarYAbrir}
-        disabled={pdfSubiendo}
+        disabled={docServidorSubiendo}
       >
-        {pdfSubiendo ? (
+        {docServidorSubiendo ? (
           <ActivityIndicator size="small" color={primaryColor} />
         ) : (
           <Ionicons name="document-attach-outline" size={22} color={primaryColor} />
         )}
         <ThemedText style={[styles.btnImportarText, { color: primaryColor }]}>
-          {pdfSubiendo ? 'Leyendo PDF…' : 'Subir archivo (.csv, .txt, .xlsx, .pdf)'}
+          {docServidorSubiendo
+            ? 'Leyendo en servidor…'
+            : 'Subir archivo (.csv, .txt, .xlsx, .pdf, .jpg, …)'}
         </ThemedText>
       </TouchableOpacity>
       <ScrollView

@@ -47,6 +47,7 @@ import {
 import { useReniec } from '@/hooks/useReniec';
 import { useEmoPerfiles } from '@/hooks/useEmoPerfiles';
 import { takeImportacionHandoffContenido } from '@/utils/importacionHandoff';
+import { normalizePdfTextoEmbebidoParaImportacion } from '@/utils/pdfTextoEmbebido';
 
 const IMPORT_SHELL_MAX = 1280;
 
@@ -100,6 +101,11 @@ export default function ImportarEmpleadosPedidoScreen() {
   const { listarPerfiles, listarPerfilesFiltrados } = useEmoPerfiles();
 
   const [contenido, setContenido] = useState<string | null>(null);
+  /** Una sola pasada por `normalizePdfTextoEmbebidoParaImportacion`: misma base para vista previa y parseo (PDF EMO / Hochschild). */
+  const contenidoParaImport = useMemo(() => {
+    if (!contenido?.trim()) return null;
+    return normalizePdfTextoEmbebidoParaImportacion(contenido.replace(/^\uFEFF/, '').trim());
+  }, [contenido]);
   const [vista, setVista] = useState<VistaOk | null>(null);
   const [errorPreview, setErrorPreview] = useState<string | null>(null);
   const [mapeo, setMapeo] = useState<Record<number, CampoMapeo>>({});
@@ -174,7 +180,7 @@ export default function ImportarEmpleadosPedidoScreen() {
   }, [contenido, datosImportadosPendientes]);
 
   useEffect(() => {
-    if (!contenido?.trim()) {
+    if (!contenidoParaImport?.trim()) {
       reiniciarReniecImportacionParaNuevoArchivo();
       setValidarConReniec(false);
       setVista(null);
@@ -189,7 +195,9 @@ export default function ImportarEmpleadosPedidoScreen() {
       return;
     }
     reiniciarReniecImportacionParaNuevoArchivo();
-    const preview = crearVistaPreviaImportacion(contenido);
+    const preview = crearVistaPreviaImportacion(contenidoParaImport, {
+      contenidoPdfYaNormalizado: true,
+    });
     if (!preview.ok) {
       setValidarConReniec(false);
       setVista(null);
@@ -220,7 +228,7 @@ export default function ImportarEmpleadosPedidoScreen() {
     });
     setMapeo(init);
     setErrorValidacion(null);
-  }, [contenido, reiniciarReniecImportacionParaNuevoArchivo, setDiagnosticosImportacion]);
+  }, [contenidoParaImport, reiniciarReniecImportacionParaNuevoArchivo, setDiagnosticosImportacion]);
 
   const labelFor = useCallback(
     (c: CampoMapeo) => CAMPO_MAPEO_OPCIONES.find((o) => o.value === c)?.label ?? c,
@@ -228,9 +236,9 @@ export default function ImportarEmpleadosPedidoScreen() {
   );
 
   const lineasConTexto = useMemo(() => {
-    if (!contenido) return 0;
-    return contenido.split(/\r?\n/).filter((l) => l.trim()).length;
-  }, [contenido]);
+    if (!contenidoParaImport) return 0;
+    return contenidoParaImport.split(/\r?\n/).filter((l) => l.trim()).length;
+  }, [contenidoParaImport]);
 
   const dniColIndex = useMemo(() => {
     if (!vista) return -1;
@@ -407,7 +415,7 @@ export default function ImportarEmpleadosPedidoScreen() {
   }, [setDiagnosticosImportacion, validarDni]);
 
   const handleImportar = useCallback(async () => {
-    if (!contenido || !vista) return;
+    if (!contenidoParaImport || !vista) return;
     if (analizandoArchivo) {
       alertImportacion('Espere', 'El análisis anterior sigue en curso. Espere unos segundos o recargue la página.');
       return;
@@ -422,12 +430,13 @@ export default function ImportarEmpleadosPedidoScreen() {
       return;
     }
 
-    const resultado = parseEmpleadosFile(contenido, {
+    const resultado = parseEmpleadosFile(contenidoParaImport, {
       mapeoPorColumna: mapeo,
       filaEncabezadoEnLineasNoVacias: vista.filaEncabezadoEnLineasNoVacias,
       fusionarEncabezadoConSiguiente: vista.fusionarEncabezadoConSiguiente,
       encabezadosVistaPrevia: vista.encabezados,
       colIndicesOrdenVistaPrevia: vista.colIndicesOrden ?? null,
+      contenidoPdfYaNormalizado: true,
     });
 
     if (resultado.empleados.length === 0) {
@@ -508,7 +517,7 @@ export default function ImportarEmpleadosPedidoScreen() {
       }
     }
   }, [
-    contenido,
+    contenidoParaImport,
     vista,
     mapeo,
     analizandoArchivo,
@@ -524,7 +533,7 @@ export default function ImportarEmpleadosPedidoScreen() {
   // Auto-ejecuta la validación apenas ya existe vista + mapeo inicial,
   // para que el banner de errores aparezca antes de cualquier click (sin RENIEC; eso es aparte).
   useEffect(() => {
-    if (!contenido || !vista) return;
+    if (!contenidoParaImport || !vista) return;
     if (!Object.keys(mapeo).length) return;
     if (autoAnalisisHechoRef.current) return;
 
@@ -535,7 +544,7 @@ export default function ImportarEmpleadosPedidoScreen() {
       void handleImportar();
     }, 0);
     return () => clearTimeout(t);
-  }, [contenido, vista, mapeo, handleImportar]);
+  }, [contenidoParaImport, vista, mapeo, handleImportar]);
 
   const renderCeldaPreview = (text: string, colIdx: number) => {
     const esDni = dniColIndex === colIdx && pareceDni(text);
@@ -610,7 +619,10 @@ export default function ImportarEmpleadosPedidoScreen() {
         <ThemedText style={[styles.introInfoTitle, { color: textColor }]}>Información</ThemedText>
       </View>
       <ThemedText style={[styles.introInfoPara, { color: mutedText }]}>
-        Confirme el mapeo de columnas y revise las primeras filas antes de cargar los pacientes en el pedido.
+        Confirme el mapeo de columnas y revise las primeras filas antes de cargar los pacientes en el pedido. El texto del
+        archivo pasa primero por una normalización (PDF EMO / listados tipo tabla): la vista previa y la validación usan la
+        misma tabla generada; perfiles con varias palabras o con número (p. ej. «prueba 1») y DNI pegados se corrigen al
+        importar según las reglas del formato EMO.
       </ThemedText>
       <ThemedText style={[styles.introInfoPara, { color: mutedText }]}>
         Aquí se valida el archivo, el mapeo y el catálogo de perfiles y tipos EMO. Más adelante, en «Nuevo pedido»,
@@ -821,7 +833,8 @@ export default function ImportarEmpleadosPedidoScreen() {
       <View style={styles.tablaTituloWrap}>
         <ThemedText style={styles.tablaTitulo}>Vista previa de filas</ThemedText>
         <ThemedText style={[styles.tablaSub, { color: mutedText }]}>
-          Primeras filas de datos (según el archivo).
+          Tras normalizar el archivo: en PDF tipo EMO/Hochschild, Perfil y DNI ya muestran la corrección cuando el número del
+          perfil (p. ej. el «1» de «prueba 1») venía pegado al DNI — mismo contenido que se usa al validar e importar.
         </ThemedText>
       </View>
     ) : null;

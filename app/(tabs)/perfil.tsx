@@ -73,7 +73,9 @@ export default function PerfilScreen() {
 
   const menuOptions = [
     ...(isCliente ? [{ label: 'Modificar empresa', icon: 'business-outline' as const, action: () => router.push('/modificar-empresa') }] : []),
-    ...(isManager ? [{ label: 'Perfiles EMO', icon: 'briefcase-outline' as const, action: () => router.push('/emo-perfiles') }] : []),
+    ...((isManager || isVendedor)
+      ? [{ label: 'Perfiles EMO', icon: 'briefcase-outline' as const, action: () => router.push('/emo-perfiles') }]
+      : []),
     { label: 'Editar perfil', icon: 'create-outline' as const, action: () => router.push('/editar-perfil') },
     { label: 'Configuración', icon: 'settings-outline' as const, action: () => router.push('/configuracion') },
     { label: 'Notificaciones', icon: 'notifications-outline' as const, action: () => router.push('/notificaciones') },

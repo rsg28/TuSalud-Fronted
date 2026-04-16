@@ -1,11 +1,16 @@
-import { normalizePdfTextoEmbebidoParaImportacion } from './pdfTextoEmbebido';
+import {
+  HEADER_HOCHSCHILD,
+  normalizePdfTextoEmbebidoParaImportacion,
+  normalizarLineaTextoImportacion,
+} from './pdfTextoEmbebido';
 
 /**
  * Parser flexible para archivos de empleados (CSV, TXT, etc.).
  *
  * - Detecta la fila de encabezados aunque haya filas previas (logo, título).
- * - Reconoce columnas por NOMBRE (DNI, Documento, Nombre, Cargo, Área, Examen, Precio...), no por posición:
- *   las columnas pueden venir en cualquier orden en el archivo.
+ * - Reconoce columnas por NOMBRE (DNI, Documento, Perfil, Nombre, Cargo, Área, Examen, Precio…), no por posición:
+ *   las columnas pueden venir en cualquier orden (p. ej. DNI–Perfil–Nombre o Perfil–DNI–Nombre–exámenes).
+ * - En modo EMO, la corrección «1 pegado al DNI» / columna intermedia usa el mapeo real de Perfil y DNI, no el orden Hochschild.
  * - Las columnas de precio/cotización son OPCIONALES: si el documento no trae Precio, Monto, etc.,
  *   simplemente no se rellenan precios_por_examen ni precio_total_sugerido. Si las trae, se usan.
  * - Acepta delimitadores: coma, punto y coma, tab.
@@ -139,6 +144,19 @@ export interface ParseEmpleadosOpciones {
   encabezadosVistaPrevia?: string[];
   /** Índices de columnas crudas que quedaron tras colapsar; null/omitido = sin colapso (filas = ancho del encabezado crudo). */
   colIndicesOrdenVistaPrevia?: number[] | null;
+  /**
+   * Si true, no se vuelve a aplicar `normalizePdfTextoEmbebidoParaImportacion` (el texto ya pasó por esa normalización).
+   * La pantalla «Revisar importación» lo usa para que vista previa y parseo usen exactamente el mismo contenido.
+   */
+  contenidoPdfYaNormalizado?: boolean;
+  /** No volver a intentar `sintetizarTsvEmoDesdeTextoOcrBarrido` (evita recursión). */
+  omitirSintesisOcrBarrido?: boolean;
+}
+
+/** Opciones opcionales de `crearVistaPreviaImportacion`. */
+export interface CrearVistaPreviaImportacionOpciones {
+  contenidoPdfYaNormalizado?: boolean;
+  omitirSintesisOcrBarrido?: boolean;
 }
 
 export type VistaPreviaImportacion =
@@ -173,7 +191,26 @@ function normalizarTexto(s: string): string {
 }
 
 /** Palabras clave que identifican cada tipo de columna (normalizadas, sin acentos) */
-const KEYWORDS_DNI = ['dni', 'documento', 'doc', 'cedula', 'cedula', 'nro doc', 'n doc', 'identificacion', 'num doc', 'nº doc', 'ruc'];
+const KEYWORDS_DNI = [
+  'dni',
+  'documento',
+  'documento nacional',
+  'numero de documento',
+  'número de documento',
+  'doc',
+  'cedula',
+  'cédula',
+  'nro doc',
+  'n doc',
+  'identificacion',
+  'identificación',
+  'num doc',
+  'nº doc',
+  'n° documento',
+  'id empleado',
+  'id trabajador',
+  'ruc',
+];
 const KEYWORDS_NOMBRE = [
   'nombre',
   'nombres',
@@ -187,11 +224,21 @@ const KEYWORDS_NOMBRE = [
   'nombres y apellidos',
   'colaborador',
 ];
-const KEYWORDS_CARGO = ['cargo', 'puesto', 'posicion', 'position', 'job'];
+const KEYWORDS_CARGO = ['cargo', 'puesto', 'puesto de trabajo', 'posicion', 'position', 'job'];
 const KEYWORDS_AREA = ['area', 'areas', 'departamento', 'depto', 'oficina', 'gerencia'];
 const KEYWORDS_EXAMEN = ['examen', 'examenes', 'exámenes', 'tipo de examen', 'tipo examen', 'estudio', 'estudios', 'laboratorio', 'prueba', 'pruebas'];
 const KEYWORDS_PRECIO = ['precio', 'precio unitario', 'monto', 'costo', 'valor', 'cotizacion', 'cotización', 'price', 'precio total', 'total', 'importe', 'tarifa'];
-const KEYWORDS_PERFIL = ['perfil'];
+const KEYWORDS_PERFIL = [
+  'perfil',
+  'perfil emo',
+  'perfil ocupacional',
+  'tipo de perfil',
+  'tipo perfil',
+  'codigo perfil',
+  'código perfil',
+  'perfil segun',
+  'perfil según',
+];
 /** Columna índice / correlativo (sin datos útiles). */
 const KEYWORDS_COL_NUM = ['n°', 'nº', 'nro', 'nro.', 'num', 'numero', 'número', '#', 'item'];
 /**
@@ -278,6 +325,176 @@ function tokenizarEncabezado(celdaNorm: string): string[] {
     .filter((t) => t.length > 0);
 }
 
+/**
+ * OCR suele volcar toda la fila de cabecera en una sola «celda». Partimos por etiquetas típicas del formulario EMO.
+ */
+function partirEncabezadoTablaEmoDesdeTextoPlano(linea: string): string[] | null {
+  const raw = linea.replace(/\s+/g, ' ').trim();
+  if (raw.length < 25) return null;
+  const n = normalizarTexto(raw);
+  const plausible =
+    /\bdni\b/i.test(raw) &&
+    (n.includes('nombres') ||
+      n.includes('completos') ||
+      n.includes('completo') ||
+      n.includes('apellido') ||
+      (n.includes('nombre') && n.includes('complet'))) &&
+    (/\bperfil\b/i.test(raw) || n.includes('perfil')) &&
+    (n.includes('puesto') || n.includes('trabajo') || n.includes('cargo'));
+  if (!plausible) return null;
+
+  let pieces = raw
+    .split(
+      /\s+(?=(?:[Nn]\s*[°º.]?\s)|Puesto\s+de\s+trabajo\b|\bPerfil\b|\bDNI\b|Nombres\s+completos\b|MARCAR\b|PREOC\b|EVALUACIONES\b|Evaluaciones\b|CONDICIONALES\b|ANUAL\b|RETIRO\b|VISITA\b)/i
+    )
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (pieces.length >= 4) return pieces;
+
+  pieces = raw
+    .split(/\s{2,}/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return pieces.length >= 4 ? pieces : null;
+}
+
+function celdasEncabezadoCandidatasOcr(line: string, delim: string): string[] {
+  const raw = splitImportLine(line, delim).map((c) => c.trim());
+  if (raw.length === 1 && raw[0].length > 35) {
+    const exp = partirEncabezadoTablaEmoDesdeTextoPlano(raw[0]);
+    if (exp && exp.length >= 4) return exp;
+  }
+  return raw;
+}
+
+/**
+ * Fila de datos en una línea (OCR): N° … texto … DNI … nombre y marcas. Rellena hasta numCols.
+ */
+function partirFilaDatosTablaEmoPorDni(linea: string, numCols: number): string[] | null {
+  if (numCols < 4) return null;
+  const raw = linea.trim().replace(/\s+/g, ' ');
+  const m = raw.match(/^(\d{1,3})\s+(.+?)\s+(\d{7,9})\s+([\s\S]+)$/);
+  if (!m) return null;
+  const [, n0, mid, dni, tail] = m;
+  const base = [n0, mid.trim(), '', dni, tail.trim()];
+  while (base.length < numCols) base.push('');
+  return base.slice(0, numCols);
+}
+
+function celdasFilaDatosCandidatasOcr(line: string, delim: string, numCols: number): string[] {
+  let c = splitImportLine(line, delim).map((x) => x.trim());
+  /** Coma en «Apellido, Nombre» hace que `detectarDelimitador` elija ',' y rompa filas OCR de una sola línea. */
+  if (
+    numCols >= 5 &&
+    c.length < numCols &&
+    /\d{7,9}/.test(line) &&
+    (c.length === 1 || delim === ',')
+  ) {
+    c = [line.replace(/\r?\n/g, ' ').trim()];
+  }
+  if (c.length === 1 && numCols >= 4) {
+    const byDoble = c[0].split(/\s{2,}/).map((x) => x.trim()).filter(Boolean);
+    if (byDoble.length === numCols) return byDoble;
+    const byDni = partirFilaDatosTablaEmoPorDni(c[0], numCols);
+    if (byDni) return byDni;
+  }
+  return c;
+}
+
+const MIN_FILAS_SINTESIS_OCR_EMO = 4;
+
+function lineaPareceDisclaimerOcrEmo(line: string): boolean {
+  return /HOCHSCHILD|PROGRAMACION|PROGRAMACIÓN|VACUNACION|VACUNACIÓN|CARNET|ADMISION|ADMISIÓN|MUCHAS GRACIAS|MASCARILLA|CUMPLIMIENTO|NORMAS EMITIDAS|TRIPLE\s+PUE|KN\s*95|NUESTRO GOBIERNO|INSTALACIONES\s+PORTANDO|PD:\s*EN\s+CUMPLIMIENTO/i.test(
+    line
+  );
+}
+
+function extraerMejorBloqueDniOcr(line: string): { dni: string; start: number } | null {
+  const re = /\d{7,9}/g;
+  let best: { dni: string; start: number } | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const d = m[0];
+    if (/^(\d)\1{6,8}$/.test(d)) continue;
+    if (!best || d.length > best.dni.length) best = { dni: d, start: m.index };
+  }
+  return best;
+}
+
+/**
+ * Interpreta una línea de tabla EMO muy ruidosa (OCR de foto): columnas a menudo separadas por | y sin cabecera «DNI» legible.
+ */
+function parseLineaDatosTablaEmoDesdeOcrRuidoso(line: string): string[] | null {
+  const L = line.trim();
+  if (L.length < 15) return null;
+  if (lineaPareceDisclaimerOcrEmo(L)) return null;
+  if (!L.includes('|') && !/\bprueb/i.test(L) && !/\b(auxiliar|seguridad|almacenero|conductor|soldad|electric|manten)/i.test(L))
+    return null;
+  if (/^(EE|EJE|ES CE|salud)$/i.test(L) || (/^kE E/i.test(L) && L.length < 40)) return null;
+
+  const dniHit = extraerMejorBloqueDniOcr(L);
+  if (!dniHit) return null;
+
+  const { dni, start: di } = dniHit;
+  let after = L.slice(di + dni.length);
+  const cut = after.search(/[|]|«|\[ff|222Ñ|PT 2|\bE{3,}\b/i);
+  if (cut >= 0) after = after.slice(0, cut);
+  let nombre = after.replace(/^[\s=\-–—:.\[\]0O]+/i, '').replace(/\s+/g, ' ').trim();
+  if (nombre.length < 2) nombre = 'Sin nombre legible (OCR)';
+
+  let rowNum = '';
+  let mid = L.slice(0, di);
+  const rnStart = mid.match(/^[\s\[\(\|]*(\d{1,2})\s+/);
+  if (rnStart) {
+    const n = parseInt(rnStart[1], 10);
+    if (n >= 1 && n <= 99) {
+      rowNum = rnStart[1];
+      mid = mid.slice(rnStart[0].length);
+    }
+  }
+  mid = mid.trim();
+
+  let puesto = '';
+  let perfil = '';
+  const pipeIdx = mid.indexOf('|');
+  if (pipeIdx >= 0) {
+    puesto = mid.slice(0, pipeIdx).replace(/\s+/g, ' ').trim();
+    perfil = mid
+      .slice(pipeIdx + 1)
+      .replace(/\s+/g, ' ')
+      .replace(/[fF]$/g, '')
+      .trim();
+  } else {
+    const pm = mid.match(/^(.+?)\s+(prueb\w*|dos\s*palabras|perfil\s*invalid\w*|guebad|euebal|pubes|pwebai|peba\w*)\s*$/i);
+    if (pm) {
+      puesto = pm[1].trim();
+      perfil = pm[2].trim();
+    } else {
+      puesto = mid.replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  const preoc = /[x«✓]/i.test(L.slice(di)) ? 'x' : '';
+
+  return [rowNum, puesto, perfil, dni, nombre, preoc, '', '', '', ''];
+}
+
+/**
+ * Si el OCR no deja una fila de encabezado reconocible pero sí varias filas de datos tipo EMO (| + DNI),
+ * genera el mismo TSV que la plantilla Hochschild para reutilizar mapeo y parseo.
+ */
+export function sintetizarTsvEmoDesdeTextoOcrBarrido(texto: string): string | null {
+  const lines = texto.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const filas: string[][] = [];
+  for (const line of lines) {
+    const parsed = parseLineaDatosTablaEmoDesdeOcrRuidoso(line);
+    if (parsed) filas.push(parsed);
+  }
+  if (filas.length < MIN_FILAS_SINTESIS_OCR_EMO) return null;
+  const body = filas.map((cells) => cells.join('\t')).join('\n');
+  return `${HEADER_HOCHSCHILD}\n${body}`;
+}
+
 function celdaCoincideConKeywords(celdaNorm: string, keywords: string[]): boolean {
   const tokens = tokenizarEncabezado(celdaNorm);
   return keywords.some((kw) => {
@@ -335,7 +552,9 @@ function detectarColumnaTipoEmoLiteralPorFilas(
     let hits = 0;
     let total = 0;
     for (let r = filaInicioDatos; r < lineasNoVacias.length && total < 20; r++) {
-      let celdas = splitImportLine(lineasNoVacias[r].linea, delimitador).map((c) => c.trim());
+      let celdas = celdasFilaDatosCandidatasOcr(lineasNoVacias[r].linea, delimitador, numCols).map((c) =>
+        c.trim()
+      );
       if (colIndicesOrden && colIndicesOrden.length > 0) {
         celdas = colIndicesOrden.map((ix) => celdas[ix] ?? '');
       }
@@ -458,34 +677,42 @@ function puntuarFilaComoEncabezado(celdas: string[]): {
   let puntuacion = 0;
   celdas.forEach((celda, idx) => {
     const n = normalizarTexto(celda);
+    /** Varias etiquetas en la misma celda (OCR en una sola línea): no usar else-if. */
     if (encabezadoEsColumnaPerfilEmo(n)) {
       flags.hasPerfil = true;
       puntuacion += 2;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_NOMBRE)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_NOMBRE)) {
       if (mapa.nombre_completo === undefined) mapa.nombre_completo = idx;
       flags.hasNombre = true;
       puntuacion += 3;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_DNI)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_DNI)) {
       if (mapa.dni === undefined) mapa.dni = idx;
       flags.hasDni = true;
       puntuacion += 3;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_CARGO)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_CARGO)) {
       if (mapa.cargo === undefined) mapa.cargo = idx;
       flags.hasCargo = true;
       puntuacion += 1;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_AREA)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_AREA)) {
       if (mapa.area === undefined) mapa.area = idx;
       flags.hasArea = true;
       puntuacion += 1;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_EXAMEN)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_EXAMEN)) {
       columnasExamen.push(idx);
       flags.hasExamen = true;
       puntuacion += 1;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_PRECIO)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_PRECIO)) {
       columnasPrecio.push(idx);
       flags.hasPrecio = true;
       puntuacion += 1;
-    } else if (
+    }
+    if (
       celdaCoincideConKeywords(n, KEYWORDS_EMO_PREOC) ||
       celdaCoincideConKeywords(n, KEYWORDS_EMO_ANUAL) ||
       celdaCoincideConKeywords(n, KEYWORDS_EMO_RETIRO) ||
@@ -493,7 +720,8 @@ function puntuarFilaComoEncabezado(celdas: string[]): {
     ) {
       flags.hasEmoTipo = true;
       puntuacion += 2;
-    } else if (celdaCoincideConKeywords(n, KEYWORDS_EMO_TIPO_LITERAL)) {
+    }
+    if (celdaCoincideConKeywords(n, KEYWORDS_EMO_TIPO_LITERAL)) {
       flags.hasEmoTipoLiteral = true;
       puntuacion += 2;
     }
@@ -648,6 +876,80 @@ function resolverTextoPerfilEmoDesdeFila(celdas: string[], perfilCol: number): s
     if (/[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(t)) return t;
   }
   return esPosibleNumeroFilaCorrelativo(raw0) ? '' : raw0;
+}
+
+/**
+ * PDF/TSV a veces separa «prueba 1» en dos columnas o pega el «1» al DNI (más de 8 dígitos en la celda DNI).
+ * Solo aplica en modo EMO cuando el perfil ya tiene letras (nombre de perfil plausible).
+ * Usa las columnas **mapeadas** de Perfil y DNI: el orden en el archivo puede ser cualquiera (DNI–Perfil–Nombre, etc.).
+ *
+ * - Si la celda en la columna DNI mapeada tiene **más de 8** dígitos: el **primer** dígito se añade al perfil;
+ *   el resto es el DNI (p. ej. 1 + 93108353).
+ * - Si hay una columna **entre** Perfil y DNI con entero corto (1–4 dígitos), se concatena al perfil (caso «1» aparte).
+ * - Si Perfil y DNI son adyacentes y el corto está justo a la derecha del perfil, misma lógica (retrocompatibilidad).
+ */
+function corregirPerfilEmoColumnaSiguientePdf(
+  perfilNombre: string,
+  celdas: string[],
+  perfilCol: number,
+  dniCol: number | undefined
+): { perfilNombre: string; dniDigitosOverride: string | null } {
+  const base = normalizarNombrePerfilEmoImport(perfilNombre);
+  if (perfilCol < 0 || !base) {
+    return { perfilNombre: base, dniDigitosOverride: null };
+  }
+  if (!/[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(base)) {
+    return { perfilNombre: base, dniDigitosOverride: null };
+  }
+
+  let perfil = base;
+  const dniMapped = dniCol !== undefined && dniCol >= 0 ? dniCol : -1;
+
+  const appendCortoSiAplica = (val: string): boolean => {
+    const nextVal = normalizarNombrePerfilEmoImport(val);
+    if (!nextVal || !/^[0-9]{1,4}$/.test(nextVal)) return false;
+    const yaTerminaAsi = new RegExp(`(?:^|\\s)${nextVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(perfil);
+    if (yaTerminaAsi) return false;
+    perfil = normalizarNombrePerfilEmoImport(`${perfil} ${nextVal}`);
+    return true;
+  };
+
+  // 1) Celda DNI mapeada (cualquier posición respecto al perfil): >8 dígitos → repartir 1 + DNI.
+  if (dniMapped >= 0 && dniMapped < celdas.length) {
+    const raw = String(celdas[dniMapped] ?? '');
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length > 8) {
+      const rest = digits.slice(1);
+      const dniOk = extraerDni(rest);
+      if (dniOk) {
+        return {
+          perfilNombre: normalizarNombrePerfilEmoImport(`${perfil} ${digits[0]}`),
+          dniDigitosOverride: dniOk,
+        };
+      }
+    }
+  }
+
+  // 2) Columnas estrictamente entre índice de Perfil e índice de DNI: «1» suelto entre ambas.
+  if (dniMapped >= 0 && dniMapped !== perfilCol) {
+    const lo = Math.min(perfilCol, dniMapped);
+    const hi = Math.max(perfilCol, dniMapped);
+    for (let j = lo + 1; j < hi; j++) {
+      if (appendCortoSiAplica(celdas[j] ?? '')) {
+        return { perfilNombre: perfil, dniDigitosOverride: null };
+      }
+    }
+  }
+
+  // 3) Inmediatamente a la derecha del perfil (si no era ya la celda DNI analizada arriba como entero corto).
+  const nextIdx = perfilCol + 1;
+  if (nextIdx < celdas.length && nextIdx !== dniMapped) {
+    if (appendCortoSiAplica(celdas[nextIdx] ?? '')) {
+      return { perfilNombre: perfil, dniDigitosOverride: null };
+    }
+  }
+
+  return { perfilNombre: perfil, dniDigitosOverride: null };
 }
 
 /** Extrae solo dígitos para DNI (7-9 dígitos) */
@@ -818,11 +1120,14 @@ function valoresIgualesEnFilasDatos(
   delimitador: string,
   prevIdx: number,
   j: number,
+  numColsEncabezado: number,
   maxFilasARevisar = 2000
 ): boolean {
   let usadas = 0;
   for (let r = filaInicioDatos; r < lineasNoVacias.length && usadas < maxFilasARevisar; r++) {
-    const celdas = splitImportLine(lineasNoVacias[r].linea, delimitador).map((c) => c.trim());
+    const celdas = celdasFilaDatosCandidatasOcr(lineasNoVacias[r].linea, delimitador, numColsEncabezado).map((c) =>
+      c.trim()
+    );
     if (pareceFilaDisclaimerImport(celdas)) continue;
     if (celdas.every((c) => !c.trim())) continue;
     const a = (celdas[prevIdx] ?? '').trim();
@@ -854,7 +1159,7 @@ function indicesColumnasTrasColapsarRedundantes(
       mantenidos.push(j);
       continue;
     }
-    if (!valoresIgualesEnFilasDatos(lineasNoVacias, filaInicioDatos, delimitador, prev, j)) {
+    if (!valoresIgualesEnFilasDatos(lineasNoVacias, filaInicioDatos, delimitador, prev, j, n)) {
       mantenidos.push(j);
       continue;
     }
@@ -1004,15 +1309,19 @@ export function validarMapeoParaImportacion(mapeo: Record<number, CampoMapeo>, n
 /**
  * Vista previa: encabezados detectados, muestras y sugerencia de mapeo por columna (encabezado + datos de ejemplo).
  */
-export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImportacion {
-  const contenidoNorm = normalizePdfTextoEmbebidoParaImportacion(
-    (contenido || '').replace(/^\uFEFF/, '').trim()
-  );
+export function crearVistaPreviaImportacion(
+  contenido: string,
+  opciones?: CrearVistaPreviaImportacionOpciones
+): VistaPreviaImportacion {
+  const raw = (contenido || '').replace(/^\uFEFF/, '').trim();
+  const contenidoNorm = opciones?.contenidoPdfYaNormalizado
+    ? raw
+    : normalizePdfTextoEmbebidoParaImportacion(raw);
   const lineas = contenidoNorm
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
-    .map((l) => l.trim());
+    .map((l) => normalizarLineaTextoImportacion(l));
 
   const lineasNoVacias = lineas
     .map((l, i) => ({ linea: l, index: i }))
@@ -1040,13 +1349,17 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
 
     for (let i = 0; i < Math.min(lineasNoVacias.length, MAX_FILAS_BUSCAR_ENCABEZADO); i++) {
       const { linea } = lineasNoVacias[i];
-      const celdas = splitImportLine(linea, delimitador).map((c) => c.trim());
-      if (pareceFilaDisclaimerImport(celdas)) continue;
+      const celdasRaw = splitImportLine(linea, delimitador).map((c) => c.trim());
+      if (pareceFilaDisclaimerImport(celdasRaw)) continue;
+      const celdas = celdasEncabezadoCandidatasOcr(linea, delimitador);
 
       let emoSubcabeceraOk = false;
       if (i + 1 < lineasNoVacias.length) {
-        const nextCeldas = splitImportLine(lineasNoVacias[i + 1].linea, delimitador).map((c) => c.trim());
-        emoSubcabeceraOk = filaPareceSubcabeceraEmo(nextCeldas);
+        const nextRaw = splitImportLine(lineasNoVacias[i + 1].linea, delimitador).map((c) => c.trim());
+        const nextExp = celdasEncabezadoCandidatasOcr(lineasNoVacias[i + 1].linea, delimitador);
+        emoSubcabeceraOk =
+          filaPareceSubcabeceraEmo(nextRaw) ||
+          (nextExp.length > nextRaw.length && filaPareceSubcabeceraEmo(nextExp));
       }
 
       const { puntuacion, flags } = puntuarFilaComoEncabezado(celdas);
@@ -1115,6 +1428,16 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
     };
   }
   if (!hallado) {
+    if (!opciones?.omitirSintesisOcrBarrido) {
+      const synth = sintetizarTsvEmoDesdeTextoOcrBarrido(contenidoNorm);
+      if (synth) {
+        return crearVistaPreviaImportacion(synth, {
+          ...opciones,
+          contenidoPdfYaNormalizado: true,
+          omitirSintesisOcrBarrido: true,
+        });
+      }
+    }
     return {
       ok: false,
       mensaje:
@@ -1125,13 +1448,20 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
   const { mejorFlags, filaEncabezadoIndex, mejorEmoSubcabeceraSiguiente } = hallado;
 
   const headerLine = lineasNoVacias[filaEncabezadoIndex]?.linea ?? '';
-  let encabezados = splitImportLine(headerLine, delimitador).map((c) => c.trim());
+  let encabezados = celdasEncabezadoCandidatasOcr(headerLine, delimitador).map((c) => c.trim());
   let fusionarEncabezadoConSiguiente = false;
   const siguienteIdx = filaEncabezadoIndex + 1;
   if (siguienteIdx < lineasNoVacias.length) {
-    const celdas2 = splitImportLine(lineasNoVacias[siguienteIdx].linea, delimitador).map((c) => c.trim());
-    if (filaPareceSubcabeceraEmo(celdas2)) {
-      encabezados = fusionarEncabezadoDosFilas(encabezados, celdas2);
+    const linea2 = lineasNoVacias[siguienteIdx].linea;
+    const celdas2raw = splitImportLine(linea2, delimitador).map((c) => c.trim());
+    const celdas2exp = celdasEncabezadoCandidatasOcr(linea2, delimitador);
+    const celdas2Fusion = filaPareceSubcabeceraEmo(celdas2raw)
+      ? celdas2raw
+      : filaPareceSubcabeceraEmo(celdas2exp)
+        ? celdas2exp
+        : null;
+    if (celdas2Fusion) {
+      encabezados = fusionarEncabezadoDosFilas(encabezados, celdas2Fusion);
       fusionarEncabezadoConSiguiente = true;
     }
   }
@@ -1141,8 +1471,10 @@ export function crearVistaPreviaImportacion(contenido: string): VistaPreviaImpor
   const maxMuestras = 5;
   const filaInicioDatos = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
   for (let r = filaInicioDatos; r < lineasNoVacias.length && muestras.length < maxMuestras; r++) {
-    const celdas = splitImportLine(lineasNoVacias[r].linea, delimitador).map((c) => c.trim());
-    if (pareceFilaDisclaimerImport(celdas)) continue;
+    const lineaR = lineasNoVacias[r].linea;
+    const celdasRaw = splitImportLine(lineaR, delimitador).map((c) => c.trim());
+    if (pareceFilaDisclaimerImport(celdasRaw)) continue;
+    const celdas = celdasFilaDatosCandidatasOcr(lineaR, delimitador, numColsOrig).map((c) => c.trim());
     if (celdas.every((c) => !c.trim())) continue;
     const fila: string[] = [];
     for (let j = 0; j < numColsOrig; j++) fila.push(celdas[j] ?? '');
@@ -1194,14 +1526,15 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
   const mensajes: string[] = [];
   let empleados: EmpleadoParseado[] = [];
 
-  const contenidoNorm = normalizePdfTextoEmbebidoParaImportacion(
-    (contenido || '').replace(/^\uFEFF/, '').trim()
-  );
+  const rawIn = (contenido || '').replace(/^\uFEFF/, '').trim();
+  const contenidoNorm = opciones?.contenidoPdfYaNormalizado
+    ? rawIn
+    : normalizePdfTextoEmbebidoParaImportacion(rawIn);
   const lineas = contenidoNorm
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
-    .map((l) => l.trim());
+    .map((l) => normalizarLineaTextoImportacion(l));
 
   const lineasNoVacias = lineas
     .map((l, i) => ({ linea: l, index: i }))
@@ -1220,6 +1553,16 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     lineasNoVacias,
     detectarDelimitador(lineasNoVacias.map((x) => x.linea))
   );
+  /** TSV Hochschild (PDF): nombres llevan comas; `detectarDelimitador` suele elegir ',' y desarma columnas. */
+  const primeraLinea = lineasNoVacias[0]?.linea ?? '';
+  if (
+    lineaPareceEncabezadoHochschildSintetico(primeraLinea) ||
+    (primeraLinea.includes('\t') &&
+      /\tPerfil\t/i.test(primeraLinea) &&
+      /\tDNI\t/i.test(primeraLinea))
+  ) {
+    delimitador = '\t';
+  }
   const MAX_FILAS_BUSCAR_ENCABEZADO = 40;
   let mejorPuntuacion = 0;
   let mejorMapa: Partial<Record<ColumnaTipo, number>> = {};
@@ -1260,12 +1603,19 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     filaEncabezadoGlobal = lineasNoVacias[filaEncabezadoIndex]?.index ?? 0;
     fusionarEncabezadoConSiguiente = opciones.fusionarEncabezadoConSiguiente ?? false;
     const headerLine = lineasNoVacias[filaEncabezadoIndex]?.linea ?? '';
-    let headerCeldas = splitImportLine(headerLine, delimitador).map((c) => c.trim());
+    let headerCeldas = celdasEncabezadoCandidatasOcr(headerLine, delimitador).map((c) => c.trim());
     const siguienteIdx = filaEncabezadoIndex + 1;
     if (fusionarEncabezadoConSiguiente && siguienteIdx < lineasNoVacias.length) {
-      const celdas2 = splitImportLine(lineasNoVacias[siguienteIdx].linea, delimitador).map((c) => c.trim());
-      if (filaPareceSubcabeceraEmo(celdas2)) {
-        headerCeldas = fusionarEncabezadoDosFilas(headerCeldas, celdas2);
+      const linea2m = lineasNoVacias[siguienteIdx].linea;
+      const c2raw = splitImportLine(linea2m, delimitador).map((c) => c.trim());
+      const c2exp = celdasEncabezadoCandidatasOcr(linea2m, delimitador);
+      const c2fus = filaPareceSubcabeceraEmo(c2raw)
+        ? c2raw
+        : filaPareceSubcabeceraEmo(c2exp)
+          ? c2exp
+          : null;
+      if (c2fus) {
+        headerCeldas = fusionarEncabezadoDosFilas(headerCeldas, c2fus);
       } else {
         fusionarEncabezadoConSiguiente = false;
       }
@@ -1337,13 +1687,18 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
       mejorEmoSubcabeceraSiguiente = false;
       for (let i = 0; i < Math.min(lineasNoVacias.length, MAX_FILAS_BUSCAR_ENCABEZADO); i++) {
         const { linea, index } = lineasNoVacias[i];
-        const celdas = splitImportLine(linea, d).map((c) => c.trim());
-        if (pareceFilaDisclaimerImport(celdas)) continue;
+        const celdasRaw = splitImportLine(linea, d).map((c) => c.trim());
+        if (pareceFilaDisclaimerImport(celdasRaw)) continue;
+        const celdas = celdasEncabezadoCandidatasOcr(linea, d);
 
         let emoSubcabeceraOk = false;
         if (i + 1 < lineasNoVacias.length) {
-          const nextCeldas = splitImportLine(lineasNoVacias[i + 1].linea, d).map((c) => c.trim());
-          emoSubcabeceraOk = filaPareceSubcabeceraEmo(nextCeldas);
+          const ln1 = lineasNoVacias[i + 1].linea;
+          const nextRaw = splitImportLine(ln1, d).map((c) => c.trim());
+          const nextExp = celdasEncabezadoCandidatasOcr(ln1, d);
+          emoSubcabeceraOk =
+            filaPareceSubcabeceraEmo(nextRaw) ||
+            (nextExp.length > nextRaw.length && filaPareceSubcabeceraEmo(nextExp));
         }
 
         const { puntuacion, mapa, columnasExamen, columnasPrecio, flags } = puntuarFilaComoEncabezado(celdas);
@@ -1420,6 +1775,16 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     }
 
     if (mejorPuntuacion < 5 || !encabezadoTablaValido) {
+      if (!opciones?.omitirSintesisOcrBarrido) {
+        const synth = sintetizarTsvEmoDesdeTextoOcrBarrido(contenidoNorm);
+        if (synth) {
+          return parseEmpleadosFile(synth, {
+            ...opciones,
+            contenidoPdfYaNormalizado: true,
+            omitirSintesisOcrBarrido: true,
+          });
+        }
+      }
       mensajes.push(
         'El archivo no parece contener un listado de empleados para pedidos médicos. Verifique que incluya columnas como Nombre/Empleado y (DNI/Documento o Cargo o Área, o formato EMO con Perfil y tipos PREOC/Anual).'
       );
@@ -1432,12 +1797,19 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     }
 
     const headerLine = lineasNoVacias[filaEncabezadoIndex]?.linea ?? '';
-    let headerCeldas = splitImportLine(headerLine, delimitador).map((c) => c.trim());
+    let headerCeldas = celdasEncabezadoCandidatasOcr(headerLine, delimitador).map((c) => c.trim());
     const siguienteIdx = filaEncabezadoIndex + 1;
     if (siguienteIdx < lineasNoVacias.length) {
-      const celdas2 = splitImportLine(lineasNoVacias[siguienteIdx].linea, delimitador).map((c) => c.trim());
-      if (filaPareceSubcabeceraEmo(celdas2)) {
-        headerCeldas = fusionarEncabezadoDosFilas(headerCeldas, celdas2);
+      const linea2a = lineasNoVacias[siguienteIdx].linea;
+      const c2rawA = splitImportLine(linea2a, delimitador).map((c) => c.trim());
+      const c2expA = celdasEncabezadoCandidatasOcr(linea2a, delimitador);
+      const c2fusA = filaPareceSubcabeceraEmo(c2rawA)
+        ? c2rawA
+        : filaPareceSubcabeceraEmo(c2expA)
+          ? c2expA
+          : null;
+      if (c2fusA) {
+        headerCeldas = fusionarEncabezadoDosFilas(headerCeldas, c2fusA);
         fusionarEncabezadoConSiguiente = true;
       }
     }
@@ -1649,7 +2021,7 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
 
   for (let i = filaInicioDatos; i < lineasNoVacias.length; i++) {
     const linea = lineasNoVacias[i].linea;
-    let celdas = splitImportLine(linea, delimitador).map((c) => c.trim());
+    let celdas = celdasFilaDatosCandidatasOcr(linea, delimitador, numColumnasEsperadas).map((c) => c.trim());
     if (colIndicesOrden && colIndicesOrden.length > 0) {
       celdas = colIndicesOrden.map((ix) => celdas[ix] ?? '');
     }
@@ -1695,6 +2067,17 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
         }
       }
     }
+
+    let perfilNombreEmoFinal = '';
+    if (modoEmo && perfilNombreCol >= 0) {
+      const pn0 = resolverTextoPerfilEmoDesdeFila(celdas, perfilNombreCol);
+      const adj = corregirPerfilEmoColumnaSiguientePdf(pn0, celdas, perfilNombreCol, mejorMapa.dni);
+      perfilNombreEmoFinal = adj.perfilNombre;
+      if (adj.dniDigitosOverride) {
+        dni = adj.dniDigitosOverride;
+      }
+    }
+
     const nombre = (nombreRaw || '').trim() || 'Sin nombre';
     const cargo = (cargoRaw || '').trim() || undefined;
     const area = (areaRaw || '').trim() || undefined;
@@ -1709,8 +2092,7 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
       filasSinDni++;
       if (nombre !== 'Sin nombre') {
         if (modoEmo) {
-          const perfilNombre =
-            perfilNombreCol >= 0 ? resolverTextoPerfilEmoDesdeFila(celdas, perfilNombreCol) : '';
+          const perfilNombre = perfilNombreEmoFinal;
           const tiposMarcadosCols = listarTiposEmoMarcadosEnColumnas(celdas, emoCols);
           const emoMultiplesMarcas = tiposMarcadosCols.length > 1;
           const emoSeleccionada = resolverTipoEmoUnificado(celdas);
@@ -1749,8 +2131,7 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
       continue;
     }
     if (modoEmo) {
-      const perfilNombre =
-        perfilNombreCol >= 0 ? resolverTextoPerfilEmoDesdeFila(celdas, perfilNombreCol) : '';
+      const perfilNombre = perfilNombreEmoFinal;
       const tiposMarcadosCols = listarTiposEmoMarcadosEnColumnas(celdas, emoCols);
       const emoMultiplesMarcas = tiposMarcadosCols.length > 1;
       const emoSeleccionada = resolverTipoEmoUnificado(celdas);

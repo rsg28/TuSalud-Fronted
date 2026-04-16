@@ -1,14 +1,16 @@
-import React, { useEffect, useMemo, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   Alert,
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { ThemedText } from '@/components/themed-text';
@@ -17,6 +19,10 @@ import { useThemeColor } from '@/hooks/use-theme-color';
 import { useUser } from '@/contexts/UserContext';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { useEmoPerfiles, type EmoPerfilConExamenes, type EmoTipo } from '@/hooks/useEmoPerfiles';
+import { api } from '@/services/api';
+import { storage } from '@/services/storage';
+import { readExcelAllSheetsForConsole } from '@/components/ventas/VentasPedidos';
+import { logTablaCeldasEnConsola } from '@/utils/pdfTablasConsole';
 
 const TIPOS_EMO: EmoTipo[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA'];
 
@@ -28,7 +34,8 @@ export default function EmoPerfilesScreen() {
   const isDesktop = useIsDesktop();
   const primaryColor = useThemeColor({}, 'primary');
 
-  const { isManager } = useUser();
+  const { isManager, isVendedor } = useUser();
+  const puedeEmoPerfiles = isManager || isVendedor;
   const { listarPerfilesFiltrados, crearPerfil, eliminarPerfil } = useEmoPerfiles();
 
   const [loading, setLoading] = useState(false);
@@ -51,6 +58,7 @@ export default function EmoPerfilesScreen() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<null | { id: number; nombre: string }>(null);
   const [loadingDelete, setLoadingDelete] = useState(false);
+  const [cargandoArchivo, setCargandoArchivo] = useState(false);
 
   const fetchPerfiles = async (opts?: { search?: string; tipo?: EmoTipo }) => {
     setLoading(true);
@@ -66,18 +74,100 @@ export default function EmoPerfilesScreen() {
 
   // Primer fetch (y cuando cambia el tipo). Sin consultar mientras se escribe.
   useEffect(() => {
-    if (!isManager) return;
+    if (!puedeEmoPerfiles) return;
     fetchPerfiles({ search: searchActive });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isManager, tipoFiltro]);
+  }, [puedeEmoPerfiles, tipoFiltro]);
 
-  if (!isManager) {
+  const handleSubirArchivoPerfil = useCallback(async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: [
+          'application/pdf',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-excel',
+        ],
+        copyToCacheDirectory: true,
+        base64: false,
+      });
+      if (result.canceled) return;
+
+      const asset = result.assets[0];
+      const nombre = (asset.name || '').toLowerCase();
+      const mime = (asset.mimeType || '').toLowerCase();
+      const esPdf = mime === 'application/pdf' || /\.pdf$/i.test(nombre);
+      const esExcel =
+        mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+        mime === 'application/vnd.ms-excel' ||
+        /\.(xlsx|xls)$/i.test(nombre);
+
+      if (!esPdf && !esExcel) {
+        console.log('[EmoPerfiles] Formato no soportado:', { nombre: asset.name, mime: asset.mimeType });
+        return;
+      }
+
+      setCargandoArchivo(true);
+
+      if (esPdf) {
+        const token = await storage.getToken();
+        if (!token) {
+          console.log('[EmoPerfiles] No hay token de sesión para leer PDF en servidor.');
+          return;
+        }
+
+        const res = await api.importPdfPerfilTablas(
+          {
+            uri: asset.uri,
+            name: asset.name,
+            file: Platform.OS === 'web' ? (asset.file ?? null) : null,
+            mimeType: asset.mimeType ?? 'application/pdf',
+          },
+          token
+        );
+
+        console.group(`[EmoPerfiles] PDF (tablas): ${asset.name ?? '(sin nombre)'}`);
+        console.log('Meta:', { numpages: res.numpages, tablas: res.tables?.length ?? 0 });
+        (res.tables || []).forEach((t) => {
+          console.group(`Tabla ${t.id}: ${t.nombre} (${t.filas}×${t.columnas})`);
+          logTablaCeldasEnConsola(t.celdas, 'Vista en rejilla (columnas = col 1, col 2, …):');
+          console.groupEnd();
+        });
+        console.groupEnd();
+        return;
+      }
+
+      const sheets = await readExcelAllSheetsForConsole(asset);
+      console.group(`[EmoPerfiles] Excel leído: ${asset.name ?? '(sin nombre)'}`);
+      console.log('Resumen:', {
+        totalSheets: sheets.length,
+        sheetNames: sheets.map((s) => s.sheetName),
+      });
+      for (const sheet of sheets) {
+        console.group(`Hoja: ${sheet.sheetName}`);
+        console.log('Encabezados:', sheet.headers);
+        console.log('Secciones tabla:', sheet.tableSections);
+        if (sheet.parsedSubTables?.length) {
+          sheet.parsedSubTables.forEach((t, idx) => {
+            console.log(`Subtabla ${idx + 1}:`, t.label, t.columnNames, t.dataRows);
+          });
+        }
+        console.groupEnd();
+      }
+      console.groupEnd();
+    } catch (e: any) {
+      console.error('[EmoPerfiles] Error al leer archivo:', e?.message ?? e);
+    } finally {
+      setCargandoArchivo(false);
+    }
+  }, []);
+
+  if (!puedeEmoPerfiles) {
     return (
       <TuSaludScreenShell title="Perfiles EMO" onBack={() => router.back()} maxContentWidth={900}>
         <View style={[styles.card, { borderColor: '#e5e7eb' }]}>
           <ThemedText style={styles.cardTitle}>Acceso restringido</ThemedText>
           <ThemedText style={{ opacity: 0.8, marginTop: 6 }}>
-            Solo el manager puede administrar perfiles EMO.
+            Solo personal interno (manager o vendedor) puede administrar perfiles EMO.
           </ThemedText>
         </View>
       </TuSaludScreenShell>
@@ -188,13 +278,36 @@ export default function EmoPerfilesScreen() {
     </TouchableOpacity>
   );
 
+  const uploadButton = (
+    <TouchableOpacity
+      style={[styles.secondaryHeaderBtn, { borderColor: primaryColor + '40' }]}
+      onPress={handleSubirArchivoPerfil}
+      disabled={cargandoArchivo}
+      activeOpacity={0.85}
+    >
+      {cargandoArchivo ? (
+        <ActivityIndicator size="small" color={primaryColor} />
+      ) : (
+        <Ionicons name="cloud-upload-outline" size={18} color={primaryColor} />
+      )}
+      <ThemedText style={[styles.secondaryHeaderBtnText, { color: primaryColor }]}>Archivo</ThemedText>
+    </TouchableOpacity>
+  );
+
+  const headerRight = (
+    <View style={styles.headerRightRow}>
+      {uploadButton}
+      {addButton}
+    </View>
+  );
+
   return (
     <>
       <TuSaludScreenShell
         title="Perfiles EMO"
         onBack={() => router.back()}
         maxContentWidth={900}
-        headerRight={addButton}
+        headerRight={headerRight}
         contentContainerStyle={styles.shellContent}
         showsVerticalScrollIndicator={false}
       >
@@ -720,6 +833,19 @@ const styles = StyleSheet.create({
   iconBtnDelete: {
     backgroundColor: '#fff5f5',
   },
+
+  headerRightRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  secondaryHeaderBtn: {
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    backgroundColor: '#fff',
+  },
+  secondaryHeaderBtnText: { fontWeight: '700', fontSize: 13 },
 
   primaryBtn: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', gap: 8, alignItems: 'center' },
   primaryBtnText: { color: '#fff', fontWeight: '700', marginLeft: 6 },

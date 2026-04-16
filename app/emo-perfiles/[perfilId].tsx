@@ -33,7 +33,8 @@ type ExamenDraft = EmoPerfilExamen;
 export default function EmoPerfilEditarScreen() {
   const primaryColor = useThemeColor({}, 'primary');
   const isDesktop = useIsDesktop();
-  const { isManager } = useUser();
+  const { isManager, isVendedor } = useUser();
+  const puedeEmoPerfiles = isManager || isVendedor;
 
   const params = useLocalSearchParams<{ perfilId?: string; tipo?: string }>();
   const perfilId = params.perfilId ? parseInt(String(params.perfilId), 10) : NaN;
@@ -65,7 +66,7 @@ export default function EmoPerfilEditarScreen() {
   }, [sedeId, sedes]);
 
   useEffect(() => {
-    if (!isManager) return;
+    if (!puedeEmoPerfiles) return;
     (async () => {
       setLoadingSedes(true);
       try {
@@ -78,10 +79,10 @@ export default function EmoPerfilEditarScreen() {
         setLoadingSedes(false);
       }
     })();
-  }, [isManager, listarSedes]);
+  }, [puedeEmoPerfiles, listarSedes]);
 
   useEffect(() => {
-    if (!isManager) return;
+    if (!puedeEmoPerfiles) return;
     if (!Number.isInteger(perfilId) || perfilId <= 0) return;
 
     (async () => {
@@ -96,7 +97,7 @@ export default function EmoPerfilEditarScreen() {
         setLoadingMapeo(false);
       }
     })();
-  }, [isManager, perfilId, tipoSeleccionado, obtenerExamenesPorTipo]);
+  }, [puedeEmoPerfiles, perfilId, tipoSeleccionado, obtenerExamenesPorTipo]);
 
   const addExamenDraft = (ex: ExamenDraft) => {
     setDraftExamenes((prev) => {
@@ -189,12 +190,14 @@ export default function EmoPerfilEditarScreen() {
     </TouchableOpacity>
   );
 
-  if (!isManager) {
+  if (!puedeEmoPerfiles) {
     return (
       <TuSaludScreenShell title="Editar perfil EMO" onBack={() => router.back()} maxContentWidth={980}>
         <View style={{ marginBottom: 6 }}>
           <ThemedText style={{ marginBottom: 6 }}>Acceso restringido</ThemedText>
-          <ThemedText style={{ opacity: 0.8 }}>Solo el manager puede editar perfiles EMO.</ThemedText>
+          <ThemedText style={{ opacity: 0.8 }}>
+            Solo personal interno (manager o vendedor) puede editar perfiles EMO.
+          </ThemedText>
         </View>
       </TuSaludScreenShell>
     );

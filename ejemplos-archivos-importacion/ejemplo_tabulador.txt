@@ -1,4 +1,0 @@
-DNI	Nombre completo	Cargo	Área	Examen
-12345678	Elena Díaz Castro	Supervisora	Calidad	Hemograma completo
-12345679	Roberto Silva Paredes	Operario	Producción	Perfil lipídico
-12345680	Carmen Ruiz Vega	Analista	Administración	Glucosa
