@@ -1597,6 +1597,19 @@ export async function resolverPerfilesProtocoloCotizacion(
           elegido = await resolverTexto(ex.evaluacion_origen);
         }
       }
+      // Fallback 2: la celda trae varios estudios concatenados (p. ej.
+      // "Triaje, Antecedentes ocupacionales y Evaluación clínica"). Quitar
+      // muletillas tipo "Incluye:" / "Nota:" y partir por coma o " y "; al
+      // tomar el primer fragmento >= 4 chars solemos quedarnos con el
+      // estudio canónico que ya está en el catálogo.
+      if (!elegido) {
+        const fragmentos = fragmentarCeldaCompuesta(ex.texto_origen);
+        for (const frag of fragmentos) {
+          if (frag === ex.texto_origen) continue;
+          const cand = await resolverTexto(frag);
+          if (cand) { elegido = cand; break; }
+        }
+      }
       if (elegido) {
         const precioCat = Number(elegido.precio) || 0;
         // Si el archivo trae precio explícito y el catálogo no, usamos el del archivo
@@ -1641,4 +1654,54 @@ export async function resolverPerfilesProtocoloCotizacion(
   }
 
   return { perfiles: out, textosNoEncontrados: [...noEncontrados] };
+}
+
+/**
+ * Cuando una celda del protocolo concatena varios estudios — patrón habitual
+ * en columnas tipo "Especificación" — devuelve los fragmentos individuales
+ * en orden, listos para reintentar la resolución uno por uno.
+ *
+ * Reglas:
+ * - Quita muletillas iniciales como "Incluye:" o "Nota:".
+ * - Corta por las separaciones más probables: punto y coma, " y " (con
+ *   espacios), coma cuando va seguida de palabra que parece nuevo estudio
+ *   (mayúscula al inicio de la siguiente palabra de >=4 letras).
+ * - Conservador: si el resultado son fragmentos de menos de 4 chars o solo
+ *   queda 1 fragmento idéntico al original, devuelve un array vacío para
+ *   no añadir consultas inútiles.
+ */
+function fragmentarCeldaCompuesta(texto: string): string[] {
+  const base = (texto ?? '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .trim();
+  if (!base) return [];
+  const limpio = base
+    .replace(/^\s*(incluye|nota|obs|observaci[oó]n|condicional|condicionada)\s*[:\-–]\s*/i, '')
+    .replace(/\s*\(.*?\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (limpio.length < 4) return [];
+  const partes = limpio
+    .split(/\s*[;]\s*|\s+y\s+|\s+e\s+|\s*[/]\s*|,\s*(?=[A-ZÁÉÍÓÚÑ])/)
+    .map((s) => s.trim())
+    // Cada fragmento útil debe tener ≥2 palabras O una palabra larga (≥7 chars).
+    // Así "Grupo sanguineo y factor" → ["Grupo sanguineo"] (descarta "factor"
+    // suelto, demasiado genérico) pero "Audiometría y Otoscopía" → ambas.
+    .filter((s) => {
+      if (s.length < 4) return false;
+      const palabras = s.split(/\s+/).filter(Boolean);
+      if (palabras.length >= 2) return true;
+      return palabras[0]!.length >= 7;
+    });
+  if (partes.length <= 1) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of partes) {
+    const k = p.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(p);
+  }
+  return out;
 }

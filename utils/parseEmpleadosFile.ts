@@ -53,6 +53,183 @@ export function normalizarParaComparacion(s: string): string {
   return palabras.join(' ');
 }
 
+const NORMALIZE_MAP_EXAMEN_IMPORT: Record<string, string> = {
+  á: 'a', é: 'e', í: 'i', ó: 'o', ú: 'u', ñ: 'n',
+  Á: 'a', É: 'e', Í: 'i', Ó: 'o', Ú: 'u', Ñ: 'n',
+};
+
+/**
+ * Normaliza un nombre de examen para importación vs catálogo (sin reordenar palabras).
+ * Así "Triaje (peso, talla, IMC, …)" puede coincidir con "Triaje" en la base, a diferencia
+ * de `normalizarParaComparacion` que ordena alfabéticamente las palabras.
+ */
+export function normalizarTextoExamenImport(s: string): string {
+  let t = (s || '').replace(/\u00a0/g, ' ').replace(/[\u200b-\u200d\ufeff]/g, '');
+  t = t.replace(/[^\wáéíóúñÁÉÍÓÚÑ\s]/g, ' ');
+  t = t.replace(/\s+/g, ' ').trim();
+  t = t.toLowerCase();
+  for (const [k, v] of Object.entries(NORMALIZE_MAP_EXAMEN_IMPORT)) {
+    t = t.split(k).join(v);
+  }
+  return t;
+}
+
+function nucleoAntesParentesisExamen(s: string): string {
+  return (s || '').split('(')[0]!.replace(/\u00a0/g, ' ').trim();
+}
+
+/**
+ * Diccionario de sinónimos/abreviaturas comunes en protocolos peruanos.
+ * Cada entrada se aplica en ambos sentidos: si en el texto aparece la
+ * forma corta, se le añade la larga (y viceversa) antes de comparar.
+ * No reemplaza palabras; las concatena con espacio para que el matcher
+ * por overlap encuentre alguna en común sin perder las originales.
+ */
+const SINONIMOS_EXAMEN_IMPORT: Array<[string, string]> = [
+  ['rx', 'radiografia'],
+  ['rxs', 'radiografia'],
+  ['rayos x', 'radiografia'],
+  ['ekg', 'electrocardiograma'],
+  ['ecg', 'electrocardiograma'],
+  ['bk', 'bk esputo'],
+  ['oit', 'oit'],
+  ['rm', 'rm'],
+  ['pa', 'postero anterior'],
+  ['p a', 'postero anterior'],
+  ['vih', 'hiv'],
+  ['hbv', 'hepatitis b'],
+  ['vhb', 'hepatitis b'],
+  ['hcv', 'hepatitis c'],
+  ['vhc', 'hepatitis c'],
+  ['ag', 'antigeno'],
+  ['glicemia', 'glucosa'],
+  ['hba1c', 'hemoglobina glicosilada'],
+  ['triglicerido', 'trigliceridos'],
+  ['triglicéridos', 'trigliceridos'],
+  ['triaje', 'triaje peso talla imc'],
+  ['epwoth', 'epworth'],
+  ['osea', 'oseas'],
+  ['aerea', 'aereas'],
+  ['t hcg', 'b hcg hcg embarazo'],
+  ['hcg', 'embarazo'],
+];
+
+const STOPWORDS_EXAMEN_IMPORT = new Set([
+  'de','del','la','el','los','las','en','y','o','con','sin','para','por','que',
+  'un','una','al','solo','tipo','rm','mas','etc','vs','a','d','sk','si','no',
+  'al','su','ya','ser','sea','este','esta','estos','estas','muy','mas','solo',
+  'sobre','segun','según','desde','hasta','entre','ante','tras','este','esta',
+  'incluye','nota','y','o','u','e','condicional','condicionada',
+]);
+
+/** Expande un texto añadiendo sinónimos al final (sin reemplazar nada). */
+function expandirSinonimosExamenImport(s: string): string {
+  const base = normalizarTextoExamenImport(s);
+  if (!base) return base;
+  const tokens = base.split(/\s+/);
+  const tokenSet = new Set(tokens);
+  const extras: string[] = [];
+  for (const [a, b] of SINONIMOS_EXAMEN_IMPORT) {
+    const aTok = a.split(/\s+/);
+    const bTok = b.split(/\s+/);
+    const tieneA = aTok.every((t) => tokenSet.has(t));
+    const tieneB = bTok.every((t) => tokenSet.has(t));
+    if (tieneA && !tieneB) extras.push(b);
+    if (tieneB && !tieneA) extras.push(a);
+  }
+  return extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
+}
+
+/** Tokens "significativos" de un texto (≥3 chars, sin stopwords, sin números cortos). */
+export function tokensExamenImport(s: string): string[] {
+  const expand = expandirSinonimosExamenImport(s);
+  const out = new Set<string>();
+  for (const tok of expand.split(/\s+/)) {
+    if (tok.length < 3) continue;
+    if (STOPWORDS_EXAMEN_IMPORT.has(tok)) continue;
+    out.add(tok);
+  }
+  return [...out];
+}
+
+/**
+ * Score de afinidad 0..1 entre el texto del archivo y `nombre` del catálogo.
+ * Estrategia: número de tokens significativos del nombre BD que aparecen en
+ * los tokens del archivo, dividido por el total de tokens del nombre BD.
+ * Hace al revés también y devuelve el máximo (cualquier dirección sirve).
+ */
+export function scoreCoincidenciaExamenImport(archivo: string, nombreBd: string): number {
+  const ta = new Set(tokensExamenImport(archivo));
+  const tb = new Set(tokensExamenImport(nombreBd));
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const t of tb) if (ta.has(t)) inter++;
+  const ratioB = inter / tb.size;
+  let inter2 = 0;
+  for (const t of ta) if (tb.has(t)) inter2++;
+  const ratioA = inter2 / ta.size;
+  return Math.max(ratioA, ratioB);
+}
+
+/**
+ * Archivo (columna) vs `examenes.nombre` en la base.
+ *
+ * Capas, de más estricto a más permisivo:
+ *   1. Igualdad normalizada o mismo "núcleo" antes de paréntesis.
+ *   2. Uno empieza por el otro + espacio (rótulo larga vs nombre corto).
+ *   3. Overlap de tokens significativos (con sinónimos) ≥ umbral. Esto cubre
+ *      casos como "Rx de tórax PA" ↔ "RAYOS X TÓRAX P.A." o
+ *      "EkG en Reposo" ↔ "ELECTROCARDIOGRAMA EN REPOSO".
+ *
+ * El umbral exige cubrir prácticamente todos los tokens del nombre del
+ * catálogo (que suele ser más corto y canónico) o, si el archivo es el más
+ * corto, casi todos los suyos. Devolvemos `false` cuando solo coincide
+ * 1 token compartido (evita falsos positivos por palabras genéricas).
+ */
+export function coincidenNombreExamenImport(archivo: string, nombreBd: string): boolean {
+  const a = normalizarTextoExamenImport(archivo);
+  const b = normalizarTextoExamenImport(nombreBd);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aN = normalizarTextoExamenImport(nucleoAntesParentesisExamen(archivo));
+  const bN = normalizarTextoExamenImport(nucleoAntesParentesisExamen(nombreBd));
+  if (aN && bN && aN === bN) return true;
+  const MIN = 3;
+  if (a.length >= MIN && a.startsWith(b + ' ')) return true;
+  if (b.length >= MIN && b.startsWith(a + ' ')) return true;
+
+  const ta = tokensExamenImport(archivo);
+  const tb = tokensExamenImport(nombreBd);
+  if (ta.length === 0 || tb.length === 0) return false;
+  const setA = new Set(ta);
+  const setB = new Set(tb);
+  let inter = 0;
+  for (const t of setB) if (setA.has(t)) inter++;
+  if (inter < 1) return false;
+  // Cuando comparten exactamente 1 token significativo:
+  //  - Si el nombre BD es de un solo token (p. ej. "Carboxihemoglobina")
+  //    basta con encontrarlo. No genera falsos positivos.
+  //  - Si el nombre BD tiene más tokens pero el token compartido es muy
+  //    específico (≥10 chars, palabra técnica difícil de aparecer en otros
+  //    nombres) lo aceptamos: cubre "Prueba de colinesterasa eritrocitaria"
+  //    ↔ "Colinesterasa sérica".
+  if (inter === 1) {
+    const tokenComun = [...setB].find((t) => setA.has(t));
+    if (!tokenComun) return false;
+    // Nombre BD de un solo token: palabra debe ser específica (≥6 chars) para
+    // evitar que "test" o "rx" hagan match con cualquier examen corto.
+    if (setB.size === 1) return tokenComun.length >= 6;
+    // Nombre BD con varios tokens: el token compartido debe ser técnico
+    // (≥10 chars), suficientemente largo para no aparecer por azar.
+    return tokenComun.length >= 10;
+  }
+  const ratioB = inter / setB.size;
+  const ratioA = inter / setA.size;
+  if (ratioB >= 0.8) return true;
+  if (ratioA >= 0.8 && ratioB >= 0.5) return true;
+  return false;
+}
+
 export interface ResultadoParseoEmpleados {
   empleados: EmpleadoParseado[];
   /** Filas ignoradas antes de la fila de encabezados (logo, título, etc.) */
@@ -188,6 +365,61 @@ function normalizarTexto(s: string): string {
     t = t.split(k).join(v);
   }
   return t;
+}
+
+/**
+ * Separa ítems en una celda cuando vienen unidos por coma, `;`, `|` o salto de línea.
+ * No parte por comas dentro de `(…)` (p. ej. descripciones tipo «Triaje (peso, talla, imc)» en plantillas EMO).
+ */
+export function splitListaExamenesDesdeTextoCelda(texto: string): string[] {
+  const t = texto ?? '';
+  const partes: string[] = [];
+  let depth = 0;
+  let cur = '';
+  const flush = () => {
+    const p = cur.trim();
+    if (p) partes.push(p);
+    cur = '';
+  };
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i]!;
+    if (ch === '(') {
+      depth++;
+      cur += ch;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+      continue;
+    }
+    if (depth === 0 && (ch === ',' || ch === ';' || ch === '|')) {
+      flush();
+      continue;
+    }
+    if (depth === 0 && (ch === '\n' || ch === '\r')) {
+      if (ch === '\r' && t[i + 1] === '\n') i++;
+      flush();
+      continue;
+    }
+    cur += ch;
+  }
+  flush();
+  return partes;
+}
+
+function deduplicarNombresListaInsensible(nombres: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const n of nombres) {
+    const trimmed = n.trim();
+    if (!trimmed) continue;
+    const k = normalizarTexto(trimmed);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 /** Palabras clave que identifican cada tipo de columna (normalizadas, sin acentos) */
@@ -1862,20 +2094,13 @@ export function parseEmpleadosFile(contenido: string, opciones?: ParseEmpleadosO
     for (const colIdx of columnasExamen) {
       const valor = (celdas[colIdx] ?? '').trim();
       if (!valor) continue;
-      const partes = valor.split(/[,;]/).map((p) => p.trim()).filter((p) => p.length > 0);
-      nombres.push(...partes);
+      nombres.push(...splitListaExamenesDesdeTextoCelda(valor));
     }
-    return [...new Set(nombres)];
+    return deduplicarNombresListaInsensible(nombres);
   }
 
   function extraerNombresDesdeTexto(texto: string): string[] {
-    const t = (texto || '').trim();
-    if (!t) return [];
-    const partes = t
-      .split(/[,;|\n\r]+/g)
-      .map((p) => p.trim())
-      .filter((p) => p.length > 0);
-    return [...new Set(partes)];
+    return deduplicarNombresListaInsensible(splitListaExamenesDesdeTextoCelda(texto || ''));
   }
 
   /** Modo no-EMO: nombres en columnas «examen» + columna evaluaciones adicionales (si hay). */

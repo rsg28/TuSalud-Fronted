@@ -1,4 +1,9 @@
-import { coincidenNombreExamenImport, normalizarTextoExamenImport } from '@/utils/parseEmpleadosFile';
+import {
+  coincidenNombreExamenImport,
+  normalizarTextoExamenImport,
+  scoreCoincidenciaExamenImport,
+  tokensExamenImport,
+} from '@/utils/parseEmpleadosFile';
 
 export type ExamenBusquedaRow = {
   examen_id: number;
@@ -8,9 +13,20 @@ export type ExamenBusquedaRow = {
 
 /**
  * Genera términos de búsqueda amplios → específicos para el catálogo, sin nombres de negocio fijos.
- * - Primera palabra del rótulo (núcleo antes de `(`) sirve para encontrar "Triaje" aunque
- *   el Excel traiga "TRIAJE (peso, talla, …)`.
- * - Evita depender de un solo string largo en búsquedas tipo LIKE del servidor.
+ *
+ * Filosofía: el backend ya soporta búsqueda por **AND de tokens** (ver
+ * `preciosEmpresaController.buscarExamenes`). Por eso conviene mandar
+ * primero un texto con varias palabras significativas (más selectivo,
+ * menos chance de sobre-recuperar y perder la fila buena por LIMIT) y
+ * caer a fragmentos cada vez más amplios después.
+ *
+ * Orden de candidatos (más específico → más amplio):
+ *   1. Texto completo del archivo (deja que el AND de tokens del backend filtre).
+ *   2. Núcleo antes del primer `(`.
+ *   3. Tokens significativos individuales (≥4 chars), ordenados por longitud
+ *      descendente. Útil para acrónimos / palabras clave ("hemograma",
+ *      "audiometria", "epworth"...).
+ *   4. Primer token "limpio" sin puntuación final.
  */
 export function candidatosBusquedaExamenDesdeTexto(archivo: string): string[] {
   const t = (archivo ?? '').replace(/\u00a0/g, ' ').replace(/[\u200b-\u200d\ufeff]/g, '').trim();
@@ -18,24 +34,42 @@ export function candidatosBusquedaExamenDesdeTexto(archivo: string): string[] {
   const nucleo = t.split('(')[0]!.trim();
   const toks = nucleo.split(/\s+/).filter(Boolean);
   const firstTok = toks[0] ?? '';
-  // Primer token sin puntuación final (ej: "Triaje," → "Triaje") para que INSTR
-  // encuentre "TRIAJE (PESO, TALLA, …)" aunque el Excel traiga la coma.
   const firstTokClean = firstTok.replace(/[^\wáéíóúñÁÉÍÓÚÑ]+$/, '');
+
   const out: string[] = [];
+  const seen = new Set<string>();
   const add = (s: string) => {
-    if (s.trim().length >= 2) out.push(s.trim());
+    const v = s.trim();
+    if (v.length < 2) return;
+    const k = v.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(v);
   };
-  if (firstTokClean.length >= 2 && firstTokClean !== firstTok) add(firstTokClean);
-  if (firstTok.length >= 2) add(firstTok);
-  if (nucleo.length >= 2 && nucleo !== firstTok) add(nucleo);
-  if (t.length >= 2 && t !== nucleo && t !== firstTok) add(t);
-  return [...new Set(out)];
+
+  if (t.length >= 2) add(t);
+  if (nucleo.length >= 2 && nucleo !== t) add(nucleo);
+  // Primero el "primer token" (sin puntuación). Suele ser la categoría o
+  // examen principal de la celda ("Triaje, Antecedentes..." → "Triaje") y da
+  // un match más limpio que un token largo intermedio (ej. "ocupacionales").
+  if (firstTokClean.length >= 2) add(firstTokClean);
+  if (firstTok.length >= 2 && firstTok !== firstTokClean) add(firstTok);
+  // Luego, tokens significativos largos como último recurso (cubren palabras
+  // técnicas únicas: "carboxihemoglobina", "colinesterasa", "epworth"…).
+  const significativos = tokensExamenImport(nucleo)
+    .filter((tk) => tk.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  for (const tk of significativos) add(tk);
+  return out;
 }
 
 /**
  * Elige la fila de catálogo que corresponde al texto del archivo (si hay).
- * Si varias coinciden (mismo criterio semántico, rótulo largo en Excel y nombre breve en BD, etc.),
- * se prefiere el `nombre_examen` más corto: suele ser el canónico del catálogo.
+ *
+ * Antes filtraba con `coincidenNombreExamenImport` y ordenaba por longitud
+ * del nombre. Ahora rankea por **score de overlap de tokens** (ver
+ * `scoreCoincidenciaExamenImport`) y aplica un umbral mínimo. En empate de
+ * score se prefiere el nombre más corto (canónico) y luego el id menor.
  */
 export function elegirExamenCatalogoParaImport(
   textoArchivo: string,
@@ -43,12 +77,21 @@ export function elegirExamenCatalogoParaImport(
 ): ExamenBusquedaRow | null {
   const t = (textoArchivo ?? '').trim();
   if (!t || !resultados.length) return null;
-  const ok = resultados.filter((r) => coincidenNombreExamenImport(textoArchivo, r.nombre_examen));
-  if (ok.length === 0) return null;
-  if (ok.length === 1) return ok[0]!;
-  return [...ok].sort(
-    (a, b) =>
-      normalizarTextoExamenImport(a.nombre_examen).length - normalizarTextoExamenImport(b.nombre_examen).length ||
-      a.examen_id - b.examen_id
-  )[0]!;
+
+  const validas = resultados.filter((r) => coincidenNombreExamenImport(textoArchivo, r.nombre_examen));
+  if (validas.length === 0) return null;
+  if (validas.length === 1) return validas[0]!;
+
+  return [...validas]
+    .map((r) => ({
+      r,
+      score: scoreCoincidenciaExamenImport(textoArchivo, r.nombre_examen),
+      len: normalizarTextoExamenImport(r.nombre_examen).length,
+    }))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.len - b.len ||
+        a.r.examen_id - b.r.examen_id
+    )[0]!.r;
 }
