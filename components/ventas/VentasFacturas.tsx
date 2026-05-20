@@ -152,9 +152,19 @@ async function buildExcelFacturaDefault(
   return wb;
 }
 
-export function VentasFacturas() {
+interface VentasFacturasProps {
+  /** Notifica conteos al padre (para mini-stats en el header). */
+  onStatsChange?: (stats: { total: number; pendientes: number; pagadas: number; montoTotal: number }) => void;
+}
+
+export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
+  const cardBackground = useThemeColor({}, 'cardBackground');
+  const textColor = useThemeColor({}, 'text');
+  const textMuted = useThemeColor({ light: '#64748b', dark: '#94a3b8' }, 'text');
+  const borderSoft = useThemeColor({ light: '#e2e8f0', dark: '#27313b' }, 'border');
+  const surfaceSubtle = useThemeColor({ light: '#f8fafc', dark: '#101820' }, 'cardBackground');
   const { pedidoIdParaFacturar } = useVentasContext();
   const {
     facturas,
@@ -174,14 +184,17 @@ export function VentasFacturas() {
   const [marcandoPagada, setMarcandoPagada] = useState(false);
   type FiltroEstado = 'TODAS' | 'PENDIENTE' | 'PAGADA';
   const [filtroEstado, setFiltroEstado] = useState<FiltroEstado>('TODAS');
-  const [filtroDropdownOpen, setFiltroDropdownOpen] = useState(false);
   const [buscar, setBuscar] = useState('');
 
-  const filtroLabels: Record<FiltroEstado, string> = {
-    TODAS: 'Todas',
-    PENDIENTE: 'Pendientes',
-    PAGADA: 'Pagadas',
-  };
+  const filtroOpciones: Array<{
+    value: FiltroEstado;
+    label: string;
+    icon: keyof typeof Ionicons.glyphMap;
+  }> = [
+    { value: 'TODAS', label: 'Todas', icon: 'apps-outline' },
+    { value: 'PENDIENTE', label: 'Pendientes', icon: 'time-outline' },
+    { value: 'PAGADA', label: 'Pagadas', icon: 'checkmark-circle-outline' },
+  ];
 
   const facturasFiltrados = useMemo(() => {
     const q = buscar.trim().toLowerCase();
@@ -212,6 +225,19 @@ export function VentasFacturas() {
       router.replace('/nueva-factura');
     }
   }, [pedidoIdParaFacturar]);
+
+  useEffect(() => {
+    if (!onStatsChange) return;
+    let pendientes = 0;
+    let pagadas = 0;
+    let montoTotal = 0;
+    for (const f of facturas) {
+      if (f.estado === 'PAGADA') pagadas += 1;
+      else pendientes += 1;
+      montoTotal += Number(f.total ?? 0);
+    }
+    onStatsChange({ total: facturas.length, pendientes, pagadas, montoTotal });
+  }, [facturas, onStatsChange]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -317,71 +343,68 @@ export function VentasFacturas() {
 
   return (
     <View style={styles.container}>
-      <TouchableOpacity
-        style={[styles.btnNueva, { backgroundColor: primaryColor }]}
-        onPress={() => router.push('/nueva-factura')}
-      >
-        <Ionicons name="add" size={22} color="#fff" />
-        <ThemedText style={styles.btnNuevaText}>Nueva factura</ThemedText>
-      </TouchableOpacity>
-
-      <View
-        style={[
-          styles.buscarYFiltroRow,
-          { borderColor: primaryColor + '25' },
-          filtroDropdownOpen && styles.buscarYFiltroRowDropdownOpen,
-        ]}
-      >
-        <View style={[styles.buscarWrap, { borderColor: primaryColor + '25' }]}>
-          <TextInput
-            style={styles.buscarInput}
-            placeholder="Buscar por número de factura o empresa..."
-            placeholderTextColor="#999"
-            value={buscar}
-            onChangeText={setBuscar}
-            autoCapitalize="none"
-          />
-        </View>
-        <View style={[styles.filtroDropdownWrap, filtroDropdownOpen && styles.filtroDropdownWrapOpen]}>
-          <TouchableOpacity
-            style={[styles.filtroDropdownTrigger, { borderColor: primaryColor + '50' }]}
-            onPress={() => setFiltroDropdownOpen((v) => !v)}
-            activeOpacity={0.7}
+      <View style={styles.toolbar}>
+        <View style={styles.searchRow}>
+          <View
+            style={[
+              styles.searchWrap,
+              { borderColor: primaryColor + '35', backgroundColor: cardBackground },
+            ]}
           >
-            <ThemedText style={[styles.filtroDropdownTriggerText, { color: primaryColor }]}>
-              {filtroLabels[filtroEstado]}
-            </ThemedText>
-            <Ionicons name={filtroDropdownOpen ? 'chevron-up' : 'chevron-down'} size={20} color={primaryColor} />
+            <Ionicons name="search-outline" size={18} color={primaryColor} style={{ opacity: 0.8 }} />
+            <TextInput
+              style={[styles.searchInput, { color: textColor as string }]}
+              placeholder="Buscar por número o empresa…"
+              placeholderTextColor={(textMuted as string) + 'cc'}
+              value={buscar}
+              onChangeText={setBuscar}
+              autoCapitalize="none"
+            />
+            {buscar.length > 0 && (
+              <TouchableOpacity onPress={() => setBuscar('')} hitSlop={8}>
+                <Ionicons name="close-circle" size={18} color={textMuted as string} />
+              </TouchableOpacity>
+            )}
+          </View>
+          <TouchableOpacity
+            style={[styles.btnNueva, { backgroundColor: primaryColor }]}
+            onPress={() => router.push('/nueva-factura')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="add" size={20} color="#fff" />
+            <ThemedText style={styles.btnNuevaText}>Nueva</ThemedText>
           </TouchableOpacity>
-          {filtroDropdownOpen && (
-            <View style={[styles.filtroDropdownList, { borderColor: primaryColor + '20', backgroundColor: '#fff' }]}>
-              {(['TODAS', 'PENDIENTE', 'PAGADA'] as const).map((key) => (
-                <TouchableOpacity
-                  key={key}
-                  style={[
-                    styles.filtroDropdownItem,
-                    filtroEstado === key && { backgroundColor: primaryColor + '12', borderColor: primaryColor + '40' },
-                  ]}
-                  onPress={() => {
-                    setFiltroEstado(key);
-                    setFiltroDropdownOpen(false);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <ThemedText
-                    style={[
-                      styles.filtroDropdownItemText,
-                      { color: filtroEstado === key ? primaryColor : '#334155' },
-                      filtroEstado === key && { fontWeight: '600' },
-                    ]}
-                  >
-                    {filtroLabels[key]}
-                  </ThemedText>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
         </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.segmentedRow}
+        >
+          {filtroOpciones.map((opt) => {
+            const on = filtroEstado === opt.value;
+            return (
+              <TouchableOpacity
+                key={opt.value}
+                style={[
+                  styles.segmentChip,
+                  {
+                    backgroundColor: on ? primaryColor : 'transparent',
+                    borderColor: on ? primaryColor : primaryColor + '40',
+                  },
+                ]}
+                onPress={() => setFiltroEstado(opt.value)}
+                activeOpacity={0.85}
+              >
+                <Ionicons name={opt.icon} size={14} color={on ? '#fff' : primaryColor} />
+                <ThemedText
+                  style={[styles.segmentChipText, { color: on ? '#fff' : primaryColor }]}
+                >
+                  {opt.label}
+                </ThemedText>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
       </View>
 
       <ScrollView
@@ -419,19 +442,49 @@ export function VentasFacturas() {
         facturasFiltrados.map((f) => {
           const estadoInfo = ESTADO_COLORS[f.estado] || { color: '#6b7280', bgColor: '#6b728018' };
           return (
-            <View key={f.id} style={[styles.card, { borderLeftColor: estadoInfo.color }]}>
-              <View style={styles.cardMain}>
-                <View style={styles.cardLeft}>
-                  <ThemedText style={[styles.numero, { color: primaryColor }]}>{f.numero_factura}</ThemedText>
-                  <ThemedText style={styles.cardPedido}>Pedido {f.pedido_numero}</ThemedText>
-                  <ThemedText style={styles.cardCliente}>{f.cliente_nombre}</ThemedText>
+            <View
+              key={f.id}
+              style={[
+                styles.card,
+                {
+                  backgroundColor: cardBackground,
+                  borderColor: borderSoft,
+                  borderLeftColor: estadoInfo.color,
+                },
+              ]}
+            >
+              <View style={styles.cardHeader}>
+                <View style={styles.cardHeaderLeft}>
+                  <ThemedText style={[styles.numero, { color: primaryColor }]} numberOfLines={1}>
+                    {f.numero_factura}
+                  </ThemedText>
+                  <View style={styles.cardMetaRow}>
+                    <Ionicons name="document-text-outline" size={12} color={textMuted as string} />
+                    <ThemedText style={[styles.cardMetaTxt, { color: textMuted }]} numberOfLines={1}>
+                      Pedido {f.pedido_numero}
+                    </ThemedText>
+                  </View>
+                  <View style={styles.cardMetaRow}>
+                    <Ionicons name="business-outline" size={12} color={textMuted as string} />
+                    <ThemedText style={[styles.cardCliente, { color: textMuted }]} numberOfLines={1}>
+                      {f.cliente_nombre}
+                    </ThemedText>
+                  </View>
                 </View>
                 <View style={[styles.badge, { backgroundColor: estadoInfo.bgColor }]}>
-                  <ThemedText style={[styles.badgeText, { color: estadoInfo.color }]}>{f.estado}</ThemedText>
+                  <View style={[styles.badgeDot, { backgroundColor: estadoInfo.color }]} />
+                  <ThemedText style={[styles.badgeText, { color: estadoInfo.color }]}>
+                    {f.estado}
+                  </ThemedText>
                 </View>
               </View>
-              <View style={styles.cardFooter}>
-                <ThemedText style={[styles.cardTotal, { color: primaryColor }]}>S/ {f.total.toFixed(2)}</ThemedText>
+              <View style={[styles.cardFooter, { borderTopColor: borderSoft }]}>
+                <View style={styles.cardTotalCol}>
+                  <ThemedText style={[styles.cardTotalLabel, { color: textMuted }]}>Total</ThemedText>
+                  <ThemedText style={[styles.cardTotal, { color: primaryColor }]}>
+                    S/ {f.total.toFixed(2)}
+                  </ThemedText>
+                </View>
                 <View style={styles.cardActions}>
                   <TouchableOpacity
                     style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
@@ -488,55 +541,89 @@ export function VentasFacturas() {
 
       <Modal visible={!!modalFactura} animationType="fade" transparent statusBarTranslucent>
         <Pressable style={styles.modalOverlay} onPress={() => setModalFactura(null)}>
-          <Pressable style={styles.modalBox} onPress={(e) => e.stopPropagation()}>
+          <Pressable
+            style={[styles.modalBox, { backgroundColor: cardBackground, borderColor: borderSoft }]}
+            onPress={(e) => e.stopPropagation()}
+          >
             {modalFactura && (
               <>
                 <View style={styles.modalHeader}>
                   <ThemedText style={styles.modalTitle}>{modalFactura.numero_factura}</ThemedText>
                   <TouchableOpacity onPress={() => setModalFactura(null)} hitSlop={12}>
-                    <Ionicons name="close" size={24} color="#666" />
+                    <Ionicons name="close" size={22} color={textMuted as string} />
                   </TouchableOpacity>
                 </View>
-                <ThemedText style={styles.modalCliente}>{modalFactura.cliente_nombre}</ThemedText>
+                <ThemedText style={[styles.modalCliente, { color: textMuted }]}>
+                  {modalFactura.cliente_nombre}
+                </ThemedText>
                 <TouchableOpacity
                   onPress={() => {
                     setModalFactura(null);
                     router.push({ pathname: '/detalle-pedido', params: { id: String(modalFactura.pedido_id) } });
                   }}
-                  style={[styles.modalPedidoLink, { borderColor: primaryColor + '30' }]}
+                  style={[
+                    styles.modalPedidoLink,
+                    { borderColor: primaryColor + '30', backgroundColor: primaryColor + '0a' },
+                  ]}
                 >
                   <Ionicons name="document-text-outline" size={20} color={primaryColor} />
-                  <ThemedText style={[styles.modalPedido, { color: primaryColor }]}>Pedido {modalFactura.pedido_numero}</ThemedText>
+                  <ThemedText style={[styles.modalPedido, { color: primaryColor }]}>
+                    Pedido {modalFactura.pedido_numero}
+                  </ThemedText>
                   <Ionicons name="chevron-forward" size={18} color={primaryColor} />
                 </TouchableOpacity>
-                <View style={[styles.modalInfo, { borderColor: primaryColor + '20' }]}>
+                <View
+                  style={[
+                    styles.modalInfo,
+                    { borderColor: borderSoft, backgroundColor: surfaceSubtle },
+                  ]}
+                >
                   <View style={styles.modalInfoRow}>
-                    <ThemedText style={styles.modalInfoLabel}>Cotización</ThemedText>
+                    <ThemedText style={[styles.modalInfoLabel, { color: textMuted }]}>Cotización</ThemedText>
                     <ThemedText style={styles.modalInfoValue}>
-                      {loadingDetalle ? 'Cargando...' : modalFactura.cotizacion_numero}
+                      {loadingDetalle ? 'Cargando…' : modalFactura.cotizacion_numero}
                     </ThemedText>
                   </View>
-                  <View style={[styles.modalInfoRow, styles.modalInfoRowBorder]}>
-                    <ThemedText style={styles.modalInfoLabel}>Fecha</ThemedText>
+                  <View
+                    style={[
+                      styles.modalInfoRow,
+                      styles.modalInfoRowBorder,
+                      { borderTopColor: borderSoft },
+                    ]}
+                  >
+                    <ThemedText style={[styles.modalInfoLabel, { color: textMuted }]}>Fecha</ThemedText>
                     <ThemedText style={styles.modalInfoValue}>{modalFactura.fecha}</ThemedText>
                   </View>
-                  <View style={[styles.modalInfoRow, styles.modalInfoRowBorder]}>
-                    <ThemedText style={styles.modalInfoLabel}>Estado</ThemedText>
-                    <ThemedText style={[styles.modalInfoValue, { color: ESTADO_COLORS[modalFactura.estado]?.color || primaryColor }]}>
+                  <View
+                    style={[
+                      styles.modalInfoRow,
+                      styles.modalInfoRowBorder,
+                      { borderTopColor: borderSoft },
+                    ]}
+                  >
+                    <ThemedText style={[styles.modalInfoLabel, { color: textMuted }]}>Estado</ThemedText>
+                    <ThemedText
+                      style={[
+                        styles.modalInfoValue,
+                        { color: ESTADO_COLORS[modalFactura.estado]?.color || primaryColor },
+                      ]}
+                    >
                       {modalFactura.estado}
                     </ThemedText>
                   </View>
                 </View>
                 <View style={[styles.modalTotal, { borderTopColor: primaryColor + '25' }]}>
                   <ThemedText style={styles.modalTotalLabel}>Total</ThemedText>
-                  <ThemedText style={[styles.modalTotalVal, { color: primaryColor }]}>S/ {modalFactura.total.toFixed(2)}</ThemedText>
+                  <ThemedText style={[styles.modalTotalVal, { color: primaryColor }]}>
+                    S/ {modalFactura.total.toFixed(2)}
+                  </ThemedText>
                 </View>
                 {isVendedor && modalFactura.estado !== 'PAGADA' && (
                   <TouchableOpacity
-                    style={[styles.modalBtnPagada, { backgroundColor: '#16a34a', borderColor: '#16a34a' }]}
+                    style={[styles.modalBtnPagada, { backgroundColor: '#16a34a' }]}
                     onPress={handleMarcarComoPagada}
                     disabled={marcandoPagada}
-                    activeOpacity={0.8}
+                    activeOpacity={0.85}
                   >
                     {marcandoPagada ? (
                       <ActivityIndicator size="small" color="#fff" />
@@ -555,29 +642,53 @@ export function VentasFacturas() {
       </Modal>
 
       <Modal visible={!!facturaAEliminar} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlay} onPress={() => !eliminando && setFacturaAEliminar(null)}>
-          <Pressable style={styles.modalBox} onPress={(e) => e.stopPropagation()}>
-            <ThemedText style={styles.modalTitle}>Eliminar factura</ThemedText>
-            <ThemedText style={styles.modalSubtitle}>
-              ¿Eliminar la factura {facturaAEliminar?.numero_factura}? El pedido volverá a estado "Cotización aprobada".
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => !eliminando && setFacturaAEliminar(null)}
+        >
+          <Pressable
+            style={[
+              styles.modalBox,
+              styles.modalBoxConfirm,
+              { backgroundColor: cardBackground, borderColor: borderSoft },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={[styles.modalIconWrap, { backgroundColor: '#dc262618' }]}>
+              <Ionicons name="trash-outline" size={26} color="#dc2626" />
+            </View>
+            <ThemedText style={styles.modalConfirmTitle}>Eliminar factura</ThemedText>
+            <ThemedText style={[styles.modalConfirmBody, { color: textMuted }]}>
+              ¿Eliminar la factura{' '}
+              <ThemedText style={{ color: textColor as string, fontWeight: '700' }}>
+                {facturaAEliminar?.numero_factura}
+              </ThemedText>
+              ? El pedido volverá al estado "Cotización aprobada".
             </ThemedText>
-            <View style={styles.modalActions}>
+            <View style={styles.modalConfirmActions}>
               <TouchableOpacity
-                style={styles.modalBtnCancel}
+                style={[
+                  styles.modalBtnGhost,
+                  { borderColor: borderSoft, backgroundColor: surfaceSubtle },
+                ]}
                 onPress={() => setFacturaAEliminar(null)}
                 disabled={eliminando}
+                activeOpacity={0.85}
               >
-                <ThemedText>Cancelar</ThemedText>
+                <ThemedText style={[styles.modalBtnGhostText, { color: textColor as string }]}>
+                  Cancelar
+                </ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.modalBtnDanger]}
+                style={[styles.modalBtnDelete, { opacity: eliminando ? 0.6 : 1 }]}
                 onPress={handleConfirmarEliminar}
                 disabled={eliminando}
+                activeOpacity={0.85}
               >
                 {eliminando ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <ThemedText style={styles.modalBtnDangerText}>Eliminar</ThemedText>
+                  <ThemedText style={styles.modalBtnDeleteText}>Eliminar</ThemedText>
                 )}
               </TouchableOpacity>
             </View>
@@ -619,104 +730,91 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontSize: 18, fontWeight: '700', marginBottom: 8, textAlign: 'center' },
   emptyDesc: { fontSize: 14, opacity: 0.75, textAlign: 'center', lineHeight: 20 },
+  toolbar: { marginBottom: 16, gap: 10 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  searchWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  searchInput: { flex: 1, fontSize: 14, paddingVertical: 0 },
+  segmentedRow: { gap: 8, paddingVertical: 2, paddingHorizontal: 2 },
+  segmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: 1.5,
+  },
+  segmentChipText: { fontSize: 13, fontWeight: '700' },
   btnNueva: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    borderRadius: 12,
-    marginBottom: 16,
-  },
-  btnNuevaText: { color: '#fff', fontWeight: '600', fontSize: 15 },
-  buscarYFiltroRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 16,
-  },
-  buscarYFiltroRowDropdownOpen: {
-    zIndex: 10000,
-    elevation: 10,
-    overflow: 'visible',
-  },
-  buscarWrap: {
-    flex: 1,
-    minWidth: 120,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    backgroundColor: '#fff',
-  },
-  buscarInput: { flex: 1, minWidth: 0, fontSize: 14, color: '#334155' },
-  filtroDropdownWrap: {
-    position: 'relative',
-  },
-  filtroDropdownWrapOpen: {
-    zIndex: 10001,
-    elevation: 11,
-  },
-  filtroDropdownTrigger: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-    backgroundColor: '#fff',
     gap: 6,
-  },
-  filtroDropdownTriggerText: { fontSize: 14, fontWeight: '600' },
-  filtroDropdownList: {
-    position: 'absolute',
-    top: '100%',
-    right: 0,
-    marginTop: 4,
-    minWidth: 140,
-    borderRadius: 12,
-    borderWidth: 1,
-    overflow: 'hidden',
-    backgroundColor: '#fff',
-    zIndex: 10002,
-    elevation: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-  },
-  filtroDropdownItem: {
-    paddingVertical: 14,
+    paddingVertical: 11,
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+    borderRadius: 12,
   },
-  filtroDropdownItemText: { fontSize: 14, fontWeight: '500' },
+  btnNuevaText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   emptyResult: { paddingVertical: 24, alignItems: 'center' },
   emptyResultText: { fontSize: 14, opacity: 0.8 },
   scroll: { flex: 1 },
   content: { paddingBottom: 24, gap: 12 },
   card: {
-    backgroundColor: '#fff',
     borderRadius: 16,
-    padding: 18,
-    borderLeftWidth: 4,
+    padding: 16,
+    borderLeftWidth: 5,
     borderWidth: 1,
-    borderColor: '#f0f0f0',
+    ...Platform.select({
+      ios: {
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 8,
+      },
+      android: { elevation: 2 },
+      default: {},
+    }),
   },
-  cardMain: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 },
-  cardLeft: { flex: 1 },
-  numero: { fontSize: 16, fontWeight: '700', marginBottom: 4 },
-  cardPedido: { fontSize: 13, opacity: 0.7 },
-  cardCliente: { fontSize: 12, opacity: 0.6, marginTop: 2 },
-  badge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
-  badgeText: { fontSize: 12, fontWeight: '600' },
-  cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  cardTotal: { fontSize: 17, fontWeight: '700' },
+  cardHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 12 },
+  cardHeaderLeft: { flex: 1, minWidth: 0, gap: 4 },
+  numero: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
+  cardMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  cardMetaTxt: { fontSize: 12.5, fontWeight: '600' },
+  cardCliente: { fontSize: 12.5, fontWeight: '600', flexShrink: 1 },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  badgeDot: { width: 6, height: 6, borderRadius: 3 },
+  badgeText: { fontSize: 11.5, fontWeight: '700', letterSpacing: 0.2 },
+  cardFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  cardTotalCol: { flexDirection: 'column', gap: 1 },
+  cardTotalLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  cardTotal: { fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   cardActions: { flexDirection: 'row', gap: 8 },
   cardBtnIcon: {
     width: 40,
@@ -726,8 +824,50 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cardBtnIconDanger: {},
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 24 },
-  modalBox: { backgroundColor: '#fff', borderRadius: 24, padding: 24, width: '100%', maxWidth: 380 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  modalBox: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 22,
+    width: '100%',
+    maxWidth: 420,
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.2, shadowRadius: 24 },
+      android: { elevation: 12 },
+      default: {},
+    }),
+  },
+  modalBoxConfirm: { alignItems: 'stretch' },
+  modalIconWrap: {
+    alignSelf: 'center',
+    width: 56,
+    height: 56,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  modalConfirmTitle: { fontSize: 18, fontWeight: '700', textAlign: 'center', marginBottom: 10 },
+  modalConfirmBody: { fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 18 },
+  modalConfirmActions: { flexDirection: 'row', gap: 10 },
+  modalBtnGhost: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBtnGhostText: { fontSize: 15, fontWeight: '600' },
+  modalBtnDelete: {
+    flex: 1.1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#dc2626',
+  },
+  modalBtnDeleteText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   modalTitle: { fontSize: 20, fontWeight: '700' },
   modalCliente: { fontSize: 14, opacity: 0.8, marginBottom: 16 },
@@ -735,16 +875,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    padding: 16,
+    padding: 14,
     borderRadius: 14,
     borderWidth: 1,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   modalPedido: { fontSize: 15, fontWeight: '600', flex: 1 },
-  modalInfo: { borderWidth: 1, borderRadius: 14, padding: 16, marginBottom: 20 },
+  modalInfo: { borderWidth: 1, borderRadius: 14, padding: 14, marginBottom: 16 },
   modalInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
-  modalInfoRowBorder: { borderTopWidth: 1, borderTopColor: '#f0f0f0' },
-  modalInfoLabel: { fontSize: 14, opacity: 0.7 },
+  modalInfoRowBorder: { borderTopWidth: StyleSheet.hairlineWidth },
+  modalInfoLabel: { fontSize: 13, fontWeight: '600' },
   modalInfoValue: { fontSize: 14, fontWeight: '600' },
   modalTotal: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 16, borderTopWidth: 1 },
   modalTotalLabel: { fontSize: 16, fontWeight: '700' },

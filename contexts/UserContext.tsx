@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, ReactNode, useEffect } from 'react';
 import { storage } from '@/services/storage';
 
-type UserType = 'vendedor' | 'cliente' | 'manager' | null;
+type UserType = 'vendedor' | 'cliente' | 'manager' | 'paciente' | null;
 
 interface User {
   id: number;
@@ -9,8 +9,13 @@ interface User {
   email: string;
   nombre_completo: string;
   telefono?: string;
+  dni?: string | null;
   ruc?: string;
   tipo_ruc?: string;
+  fecha_nacimiento?: string | null;
+  sexo?: 'HOMBRE' | 'MUJER' | null;
+  direccion?: string | null;
+  empresa_id?: number | null;
   rol: UserType;
 }
 
@@ -22,6 +27,7 @@ interface UserContextType {
   isVendedor: boolean;
   isCliente: boolean;
   isManager: boolean;
+  isPaciente: boolean;
 }
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
@@ -61,9 +67,10 @@ export function UserProvider({ children }: { children: ReactNode }) {
   /** Incluye user.rol por si userType y sesión restaurada desincronizan un instante. */
   const isCliente = userType === 'cliente' || user?.rol === 'cliente';
   const isManager = userType === 'manager';
+  const isPaciente = userType === 'paciente' || user?.rol === 'paciente';
 
   return (
-    <UserContext.Provider value={{ userType, user, setUserType, setUser, isVendedor, isCliente, isManager }}>
+    <UserContext.Provider value={{ userType, user, setUserType, setUser, isVendedor, isCliente, isManager, isPaciente }}>
       {children}
     </UserContext.Provider>
   );

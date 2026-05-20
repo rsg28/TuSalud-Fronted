@@ -21,10 +21,30 @@ interface FacturaRowApi {
 }
 
 // Respuesta detalle: factura + cotizaciones + detalles
-interface FacturaDetalleApi {
+// `detalles` ahora soporta el modelo HÍBRIDO (PERFIL/EXAMEN) que devuelve el backend.
+export interface FacturaDetalleItem {
+  descripcion?: string;
+  cantidad?: number;
+  precio_unitario?: number;
+  subtotal?: number;
+  /** Nombre del examen cuando tipo_item = 'EXAMEN'. */
+  examen_nombre?: string | null;
+  /** Nombre del perfil cuando tipo_item = 'PERFIL'. */
+  perfil_nombre?: string | null;
+  tipo_item?: 'PERFIL' | 'EXAMEN' | null;
+  perfil_id?: number | null;
+  tipo_emo?: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null;
+  examen_id?: number | null;
+  /** Cotización origen (incluida desde la migración factura_detalle.cotizacion_id). */
+  cotizacion_id?: number | null;
+  cotizacion_numero?: string | null;
+  cotizacion_es_complementaria?: number | boolean | null;
+}
+
+export interface FacturaDetalleApi {
   factura: FacturaRowApi;
   cotizaciones?: Array<{ numero_cotizacion?: string; monto?: number; es_principal?: number }>;
-  detalles?: Array<{ descripcion?: string; cantidad?: number; precio_unitario?: number; subtotal?: number; examen_nombre?: string }>;
+  detalles?: FacturaDetalleItem[];
 }
 
 function mapRowToFactura(row: FacturaRowApi, cotizacionNumero?: string): Factura {

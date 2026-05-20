@@ -1,7 +1,7 @@
 /**
  * Cliente API para el backend TuSalud.
  *
- * URL por defecto (sin EXPO_PUBLIC_API_URL): API en EC2 (HTTP puerto 3000).
+ * URL por defecto (sin EXPO_PUBLIC_API_URL): API pública HTTPS.
  * Para otro entorno, crea `.env` en TuSalud-Frontend (ver `.env.example`):
  *   EXPO_PUBLIC_API_URL=https://api.tu-salud.xyz
  *   EXPO_PUBLIC_API_URL=http://localhost:3000
@@ -9,8 +9,8 @@
  * En Android emulador: http://10.0.2.2:3000 ; dispositivo físico + PC local: IP LAN de tu PC.
  * Si usas `http://` en builds Android release, puede hacer falta `usesCleartextTraffic` (expo-build-properties).
  */
-/** Backend por defecto cuando no hay `EXPO_PUBLIC_API_URL` (EC2 Node). */
-const DEFAULT_API_BASE = 'http://44.222.223.244:3000';
+/** Backend por defecto cuando no hay `EXPO_PUBLIC_API_URL` (producción web segura). */
+const DEFAULT_API_BASE = 'https://api.tu-salud.xyz';
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
 
@@ -31,8 +31,30 @@ async function appendActingUserId(headers: Record<string, string>): Promise<void
 
 function getBaseUrl(): string {
   const fromEnv = process.env.EXPO_PUBLIC_API_URL;
-  const raw =
+  let raw =
     typeof fromEnv === 'string' && fromEnv.trim() !== '' ? fromEnv.trim() : DEFAULT_API_BASE;
+  // En web HTTPS, el navegador bloquea mixed-content contra http://.
+  // Solo auto-upgradeamos hosts no locales; localhost/10.0.2.2 se mantienen para dev.
+  const isWebHttps =
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    typeof window.location?.protocol === 'string' &&
+    window.location.protocol === 'https:';
+  if (isWebHttps && /^http:\/\//i.test(raw)) {
+    const host = raw
+      .replace(/^http:\/\//i, '')
+      .split('/')[0]
+      .split(':')[0]
+      .toLowerCase();
+    const isLocalHost =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '10.0.2.2';
+    if (!isLocalHost) {
+      raw = raw.replace(/^http:\/\//i, 'https://');
+    }
+  }
   return raw.replace(/\/$/, '');
 }
 
@@ -62,6 +84,18 @@ export type PdfPerfilTabla = {
   filas: number;
   columnas: number;
   celdas: PdfPerfilTablaCelda[][];
+  /**
+   * Texto libre detectado por geometría justo encima de la primera fila de
+   * la rejilla (p. ej. “EXAMEN MÉDICO PREOCUPACIONAL O INGRESO”, ANEXO…).
+   * Lo envía el backend cuando el tipo EMO no está dentro de las celdas.
+   */
+  contexto_encima?: string | null;
+  /**
+   * Solo el bloque geométrico inmediato encima de la rejilla (sin anclas de
+   * slice/página). Sirve para inferir tipo EMO sin arrastrar un “RETIRO” u
+   * otro tipo de tablas anteriores del mismo PDF.
+   */
+  contexto_encima_tipo?: string | null;
 };
 
 export type PdfPerfilTablasResponse = {
@@ -170,13 +204,18 @@ export const api = {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const message =
+      let message =
         typeof data.error === 'string'
           ? data.error
           : Array.isArray(data.errors)
             ? data.errors.map((e: { msg?: string }) => e.msg || JSON.stringify(e)).join(', ')
             : data.message ||
               (res.status === 401 ? 'Credenciales inválidas o usuario inactivo' : `Error ${res.status}`);
+      const detail =
+        typeof (data as { detail?: unknown }).detail === 'string'
+          ? (data as { detail: string }).detail.trim()
+          : '';
+      if (detail) message = `${message} (${detail})`;
       throw new Error(message);
     }
     return data as T;

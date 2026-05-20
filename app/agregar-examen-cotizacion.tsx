@@ -14,15 +14,23 @@ import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
+import type { CotizacionItem } from '@/hooks/useCotizaciones';
 import { usePedidos } from '@/hooks/usePedidos';
 import { usePrecios } from '@/hooks/usePrecios';
 import type { ExamenBusqueda } from '@/hooks/usePrecios';
+import PerfilExamenPicker from '@/components/items/PerfilExamenPicker';
+import type { PickerSelection } from '@/components/items/PerfilExamenPicker';
+import ItemNombre from '@/components/items/ItemNombre';
+import { itemKey, getTipoItem } from '@/lib/items';
 
 export default function AgregarExamenCotizacionScreen() {
   const params = useLocalSearchParams<{ cotizacionId: string }>();
   const cotizacionId = params.cotizacionId ? parseInt(params.cotizacionId, 10) : null;
 
   const primaryColor = useThemeColor({}, 'primary');
+  const cardBackground = useThemeColor({}, 'cardBackground');
+  const inputSurfaceColor = useThemeColor({ light: '#ffffff' }, 'cardBackground');
+  const textColor = useThemeColor({}, 'text');
   const { obtenerCotizacion, obtenerItemsCotizacion, actualizarCotizacion } = useCotizaciones();
   const { obtenerPedido } = usePedidos();
   const { buscarExamenes: buscarExamenesApi } = usePrecios();
@@ -30,13 +38,17 @@ export default function AgregarExamenCotizacionScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sedeId, setSedeId] = useState<number | null>(null);
-  const [items, setItems] = useState<Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }>>([]);
+  const [empresaId, setEmpresaId] = useState<number | null>(null);
+  const [items, setItems] = useState<CotizacionItem[]>([]);
   const [buscarExamen, setBuscarExamen] = useState('');
   const [resultadosBusqueda, setResultadosBusqueda] = useState<ExamenBusqueda[] | null>(null);
   const [loadingBusqueda, setLoadingBusqueda] = useState(false);
   const [agregandoId, setAgregandoId] = useState<number | null>(null);
+  const [pickerVisible, setPickerVisible] = useState(false);
 
-  const idsEnItems = new Set(items.map((i) => i.examen_id));
+  // Set de claves "tipo|id|tipo_emo" para detectar items ya agregados (incluye PERFIL).
+  const clavesEnItems = new Set(items.map((i) => itemKey(i)));
+  const idsEnItems = new Set(items.filter((i) => getTipoItem(i) === 'EXAMEN').map((i) => i.examen_id ?? 0));
 
   useEffect(() => {
     if (!cotizacionId) {
@@ -53,18 +65,13 @@ export default function AgregarExamenCotizacionScreen() {
           obtenerItemsCotizacion(cotizacionId),
         ]);
         if (cancelled) return;
-        setItems(
-          itemsApi.map((i) => ({
-            examen_id: i.examen_id,
-            nombre: i.nombre,
-            cantidad: i.cantidad,
-            precio_base: i.precio_base,
-            precio_final: i.precio_final,
-          }))
-        );
+        setItems(itemsApi);
         if (cot.pedido_id) {
           const ped = await obtenerPedido(cot.pedido_id);
-          if (!cancelled && ped?.sede_id) setSedeId(ped.sede_id);
+          if (!cancelled) {
+            if (ped?.sede_id) setSedeId(ped.sede_id);
+            if (ped?.empresa_id) setEmpresaId(ped.empresa_id);
+          }
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Error al cargar');
@@ -82,10 +89,9 @@ export default function AgregarExamenCotizacionScreen() {
     setResultadosBusqueda([]);
     try {
       const list = await buscarExamenesApi(sedeId, q);
-      const enItems = new Set(items.map((i) => i.examen_id));
       const seen = new Set<number>();
       const sinRepetidos = list.filter((e) => {
-        if (enItems.has(e.examen_id) || seen.has(e.examen_id)) return false;
+        if (idsEnItems.has(e.examen_id) || seen.has(e.examen_id)) return false;
         seen.add(e.examen_id);
         return true;
       });
@@ -93,38 +99,86 @@ export default function AgregarExamenCotizacionScreen() {
     } finally {
       setLoadingBusqueda(false);
     }
-  }, [buscarExamen, sedeId, buscarExamenesApi, items]);
+  }, [buscarExamen, sedeId, buscarExamenesApi, idsEnItems]);
+
+  /** Persiste la nueva lista de items en la cotización. El hook hace el normalize hibrido. */
+  const persistirItems = useCallback(
+    async (nuevos: CotizacionItem[]) => {
+      if (!cotizacionId) return;
+      await actualizarCotizacion(cotizacionId, {
+        items: nuevos.map((i) => ({
+          tipo_item: getTipoItem(i),
+          perfil_id: i.perfil_id ?? null,
+          tipo_emo: i.tipo_emo ?? null,
+          examen_id: i.examen_id ?? null,
+          nombre: i.nombre,
+          cantidad: i.cantidad,
+          precio_base: i.precio_base,
+          precio_final: i.precio_final,
+        })),
+      });
+    },
+    [cotizacionId, actualizarCotizacion]
+  );
 
   const handleAgregar = useCallback(
     async (examen: ExamenBusqueda) => {
-      if (!cotizacionId || items.some((i) => i.examen_id === examen.examen_id)) return;
+      if (!cotizacionId || idsEnItems.has(examen.examen_id)) return;
       setAgregandoId(examen.examen_id);
       try {
-        const newItems = [
-          ...items,
-          {
-            examen_id: examen.examen_id,
-            nombre: examen.nombre_examen,
-            cantidad: 1,
-            precio_base: examen.precio,
-            precio_final: examen.precio,
-          },
-        ];
-        await actualizarCotizacion(cotizacionId, {
-          items: newItems.map((i) => ({
-            examen_id: i.examen_id,
-            nombre: i.nombre,
-            cantidad: i.cantidad,
-            precio_base: i.precio_base,
-            precio_final: i.precio_final,
-          })),
-        });
+        const nuevo: CotizacionItem = {
+          tipo_item: 'EXAMEN',
+          examen_id: examen.examen_id,
+          perfil_id: null,
+          tipo_emo: null,
+          nombre: examen.nombre_examen,
+          cantidad: 1,
+          precio_base: examen.precio,
+          precio_final: examen.precio,
+        };
+        await persistirItems([...items, nuevo]);
         router.back();
       } catch {
         setAgregandoId(null);
       }
     },
-    [cotizacionId, items, actualizarCotizacion]
+    [cotizacionId, items, idsEnItems, persistirItems]
+  );
+
+  const handlePickerSelect = useCallback(
+    async (sel: PickerSelection) => {
+      if (!cotizacionId) return;
+      const nuevoItem: CotizacionItem =
+        sel.tipo_item === 'PERFIL'
+          ? {
+              tipo_item: 'PERFIL',
+              perfil_id: sel.perfil_id,
+              tipo_emo: sel.tipo_emo,
+              examen_id: null,
+              nombre: sel.nombre,
+              cantidad: sel.cantidad,
+              precio_base: sel.precio_base,
+              precio_final: sel.precio_base,
+            }
+          : {
+              tipo_item: 'EXAMEN',
+              examen_id: sel.examen_id,
+              perfil_id: null,
+              tipo_emo: null,
+              nombre: sel.nombre,
+              cantidad: sel.cantidad,
+              precio_base: sel.precio_base,
+              precio_final: sel.precio_base,
+            };
+      if (clavesEnItems.has(itemKey(nuevoItem))) return;
+      try {
+        await persistirItems([...items, nuevoItem]);
+        router.back();
+      } catch {
+        // error mostrado por el hook
+      }
+    },
+    [cotizacionId, items, clavesEnItems, persistirItems]
   );
 
   if (!cotizacionId) {
@@ -169,12 +223,26 @@ export default function AgregarExamenCotizacionScreen() {
         <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
           <Ionicons name="arrow-back" size={24} color={primaryColor} />
         </TouchableOpacity>
-        <ThemedText type="subtitle" style={[styles.title, { color: '#000' }]}>
-          Agregar examen
+        <ThemedText type="subtitle" style={[styles.title, { color: textColor }]}>
+          Agregar examen / perfil
         </ThemedText>
       </View>
 
-      <View style={[styles.buscarWrap, { borderColor: primaryColor + '25', marginHorizontal: 20, marginTop: 20 }]}>
+      <TouchableOpacity
+        style={[
+          styles.pickerBtn,
+          { borderColor: primaryColor, backgroundColor: primaryColor + '14' },
+        ]}
+        onPress={() => setPickerVisible(true)}
+        activeOpacity={0.7}
+      >
+        <Ionicons name="add-circle" size={22} color={primaryColor} />
+        <ThemedText style={[styles.pickerBtnText, { color: primaryColor }]}>
+          Agregar perfil EMO
+        </ThemedText>
+      </TouchableOpacity>
+
+      <View style={[styles.buscarWrap, { borderColor: primaryColor + '25', backgroundColor: inputSurfaceColor, marginHorizontal: 20, marginTop: 12 }]}>
         <TextInput
           style={styles.buscarInput}
           placeholder="Mín. 2 letras..."
@@ -196,8 +264,33 @@ export default function AgregarExamenCotizacionScreen() {
         </TouchableOpacity>
       </View>
       <ThemedText style={[styles.hint, { marginHorizontal: 20, marginTop: 8 }]}>
-        Escriba al menos 2 letras y pulse el ícono para buscar (exámenes de la sede del pedido).
+        Para exámenes sueltos: escriba al menos 2 letras y pulse buscar. Para perfiles EMO completos use el botón de arriba.
       </ThemedText>
+
+      <PerfilExamenPicker
+        visible={pickerVisible}
+        onClose={() => setPickerVisible(false)}
+        sedeId={sedeId}
+        empresaId={empresaId}
+        onSelect={handlePickerSelect}
+        soloTab="PERFIL"
+        titulo="Agregar perfil EMO"
+      />
+
+      {/* Resumen de items existentes (mostrando PERFIL/EXAMEN). */}
+      {items.length > 0 ? (
+        <View style={[styles.resumenWrap, { borderColor: primaryColor + '20', backgroundColor: cardBackground, borderLeftColor: primaryColor }]}>
+          <ThemedText style={styles.resumenTitle}>Items actuales ({items.length})</ThemedText>
+          {items.slice(0, 3).map((it) => (
+            <View key={itemKey(it)} style={styles.resumenRow}>
+              <ItemNombre item={it} numberOfLines={1} size="sm" />
+            </View>
+          ))}
+          {items.length > 3 ? (
+            <ThemedText style={styles.resumenMore}>+ {items.length - 3} más…</ThemedText>
+          ) : null}
+        </View>
+      ) : null}
 
       <ScrollView
         style={styles.scroll}
@@ -205,17 +298,17 @@ export default function AgregarExamenCotizacionScreen() {
         showsVerticalScrollIndicator={false}
       >
         {resultadosBusqueda === null ? (
-          <View style={[styles.placeholder, { borderColor: primaryColor + '20' }]}>
+          <View style={[styles.placeholder, { borderColor: primaryColor + '20', backgroundColor: cardBackground, borderLeftColor: primaryColor }]}>
             <Ionicons name="search-outline" size={48} color={primaryColor} style={{ opacity: 0.5 }} />
             <ThemedText style={styles.placeholderText}>Use la barra de arriba y pulse buscar para listar exámenes.</ThemedText>
           </View>
         ) : loadingBusqueda ? (
-          <View style={[styles.placeholder, { borderColor: primaryColor + '20' }]}>
+          <View style={[styles.placeholder, { borderColor: primaryColor + '20', backgroundColor: cardBackground, borderLeftColor: primaryColor }]}>
             <ActivityIndicator size="large" color={primaryColor} />
             <ThemedText style={styles.placeholderText}>Buscando...</ThemedText>
           </View>
         ) : resultadosBusqueda.length === 0 ? (
-          <View style={[styles.placeholder, { borderColor: primaryColor + '20' }]}>
+          <View style={[styles.placeholder, { borderColor: primaryColor + '20', backgroundColor: cardBackground, borderLeftColor: primaryColor }]}>
             <ThemedText style={styles.placeholderText}>Sin resultados. Pruebe otro término.</ThemedText>
           </View>
         ) : (
@@ -228,7 +321,7 @@ export default function AgregarExamenCotizacionScreen() {
                   key={`${e.examen_id}-${idx}`}
                   style={[
                     styles.resultCard,
-                    { borderColor: primaryColor + '25' },
+                    { borderColor: primaryColor + '25', backgroundColor: cardBackground, borderLeftColor: primaryColor },
                     yaAgregado && styles.resultCardDisabled,
                   ]}
                   onPress={() => !yaAgregado && handleAgregar(e)}
@@ -298,6 +391,7 @@ const styles = StyleSheet.create({
     padding: 32,
     borderRadius: 16,
     borderWidth: 1,
+    borderLeftWidth: 4,
     alignItems: 'center',
     gap: 12,
   },
@@ -307,14 +401,38 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#fff',
     borderRadius: 14,
     padding: 16,
     borderWidth: 1,
+    borderLeftWidth: 4,
   },
   resultCardDisabled: { opacity: 0.7 },
   resultContent: { flex: 1, marginRight: 12 },
   resultNombre: { fontSize: 15, fontWeight: '600', marginBottom: 4 },
   resultPrecio: { fontSize: 14, fontWeight: '700', opacity: 0.9 },
   resultBadge: { fontSize: 12, opacity: 0.7 },
+  pickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 20,
+    marginTop: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    justifyContent: 'center',
+  },
+  pickerBtnText: { fontSize: 14, fontWeight: '700' },
+  resumenWrap: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderLeftWidth: 4,
+  },
+  resumenTitle: { fontSize: 12, fontWeight: '700', opacity: 0.8, marginBottom: 6 },
+  resumenRow: { paddingVertical: 4 },
+  resumenMore: { fontSize: 12, opacity: 0.7, marginTop: 4 },
 });

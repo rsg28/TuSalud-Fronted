@@ -15,8 +15,16 @@ interface RegisterData {
   password: string;
   nombre_completo: string;
   telefono?: string;
+  /** DNI requerido para rol paciente; opcional para cliente. */
+  dni?: string;
   ruc?: string;
   tipo_ruc?: 'NINGUNO' | 'RUC10' | 'RUC20';
+  /** YYYY-MM-DD */
+  fecha_nacimiento?: string;
+  sexo?: 'HOMBRE' | 'MUJER';
+  direccion?: string;
+  /** Solo cliente y paciente para registro público. */
+  rol?: 'cliente' | 'paciente';
 }
 
 interface AuthUserResponse {
@@ -25,9 +33,14 @@ interface AuthUserResponse {
   email: string;
   nombre_completo: string;
   telefono?: string | null;
+  dni?: string | null;
   ruc?: string | null;
   tipo_ruc?: string | null;
-  rol: 'manager' | 'vendedor' | 'cliente';
+  fecha_nacimiento?: string | null;
+  sexo?: 'HOMBRE' | 'MUJER' | null;
+  direccion?: string | null;
+  empresa_id?: number | null;
+  rol: 'manager' | 'vendedor' | 'cliente' | 'paciente';
 }
 
 interface LoginResponse {
@@ -76,8 +89,13 @@ export function useAuth() {
       const user = {
         ...data.user,
         telefono: data.user.telefono ?? undefined,
+        dni: data.user.dni ?? undefined,
         ruc: data.user.ruc ?? undefined,
         tipo_ruc: data.user.tipo_ruc ?? undefined,
+        fecha_nacimiento: data.user.fecha_nacimiento ?? undefined,
+        sexo: data.user.sexo ?? undefined,
+        direccion: data.user.direccion ?? undefined,
+        empresa_id: data.user.empresa_id ?? undefined,
       };
       await storage.setToken(data.token);
       await storage.setUser(user);
@@ -105,15 +123,25 @@ export function useAuth() {
           password: data.password,
           nombre_completo: data.nombre_completo,
           telefono: data.telefono || undefined,
+          dni: data.dni || undefined,
           ruc: data.ruc || undefined,
           tipo_ruc: data.tipo_ruc || 'NINGUNO',
+          fecha_nacimiento: data.fecha_nacimiento || undefined,
+          sexo: data.sexo || undefined,
+          direccion: data.direccion || undefined,
+          rol: data.rol || 'cliente',
         },
       });
       const user = {
         ...res.user,
         telefono: res.user.telefono ?? undefined,
+        dni: res.user.dni ?? undefined,
         ruc: res.user.ruc ?? undefined,
         tipo_ruc: res.user.tipo_ruc ?? undefined,
+        fecha_nacimiento: res.user.fecha_nacimiento ?? undefined,
+        sexo: res.user.sexo ?? undefined,
+        direccion: res.user.direccion ?? undefined,
+        empresa_id: res.user.empresa_id ?? undefined,
       };
       await storage.setToken(res.token);
       await storage.setUser(user);

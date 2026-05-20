@@ -6,6 +6,8 @@ export interface Sede {
   id: number;
   nombre: string;
   activa: boolean;
+  /** Presente si el backend incluye columna / campo en el listado de sedes. */
+  direccion?: string | null;
 }
 
 export function useSedes() {
@@ -18,8 +20,15 @@ export function useSedes() {
     try {
       const token = await storage.getToken();
       if (!token) throw new Error('Debes iniciar sesión');
-      const res = await api.request<{ sedes: Array<{ id: number; nombre: string; activa: number }> }>('/api/sedes', { token });
-      return res.sedes.map((s) => ({ ...s, activa: Boolean(s.activa) }));
+      const res = await api.request<{
+        sedes: Array<{ id: number; nombre: string; activa: number; direccion?: string | null }>;
+      }>('/api/sedes', { token });
+      return res.sedes.map((s) => ({
+        id: s.id,
+        nombre: s.nombre,
+        activa: Boolean(s.activa),
+        direccion: s.direccion,
+      }));
     } catch (err: any) {
       const msg = err?.message || 'Error al listar sedes';
       setError(msg);

@@ -1,74 +1,185 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { StyleSheet, View, TouchableOpacity, ScrollView, ActivityIndicator, Modal, Pressable, TextInput } from 'react-native';
+import {
+  StyleSheet,
+  View,
+  TouchableOpacity,
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  TextInput,
+  Alert,
+} from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 import { Ionicons } from '@expo/vector-icons';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { useUser } from '@/contexts/UserContext';
 import { usePedidos } from '@/hooks/usePedidos';
-import { useIsDesktop } from '@/hooks/use-is-web';
 import { useSolicitudesAgregar, type SolicitudAgregar } from '@/hooks/useSolicitudesAgregar';
+import {
+  useSolicitudesCancelacion,
+  type SolicitudCancelacion,
+} from '@/hooks/useSolicitudesCancelacion';
 import type { PedidoDetail, HistorialItem } from '@/hooks/usePedidos';
-import type { EstadoPedido } from '@/constants/ventasData';
 import { getLabelEstadoPedido } from '@/utils/estadoPedido';
-
-// Orden de estados del pedido (para historial/visual)
-const ESTADOS_PEDIDO_ORDER: EstadoPedido[] = [
-  'PENDIENTE',
-  'ESPERA_COTIZACION',
-  'LISTO_PARA_COTIZACION',
-  'FALTA_APROBAR_COTIZACION',
-  'COTIZACION_APROBADA',
-  'COTIZACION_RECHAZADA',
-  'FALTA_PAGO_FACTURA',
-  'FACTURADO',
-  'COMPLETADO',
-  'CANCELADO',
-];
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 
 function formatFecha(iso?: string | null): string {
   if (!iso) return '—';
   try {
     const d = new Date(iso);
-    return d.toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleDateString('es-PE', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   } catch {
     return iso;
   }
 }
 
+/** Texto corto por `tipo_evento` de `historial_pedido` (API). */
+const ETIQUETAS_TIPO_HISTORIAL: Record<string, string> = {
+  CREACION: 'Alta del pedido',
+  COTIZACION_ENVIADA: 'Cotización enviada',
+  COTIZACION_APROBADA: 'Cotización aprobada',
+  COTIZACION_RECHAZADA: 'Cotización rechazada',
+  SOLICITUD_MANAGER: 'Gestión del pedido',
+  PRECIO_APROBADO: 'Precio aprobado',
+  FACTURA_EMITIDA: 'Factura emitida',
+  FACTURA_ANULADA: 'Factura anulada',
+  FACTURA_ENVIADA_CLIENTE: 'Factura al cliente',
+  PAGO_RECIBIDO: 'Pago recibido',
+  COTIZACION_ELIMINADA: 'Cotización eliminada',
+  PEDIDO_COMPLETADO: 'Pedido completado',
+};
+
+function etiquetaTipoHistorial(tipo: string | undefined): string {
+  if (!tipo) return 'Evento';
+  return ETIQUETAS_TIPO_HISTORIAL[tipo] ?? tipo.replace(/_/g, ' ');
+}
+
+/** Muestra montos sólo cuando ambos valores son numéricos; si no, texto genérico. */
+function formatoCambioValorHistorial(a: unknown, b: unknown): string | null {
+  const na = typeof a === 'number' ? a : a != null && String(a).trim() !== '' ? Number(a) : NaN;
+  const nb = typeof b === 'number' ? b : b != null && String(b).trim() !== '' ? Number(b) : NaN;
+  if (Number.isFinite(na) && Number.isFinite(nb)) {
+    return `Antes S/ ${na.toFixed(2)} · Después S/ ${nb.toFixed(2)}`;
+  }
+  if (a != null || b != null) {
+    return `Cambio: ${String(a ?? '—')} → ${String(b ?? '—')}`;
+  }
+  return null;
+}
+
+/**
+ * Calcula los colores del pill de estado según el estado del pedido.
+ * Verde = éxito (facturado/completado); ámbar = pendiente; rojo = rechazo/cancelación.
+ */
+function getEstadoColors(
+  estado: string,
+  primary: string,
+  scheme: 'light' | 'dark'
+): { bg: string; fg: string; dot: string } {
+  const isDark = scheme === 'dark';
+  if (estado === 'CANCELADO') {
+    return { bg: isDark ? '#1f2937' : '#e5e7eb', fg: isDark ? '#cbd5e1' : '#475569', dot: '#94a3b8' };
+  }
+  if (estado === 'COTIZACION_RECHAZADA') {
+    return { bg: isDark ? '#3b0f12' : '#fee2e2', fg: '#dc2626', dot: '#dc2626' };
+  }
+  if (estado === 'COMPLETADO') {
+    return { bg: isDark ? '#0b3320' : '#dcfce7', fg: '#16a34a', dot: '#16a34a' };
+  }
+  if (estado === 'FACTURADO') {
+    return { bg: isDark ? '#0d2538' : '#dbeafe', fg: '#1d4ed8', dot: '#3b82f6' };
+  }
+  if (estado === 'FALTA_PAGO_FACTURA') {
+    return { bg: isDark ? '#3a1e07' : '#ffedd5', fg: '#9a3412', dot: '#ea580c' };
+  }
+  if (
+    estado === 'PENDIENTE' ||
+    estado === 'ESPERA_COTIZACION' ||
+    estado === 'LISTO_PARA_COTIZACION'
+  ) {
+    return { bg: isDark ? '#3b2a0c' : '#fef3c7', fg: '#b45309', dot: '#f59e0b' };
+  }
+  if (estado === 'COTIZACION_APROBADA') {
+    return { bg: isDark ? '#0d2538' : '#dbeafe', fg: '#1d4ed8', dot: '#3b82f6' };
+  }
+  return { bg: primary + (isDark ? '33' : '18'), fg: primary, dot: primary };
+}
+
 export default function DetallePedidoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const colorScheme = useColorScheme() ?? 'light';
   const primaryColor = useThemeColor({}, 'primary');
-  const { obtenerPedido } = usePedidos();
-  const {
-    setPedidoIdParaCotizar,
-    setPedidoIdParaFacturar,
-    setCotizacionesFiltroDesdePedido,
-    cotizaciones,
-  } = useVentasContext();
+  const cardBackground = useThemeColor({}, 'cardBackground');
+  const textColor = useThemeColor({}, 'text');
+  const borderSoft = useThemeColor({ light: '#e5e7eb', dark: '#27313b' }, 'border');
+  const textMuted = useThemeColor({ light: '#64748b', dark: '#94a3b8' }, 'text');
+  const surfaceSubtle = useThemeColor({ light: '#f8fafc', dark: '#101820' }, 'cardBackground');
+  const { obtenerPedido, marcarCompletado } = usePedidos();
+  const { setPedidoIdParaFacturar } = useVentasContext();
   const { isCliente, isManager, isVendedor } = useUser();
-  const isDesktop = useIsDesktop();
+  const [completandoPedido, setCompletandoPedido] = useState(false);
 
   const pedidoId = id ? parseInt(id, 10) : null;
   const [pedidoDetail, setPedidoDetail] = useState<PedidoDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { listarPorPedido, actualizarEstado } = useSolicitudesAgregar();
+  const {
+    listar: listarCancelaciones,
+    crear: crearCancelacion,
+    responder: responderCancelacion,
+  } = useSolicitudesCancelacion();
   const [solicitudes, setSolicitudes] = useState<SolicitudAgregar[]>([]);
-  const [modalSolicitudMsg, setModalSolicitudMsg] = useState<{ solicitud: SolicitudAgregar; texto: string } | null>(null);
+  const [cancelaciones, setCancelaciones] = useState<SolicitudCancelacion[]>([]);
+  const [mostrarModalCancelar, setMostrarModalCancelar] = useState(false);
+  const [mensajeCancelar, setMensajeCancelar] = useState('');
+  const [procesandoCancelacion, setProcesandoCancelacion] = useState(false);
+  const [rechazarCancelacion, setRechazarCancelacionState] = useState<SolicitudCancelacion | null>(
+    null
+  );
+  const [mensajeRechazoCancel, setMensajeRechazoCancel] = useState('');
+  const [modalSolicitudMsg, setModalSolicitudMsg] = useState<{
+    solicitud: SolicitudAgregar;
+    texto: string;
+  } | null>(null);
   const [rechazarSolicitud, setRechazarSolicitud] = useState<SolicitudAgregar | null>(null);
   const [mensajeRechazo, setMensajeRechazo] = useState('');
   const [actualizandoEstado, setActualizandoEstado] = useState(false);
 
   const recargarSolicitudes = useCallback(() => {
     if (pedidoId) {
-      listarPorPedido(pedidoId).then((r) => setSolicitudes(r.solicitudes ?? [])).catch(() => setSolicitudes([]));
+      listarPorPedido(pedidoId)
+        .then((r) => setSolicitudes(r.solicitudes ?? []))
+        .catch(() => setSolicitudes([]));
     }
   }, [pedidoId, listarPorPedido]);
+
+  const recargarCancelaciones = useCallback(() => {
+    if (pedidoId) {
+      listarCancelaciones({ pedidoId })
+        .then((r) => setCancelaciones(r.solicitudes ?? []))
+        .catch(() => setCancelaciones([]));
+    }
+  }, [pedidoId, listarCancelaciones]);
+
+  /** Recarga el pedido sin pantalla de carga completa (p. ej. al volver de aprobar cotización). */
+  const recargarPedido = useCallback(() => {
+    if (!pedidoId) return;
+    obtenerPedido(pedidoId)
+      .then(setPedidoDetail)
+      .catch(() => {});
+  }, [pedidoId, obtenerPedido]);
 
   useEffect(() => {
     if (!pedidoId) {
@@ -89,27 +200,54 @@ export default function DetallePedidoScreen() {
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [pedidoId, obtenerPedido]);
 
   useEffect(() => {
-    if (pedidoId && pedidoDetail) recargarSolicitudes();
-  }, [pedidoId, pedidoDetail, recargarSolicitudes]);
+    if (pedidoId && pedidoDetail) {
+      recargarSolicitudes();
+      recargarCancelaciones();
+    }
+  }, [pedidoId, pedidoDetail, recargarSolicitudes, recargarCancelaciones]);
 
   useFocusEffect(
     useCallback(() => {
-      if (pedidoId) recargarSolicitudes();
-    }, [pedidoId, recargarSolicitudes])
+      if (pedidoId) {
+        recargarPedido();
+        recargarSolicitudes();
+        recargarCancelaciones();
+      }
+    }, [pedidoId, recargarPedido, recargarSolicitudes, recargarCancelaciones])
   );
 
   const pedido = useMemo(() => {
     if (!pedidoDetail) return null;
-    const examenes = (pedidoDetail.examenes ?? []).map((e: any) => ({
-      id: e.id ?? e.examen_id,
-      nombre: e.examen_nombre ?? e.nombre_examen ?? `Examen ${e.examen_id}`,
-      cantidad: Number(e.cantidad) || 0,
-      precio_base: Number(e.precio_base) || 0,
-    }));
+    const examenes = (pedidoDetail.examenes ?? []).map((e: any) => {
+      const tipo_item: 'PERFIL' | 'EXAMEN' =
+        (typeof e.tipo_item === 'string' ? e.tipo_item.toUpperCase() : null) === 'PERFIL'
+          ? 'PERFIL'
+          : e.perfil_id
+            ? 'PERFIL'
+            : 'EXAMEN';
+      const nombre =
+        tipo_item === 'PERFIL'
+          ? (e.perfil_nombre ?? e.nombre ?? `Perfil ${e.perfil_id ?? ''}`)
+          : (e.examen_nombre ?? e.nombre_examen ?? e.nombre ?? `Examen ${e.examen_id ?? ''}`);
+      return {
+        id: e.id ?? e.examen_id ?? e.perfil_id,
+        tipo_item,
+        perfil_id: e.perfil_id ?? null,
+        tipo_emo: e.tipo_emo ?? null,
+        examen_id: e.examen_id ?? null,
+        perfil_nombre: e.perfil_nombre ?? null,
+        examen_nombre: e.examen_nombre ?? e.nombre_examen ?? null,
+        nombre,
+        cantidad: Number(e.cantidad) || 0,
+        precio_base: Number(e.precio_base) || 0,
+      };
+    });
     return {
       ...pedidoDetail,
       cotizacion_id: pedidoDetail.cotizacion_principal_id ?? (pedidoDetail as any).cotizacion_id,
@@ -118,13 +256,21 @@ export default function DetallePedidoScreen() {
   }, [pedidoDetail]);
 
   const historial = useMemo(() => {
-    const raw = pedidoDetail?.historial ?? [];
-    return raw.map((h: HistorialItem) => ({
-      id: h.id,
+    const raw = (pedidoDetail?.historial ?? []) as HistorialItem[];
+    const sorted = [...raw].sort((a, b) => {
+      const ta = new Date(a.created_at ?? 0).getTime();
+      const tb = new Date(b.created_at ?? 0).getTime();
+      if (ta !== tb) return ta - tb;
+      return (Number(a.id) || 0) - (Number(b.id) || 0);
+    });
+    return sorted.map((h, idx) => ({
+      reactKey:
+        h.id != null ? `historial-${h.id}` : `historial-i${idx}-${h.created_at ?? 'na'}`,
+      tipo_evento: h.tipo_evento,
+      etiquetaTipo: etiquetaTipoHistorial(h.tipo_evento),
       descripcion: h.descripcion,
       usuario: h.usuario_nombre ?? (h as any).usuario,
-      valor_anterior: h.valor_anterior,
-      valor_nuevo: h.valor_nuevo,
+      lineaValor: formatoCambioValorHistorial(h.valor_anterior, h.valor_nuevo),
       atendidos: h.atendidos,
       no_atendidos: h.no_atendidos,
       fecha: formatFecha(h.created_at),
@@ -133,7 +279,7 @@ export default function DetallePedidoScreen() {
 
   const cotizacionBase = useMemo(() => {
     const cots = (pedidoDetail as any)?.cotizaciones ?? [];
-    return Array.isArray(cots) ? cots.find((c: any) => !c.es_complementaria) ?? null : null;
+    return Array.isArray(cots) ? (cots.find((c: any) => !c.es_complementaria) ?? null) : null;
   }, [pedidoDetail]);
 
   const cotizacionesDelPedido = useMemo(() => {
@@ -165,6 +311,125 @@ export default function DetallePedidoScreen() {
     [solicitudes]
   );
 
+  // -------------------------------------------------------------------------
+  // Hooks de cancelación (deben declararse ANTES de cualquier early-return
+  // para no violar las reglas de hooks de React).
+  // -------------------------------------------------------------------------
+  const cancelacionPendiente = useMemo(
+    () => cancelaciones.find((c) => c.estado === 'PENDIENTE') ?? null,
+    [cancelaciones]
+  );
+  const ultimaCancelacionRechazada = useMemo(() => {
+    const rechazadas = cancelaciones.filter((c) => c.estado === 'RECHAZADA');
+    if (rechazadas.length === 0) return null;
+    return rechazadas.reduce((a, b) =>
+      new Date(a.fecha_solicitud).getTime() > new Date(b.fecha_solicitud).getTime() ? a : b
+    );
+  }, [cancelaciones]);
+
+  /**
+   * Estados de pedido en los que el cliente todavía puede pedir la cancelación.
+   * Debe mantenerse alineado con ESTADOS_CANCELABLES del backend
+   * (controllers/solicitudesCancelacionController.js).
+   */
+  const pedidoEsCancelable = useMemo(() => {
+    const estado = (pedidoDetail as any)?.estado;
+    if (!estado) return false;
+    const cancelables = new Set([
+      'PENDIENTE',
+      'ESPERA_COTIZACION',
+      'COTIZACION_ENVIADA',
+      'COTIZACION_RECHAZADA',
+      'COTIZACION_APROBADA',
+      'LISTO_PARA_COTIZACION',
+    ]);
+    return cancelables.has(estado);
+  }, [pedidoDetail]);
+
+  const handleEnviarSolicitudCancelacion = useCallback(async () => {
+    if (!pedidoId) return;
+    setProcesandoCancelacion(true);
+    try {
+      await crearCancelacion(pedidoId, mensajeCancelar.trim() || undefined);
+      setMostrarModalCancelar(false);
+      setMensajeCancelar('');
+      recargarCancelaciones();
+    } catch (err: any) {
+      Alert.alert('No se pudo enviar', err?.message ?? 'Error desconocido');
+    } finally {
+      setProcesandoCancelacion(false);
+    }
+  }, [pedidoId, mensajeCancelar, crearCancelacion, recargarCancelaciones]);
+
+  const handleAprobarCancelacion = useCallback(
+    (solicitud: SolicitudCancelacion) => {
+      const ejecutar = async () => {
+        setProcesandoCancelacion(true);
+        try {
+          await responderCancelacion(solicitud.id, 'APROBADA');
+          Alert.alert('Pedido cancelado', 'El pedido fue cancelado y eliminado.', [
+            { text: 'OK', onPress: () => router.back() },
+          ]);
+        } catch (err: any) {
+          Alert.alert('No se pudo aprobar', err?.message ?? 'Error desconocido');
+          setProcesandoCancelacion(false);
+        }
+      };
+      Alert.alert(
+        'Aprobar cancelación',
+        'Esto cancelará y ELIMINARÁ el pedido junto con sus cotizaciones, facturas e historial. ¿Confirmar?',
+        [
+          { text: 'No', style: 'cancel' },
+          { text: 'Sí, cancelar pedido', style: 'destructive', onPress: ejecutar },
+        ]
+      );
+    },
+    [responderCancelacion, router]
+  );
+
+  const handleRechazarCancelacion = useCallback(async () => {
+    if (!rechazarCancelacion || !mensajeRechazoCancel.trim()) return;
+    setProcesandoCancelacion(true);
+    try {
+      await responderCancelacion(
+        rechazarCancelacion.id,
+        'RECHAZADA',
+        mensajeRechazoCancel.trim()
+      );
+      setRechazarCancelacionState(null);
+      setMensajeRechazoCancel('');
+      recargarCancelaciones();
+    } catch (err: any) {
+      Alert.alert('No se pudo rechazar', err?.message ?? 'Error desconocido');
+    } finally {
+      setProcesandoCancelacion(false);
+    }
+  }, [rechazarCancelacion, mensajeRechazoCancel, responderCancelacion, recargarCancelaciones]);
+
+  const handleMarcarCompletado = useCallback(() => {
+    if (!pedidoId) return;
+    const ejecutar = async () => {
+      setCompletandoPedido(true);
+      try {
+        await marcarCompletado(pedidoId);
+        const fresh = await obtenerPedido(pedidoId);
+        setPedidoDetail(fresh);
+      } catch (err: any) {
+        Alert.alert('No se pudo completar', err?.message ?? 'Error desconocido');
+      } finally {
+        setCompletandoPedido(false);
+      }
+    };
+    Alert.alert(
+      'Marcar como completado',
+      'El pedido se cerrará y ya no admitirá cambios. ¿Confirmas?',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Completar', style: 'default', onPress: ejecutar },
+      ]
+    );
+  }, [pedidoId, marcarCompletado, obtenerPedido]);
+
   const handleCrearComplementariaDesdePedido = () => {
     if (!pedido || !cotizacionBase) return;
     router.push({
@@ -178,278 +443,459 @@ export default function DetallePedidoScreen() {
 
   if (loading && !pedidoDetail) {
     return (
-      <ThemedView style={styles.container}>
-        <View style={styles.header}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={24} color={primaryColor} />
-          </TouchableOpacity>
-          <ThemedText type="title" style={styles.title}>Cargando...</ThemedText>
-        </View>
+      <TuSaludScreenShell title="Cargando pedido" onBack={() => router.back()}>
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="large" color={primaryColor} />
-          <ThemedText style={styles.loadingText}>Cargando pedido</ThemedText>
+          <ThemedText style={styles.loadingText}>Cargando información del pedido…</ThemedText>
         </View>
-      </ThemedView>
+      </TuSaludScreenShell>
     );
   }
 
   if (error && !pedidoDetail) {
     return (
-      <ThemedView style={styles.container}>
-        <View style={styles.header}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={24} color={primaryColor} />
-          </TouchableOpacity>
-        </View>
+      <TuSaludScreenShell title="Pedido" onBack={() => router.back()}>
         <View style={styles.loadingWrap}>
-          <Ionicons name="alert-circle-outline" size={48} color={primaryColor} />
-          <ThemedText style={styles.error}>{error}</ThemedText>
+          <Ionicons name="alert-circle-outline" size={48} color="#dc2626" />
+          <ThemedText style={styles.errorText}>{error}</ThemedText>
         </View>
-      </ThemedView>
+      </TuSaludScreenShell>
     );
   }
 
   if (!pedido) {
     return (
-      <ThemedView style={styles.container}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <ThemedText style={styles.error}>Pedido no encontrado</ThemedText>
-      </ThemedView>
+      <TuSaludScreenShell title="Pedido" onBack={() => router.back()}>
+        <View style={styles.loadingWrap}>
+          <Ionicons name="document-text-outline" size={48} color={textMuted} />
+          <ThemedText style={styles.errorText}>Pedido no encontrado</ThemedText>
+        </View>
+      </TuSaludScreenShell>
     );
   }
 
-  // Mostrar acción si falta generar (o regenerar) cotización
+  const estadoColors = getEstadoColors(pedido.estado as string, primaryColor, colorScheme);
+  const estadoLabel = getLabelEstadoPedido(pedido as any);
+
   const necesitaCotizacion =
     !pedido.cotizacion_id ||
     pedido.estado === 'PENDIENTE' ||
     pedido.estado === 'ESPERA_COTIZACION' ||
     pedido.estado === 'COTIZACION_RECHAZADA';
-  // Mostrar acción si falta generar factura (cuando la cotización ya fue aprobada)
+  /**
+   * Necesita facturar solo cuando aún no existe factura (`!pedido.factura_id`)
+   * y el pedido está aprobado. Si ya existe factura (`FALTA_PAGO_FACTURA`),
+   * la acción es cobrarla, no generarla.
+   */
   const necesitaFactura =
-    (pedido.estado === 'COTIZACION_APROBADA' || pedido.estado === 'FALTA_PAGO_FACTURA') &&
-    !pedido.factura_id;
+    pedido.estado === 'COTIZACION_APROBADA' && !pedido.factura_id;
+  /** Pedido ya facturado pero esperando pago. */
+  const facturaPendientePago = pedido.estado === 'FALTA_PAGO_FACTURA';
+  /** Pedido pagado, listo para que el manager lo cierre como COMPLETADO. */
+  const puedeCompletar = pedido.estado === 'FACTURADO' && (isManager || isVendedor);
   const handleGenerarCotizacion = () => {
     router.push({ pathname: '/nueva-cotizacion', params: { pedidoId: String(pedido.id) } });
   };
-
   const handleIrAFacturas = () => {
     setPedidoIdParaFacturar(pedido.id);
     router.push('/nueva-factura');
   };
 
+  const totalEmpleados = pedido.total_empleados ?? (pedido as any).pacientes?.length ?? 0;
+  const totalExamenes = (pedido.examenes ?? []).reduce(
+    (sum: number, e: any) => sum + (Number(e.cantidad) || 0),
+    0
+  );
+
+  const showAccionCotizacion =
+    necesitaCotizacion &&
+    (cotizacionesDelPedido.length === 0 || pedido.estado === 'COTIZACION_RECHAZADA');
+  const showAccionFactura = necesitaFactura;
+  const showAccionPago = facturaPendientePago && isVendedor;
+  const showAccionCompletar = puedeCompletar;
+  const showActionCard =
+    pedido.estado !== 'CANCELADO' &&
+    !isCliente &&
+    (showAccionCotizacion || showAccionFactura || showAccionPago || showAccionCompletar);
+
   return (
-    <ThemedView style={styles.container}>
-      <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={primaryColor} />
-        </TouchableOpacity>
-        <ThemedText type="title" style={styles.title}>
-          {pedido.numero_pedido}
-        </ThemedText>
+    <TuSaludScreenShell
+      title={pedido.numero_pedido}
+      onBack={() => router.back()}
+      headerRight={
+        <View style={[styles.estadoPill, { backgroundColor: estadoColors.bg }]}>
+          <View style={[styles.estadoDot, { backgroundColor: estadoColors.dot }]} />
+          <ThemedText style={[styles.estadoText, { color: estadoColors.fg }]} numberOfLines={1}>
+            {estadoLabel}
+          </ThemedText>
+        </View>
+      }
+    >
+      {/* HERO: metadatos del pedido en grid */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: cardBackground, borderColor: borderSoft },
+        ]}
+      >
+        <View style={styles.metaGrid}>
+          <MetaCell
+            label="Empresa"
+            value={(pedido as any).empresa_nombre ?? '—'}
+            icon="business-outline"
+            color={primaryColor}
+            mutedColor={textMuted}
+          />
+          <MetaCell
+            label="Sede"
+            value={(pedido as any).sede_nombre ?? '—'}
+            icon="location-outline"
+            color={primaryColor}
+            mutedColor={textMuted}
+          />
+          {(pedido as any).vendedor_nombre ? (
+            <MetaCell
+              label="Vendedor"
+              value={(pedido as any).vendedor_nombre}
+              icon="person-outline"
+              color={primaryColor}
+              mutedColor={textMuted}
+            />
+          ) : null}
+          <MetaCell
+            label="Fecha de creación"
+            value={formatFecha((pedido as any).fecha_creacion ?? (pedido as any).created_at)}
+            icon="calendar-outline"
+            color={primaryColor}
+            mutedColor={textMuted}
+          />
+        </View>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Datos del pedido (empresa, sede, vendedor, fecha) */}
-        <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
-          <ThemedText style={styles.sectionTitle}>Datos del pedido</ThemedText>
-          <View style={styles.datoRow}>
-            <ThemedText style={styles.datoLabel}>Empresa</ThemedText>
-            <ThemedText style={styles.datoValor}>{(pedido as any).empresa_nombre ?? '—'}</ThemedText>
-          </View>
-          <View style={styles.datoRow}>
-            <ThemedText style={styles.datoLabel}>Sede</ThemedText>
-            <ThemedText style={styles.datoValor}>{(pedido as any).sede_nombre ?? '—'}</ThemedText>
-          </View>
-          {(pedido as any).vendedor_nombre && (
-            <View style={styles.datoRow}>
-              <ThemedText style={styles.datoLabel}>Vendedor</ThemedText>
-              <ThemedText style={styles.datoValor}>{(pedido as any).vendedor_nombre}</ThemedText>
-            </View>
-          )}
-          <View style={styles.datoRow}>
-            <ThemedText style={styles.datoLabel}>Fecha de creación</ThemedText>
-            <ThemedText style={styles.datoValor}>{formatFecha((pedido as any).fecha_creacion ?? (pedido as any).created_at)}</ThemedText>
+      {/* COMPOSICIÓN: stats + botón ver pacientes */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: cardBackground, borderColor: borderSoft },
+        ]}
+      >
+        <SectionTitle icon="layers-outline" color={primaryColor} text="Composición" />
+        <View style={styles.statsRow}>
+          <StatTile
+            value={String(totalEmpleados)}
+            label="Pacientes"
+            icon="people-outline"
+            color={primaryColor}
+            surface={surfaceSubtle}
+            border={borderSoft}
+            muted={textMuted}
+          />
+          <StatTile
+            value={String(totalExamenes)}
+            label="Exámenes"
+            icon="document-text-outline"
+            color={primaryColor}
+            surface={surfaceSubtle}
+            border={borderSoft}
+            muted={textMuted}
+          />
+        </View>
+        <TouchableOpacity
+          style={[styles.btnLink, { borderColor: primaryColor + '40', backgroundColor: primaryColor + '0d' }]}
+          onPress={() =>
+            router.push({
+              pathname: '/pacientes-examenes-pedido',
+              params: { id: String(pedido.id) },
+            })
+          }
+          activeOpacity={0.8}
+        >
+          <Ionicons name="people" size={18} color={primaryColor} />
+          <ThemedText style={[styles.btnLinkText, { color: primaryColor }]}>
+            Ver pacientes y exámenes
+          </ThemedText>
+          <Ionicons name="chevron-forward" size={18} color={primaryColor} />
+        </TouchableOpacity>
+      </View>
+
+      {/* ACCIONES PENDIENTES */}
+      {showActionCard ? (
+        <View
+          style={[
+            styles.card,
+            styles.cardAccent,
+            { backgroundColor: cardBackground, borderColor: primaryColor + '40' },
+          ]}
+        >
+          <SectionTitle icon="flash-outline" color={primaryColor} text="Acción pendiente" />
+          <View style={styles.actionsCol}>
+            {showAccionCotizacion && (
+              <TouchableOpacity
+                style={[styles.btnPrimary, { backgroundColor: primaryColor }]}
+                onPress={handleGenerarCotizacion}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="document-text-outline" size={20} color="#fff" />
+                <ThemedText style={styles.btnPrimaryText}>
+                  {pedido.estado === 'COTIZACION_RECHAZADA'
+                    ? 'Crear nueva cotización'
+                    : 'Generar cotización'}
+                </ThemedText>
+              </TouchableOpacity>
+            )}
+            {showAccionFactura && (
+              <TouchableOpacity
+                style={[styles.btnPrimary, { backgroundColor: primaryColor }]}
+                onPress={handleIrAFacturas}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="receipt-outline" size={20} color="#fff" />
+                <ThemedText style={styles.btnPrimaryText}>Generar factura</ThemedText>
+              </TouchableOpacity>
+            )}
+            {showAccionPago && (
+              <TouchableOpacity
+                style={[styles.btnPrimary, { backgroundColor: '#b45309' }]}
+                onPress={handleIrAFacturas}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="cash-outline" size={20} color="#fff" />
+                <ThemedText style={styles.btnPrimaryText}>Registrar pago de factura</ThemedText>
+              </TouchableOpacity>
+            )}
+            {showAccionCompletar && (
+              <TouchableOpacity
+                style={[
+                  styles.btnPrimary,
+                  { backgroundColor: '#16a34a' },
+                  completandoPedido && { opacity: 0.7 },
+                ]}
+                onPress={handleMarcarCompletado}
+                activeOpacity={0.85}
+                disabled={completandoPedido}
+              >
+                {completandoPedido ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Ionicons name="checkmark-done-outline" size={20} color="#fff" />
+                )}
+                <ThemedText style={styles.btnPrimaryText}>
+                  {completandoPedido ? 'Completando…' : 'Marcar como completado'}
+                </ThemedText>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
+      ) : null}
 
-        {/* Estado del pedido: solo el estado actual (valores de la base de datos) */}
-        <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
-          <ThemedText style={styles.sectionTitle}>Estado del pedido</ThemedText>
-          <View style={styles.estadoActualRow}>
-            <View
-              style={[
-                styles.estadoActualDot,
-                {
-                  backgroundColor:
-                    pedido.estado === 'CANCELADO'
-                      ? '#999'
-                      : pedido.estado === 'COTIZACION_RECHAZADA'
-                        ? '#dc2626'
-                        : primaryColor,
-                },
-              ]}
-            />
-            <ThemedText
-              style={[
-                styles.estadoActualLabel,
-                {
-                  color:
-                    pedido.estado === 'CANCELADO'
-                      ? '#666'
-                      : pedido.estado === 'COTIZACION_RECHAZADA'
-                        ? '#dc2626'
-                        : primaryColor,
-                },
-              ]}
-            >
-              {getLabelEstadoPedido(pedido)}
-            </ThemedText>
-          </View>
-        </View>
+      {/* COTIZACIONES */}
+      {(() => {
+        // Para el cliente: solo mostrar cotizaciones en estados que le conciernen.
+        const cotizacionesVisibles = isCliente
+          ? cotizacionesDelPedido.filter((c: any) =>
+              ['ENVIADA_AL_CLIENTE', 'APROBADA', 'RECHAZADA'].includes(c.estado)
+            )
+          : cotizacionesDelPedido;
 
-        {/* Lista de cotizaciones del pedido (principal + complementarias) — solo para vendedor/manager */}
-        {!isCliente && cotizacionesDelPedido.length > 0 && (
-          <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
-            <ThemedText style={styles.sectionTitle}>Cotizaciones</ThemedText>
-            {tieneSolicitudesAprobadasNoCubiertas && cotizacionBase && (
-              <View style={[styles.cotizacionAlert, { borderColor: primaryColor + '30', backgroundColor: primaryColor + '08' }]}>
-                <ThemedText style={styles.cotizacionAlertText}>
-                  Hay solicitudes de agregar exámenes aprobadas para este pedido.
+        if (cotizacionesVisibles.length === 0) return null;
+
+        const getEstadoCotLabel = (estado: string): { label: string; color: string } => {
+          switch (estado) {
+            case 'BORRADOR':             return { label: 'Borrador',             color: '#6b7280' };
+            case 'ENVIADA':              return { label: 'Enviada',              color: '#6366f1' };
+            case 'ENVIADA_AL_MANAGER':   return { label: 'En revisión manager',  color: '#6366f1' };
+            case 'APROBADA_POR_MANAGER': return { label: 'Aprobada por manager', color: '#16a34a' };
+            case 'ENVIADA_AL_CLIENTE':   return { label: 'Pendiente aprobación', color: '#ea580c' };
+            case 'APROBADA':             return { label: 'Aprobada',             color: '#16a34a' };
+            case 'RECHAZADA':            return { label: 'Rechazada',            color: '#dc2626' };
+            default:                     return { label: estado,                 color: '#6b7280' };
+          }
+        };
+
+        return (
+          <View style={[styles.card, { backgroundColor: cardBackground, borderColor: borderSoft }]}>
+            <SectionTitle icon="documents-outline" color={primaryColor} text="Cotizaciones" />
+
+            {/* Alerta de complementaria (solo para vendedor/manager) */}
+            {!isCliente && tieneSolicitudesAprobadasNoCubiertas && cotizacionBase ? (
+              <View
+                style={[
+                  styles.alertBox,
+                  {
+                    borderColor: '#f59e0b80',
+                    backgroundColor: colorScheme === 'dark' ? '#3b2a0c' : '#fef3c7',
+                  },
+                ]}
+              >
+                <Ionicons name="information-circle" size={18} color="#b45309" />
+                <ThemedText style={[styles.alertText, { color: '#92400e' }]}>
+                  Hay solicitudes de exámenes aprobadas posteriores a la cotización base.
                 </ThemedText>
                 <TouchableOpacity
-                  style={[styles.cotizacionAlertBtn, { borderColor: primaryColor }]}
+                  style={[styles.alertBtn, { borderColor: primaryColor, backgroundColor: primaryColor }]}
                   onPress={handleCrearComplementariaDesdePedido}
-                  activeOpacity={0.8}
+                  activeOpacity={0.85}
                 >
-                  <Ionicons name="add-circle-outline" size={18} color={primaryColor} />
-                  <ThemedText style={[styles.cotizacionAlertBtnText, { color: primaryColor }]} numberOfLines={1}>
-                    Crear cotización complementaria
-                  </ThemedText>
+                  <Ionicons name="add" size={16} color="#fff" />
+                  <ThemedText style={styles.alertBtnText}>Cotización complementaria</ThemedText>
                 </TouchableOpacity>
               </View>
-            )}
-            {cotizacionesDelPedido.map((c: any) => (
-              <TouchableOpacity
-                key={c.id}
-                style={[styles.cotizacionRow, { borderColor: primaryColor + '20' }]}
-                onPress={() =>
-                  router.push({
-                    pathname: isCliente ? '/ver-cotizacion-cliente' : '/ver-cotizacion',
-                    params: { cotizacionId: String(c.id) },
-                  })
-                }
-                activeOpacity={0.7}
-              >
-                <ThemedText style={[styles.cotizacionRowNumero, { color: primaryColor }]} numberOfLines={1}>
-                  {c.numero_cotizacion}
+            ) : null}
+
+            <View style={styles.cotizacionList}>
+              {cotizacionesVisibles.map((c: any, idx: number) => {
+                const estadoCot = getEstadoCotLabel(c.estado);
+                const esPendiente = c.estado === 'ENVIADA_AL_CLIENTE';
+                return (
+                  <TouchableOpacity
+                    key={c.id}
+                    style={[
+                      styles.cotizacionRow,
+                      {
+                        borderColor: esPendiente ? '#ea580c30' : borderSoft,
+                        backgroundColor: esPendiente
+                          ? (colorScheme === 'dark' ? '#431407' : '#fff7ed')
+                          : surfaceSubtle,
+                      },
+                      idx === cotizacionesVisibles.length - 1 && { marginBottom: 0 },
+                    ]}
+                    onPress={() =>
+                      router.push({
+                        pathname: isCliente ? '/ver-cotizacion-cliente' : '/ver-cotizacion',
+                        params: { cotizacionId: String(c.id) },
+                      })
+                    }
+                    activeOpacity={0.7}
+                  >
+                    <View
+                      style={[
+                        styles.cotizacionIcon,
+                        { backgroundColor: esPendiente ? '#ea580c20' : primaryColor + '15' },
+                      ]}
+                    >
+                      <Ionicons
+                        name={esPendiente ? 'alert-circle-outline' : 'document-text'}
+                        size={18}
+                        color={esPendiente ? '#ea580c' : primaryColor}
+                      />
+                    </View>
+                    <View style={styles.cotizacionInfo}>
+                      <ThemedText
+                        style={[styles.cotizacionNumero, { color: esPendiente ? '#ea580c' : primaryColor }]}
+                        numberOfLines={1}
+                      >
+                        {c.numero_cotizacion}
+                      </ThemedText>
+                      <View style={styles.cotizacionBadgeRow}>
+                        <View
+                          style={[
+                            styles.cotizacionEstadoPill,
+                            { backgroundColor: estadoCot.color + '18' },
+                          ]}
+                        >
+                          <ThemedText
+                            style={[styles.cotizacionEstadoText, { color: estadoCot.color }]}
+                          >
+                            {estadoCot.label}
+                          </ThemedText>
+                        </View>
+                        {c.es_complementaria ? (
+                          <ThemedText style={[styles.cotizacionBadge, { color: textMuted }]}>
+                            · Complementaria
+                          </ThemedText>
+                        ) : null}
+                      </View>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={esPendiente ? '#ea580c' : textMuted} />
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        );
+      })()}
+
+      {/* SOLICITUDES DEL CLIENTE */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: cardBackground, borderColor: borderSoft },
+        ]}
+      >
+        <SectionTitle
+          icon="mail-outline"
+          color={primaryColor}
+          text="Solicitudes del cliente"
+          right={
+            solicitudes.length > 0 ? (
+              <View style={[styles.countPill, { backgroundColor: primaryColor + '18' }]}>
+                <ThemedText style={[styles.countPillText, { color: primaryColor }]}>
+                  {solicitudes.length}
                 </ThemedText>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
+              </View>
+            ) : null
+          }
+        />
 
-        {/* Generar cotización si no tiene cotización, o si la cotización fue rechazada (crear nueva) */}
-        {pedido.estado !== 'CANCELADO' && !isCliente && (necesitaCotizacion || necesitaFactura) && (
-          <View style={styles.actions}>
-            {necesitaCotizacion && (cotizacionesDelPedido.length === 0 || pedido.estado === 'COTIZACION_RECHAZADA') && (
-              <TouchableOpacity
-                style={[styles.btnAction, { backgroundColor: primaryColor }]}
-                onPress={handleGenerarCotizacion}
-              >
-                <Ionicons name="document-text-outline" size={22} color="#fff" />
-                <ThemedText style={styles.btnActionText}>
-                  {pedido.estado === 'COTIZACION_RECHAZADA' ? 'Crear nueva cotización' : 'Generar cotización'}
-                </ThemedText>
-              </TouchableOpacity>
-            )}
-            {necesitaFactura && (
-              <TouchableOpacity
-                style={[styles.btnAction, { backgroundColor: primaryColor }]}
-                onPress={handleIrAFacturas}
-              >
-                <Ionicons name="receipt-outline" size={22} color="#fff" />
-                <ThemedText style={styles.btnActionText}>Ir a Facturas</ThemedText>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
+        {isCliente && pedido && pedido.estado !== 'CANCELADO'
+          ? (() => {
+              const tieneSolicitudPendiente = solicitudes.some((s) => s.estado === 'PENDIENTE');
+              const tieneFactura = !!pedido.factura_id;
+              const deshabilitado = tieneSolicitudPendiente || tieneFactura;
+              return (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.btnSolicitar,
+                      {
+                        borderColor: primaryColor + '50',
+                        backgroundColor: primaryColor + '10',
+                      },
+                      deshabilitado && styles.btnDisabled,
+                    ]}
+                    onPress={
+                      deshabilitado
+                        ? undefined
+                        : () =>
+                            router.push({
+                              pathname: '/solicitar-agregar-examenes',
+                              params: { id: String(pedido.id) },
+                            })
+                    }
+                    activeOpacity={deshabilitado ? 1 : 0.85}
+                    disabled={deshabilitado}
+                  >
+                    <Ionicons
+                      name={tieneSolicitudPendiente ? 'time-outline' : 'add-circle-outline'}
+                      size={20}
+                      color={primaryColor}
+                    />
+                    <ThemedText style={[styles.btnSolicitarText, { color: primaryColor }]}>
+                      {tieneSolicitudPendiente
+                        ? 'Hay una solicitud pendiente'
+                        : 'Solicitar agregar exámenes'}
+                    </ThemedText>
+                  </TouchableOpacity>
+                  {tieneFactura ? (
+                    <ThemedText style={styles.facturaHint}>
+                      Factura ya creada. Para más exámenes, genere otro pedido.
+                    </ThemedText>
+                  ) : null}
+                </>
+              );
+            })()
+          : null}
 
-        <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
-          <ThemedText style={styles.sectionTitle}>Composición del pedido</ThemedText>
-          <View style={styles.composicionRow}>
-            <Ionicons name="people-outline" size={20} color={primaryColor} />
-            <ThemedText style={styles.composicionText}>
-              {pedido.total_empleados ?? (pedido as any).pacientes?.length ?? 0} empleados
+        {solicitudes.length === 0 ? (
+          <View style={[styles.emptyMini, { borderColor: borderSoft }]}>
+            <Ionicons name="mail-open-outline" size={24} color={textMuted} />
+            <ThemedText style={[styles.emptyMiniText, { color: textMuted }]}>
+              Sin solicitudes registradas
             </ThemedText>
           </View>
-          <View style={styles.composicionRow}>
-            <Ionicons name="document-text-outline" size={20} color={primaryColor} />
-            <ThemedText style={styles.composicionText}>
-              {(pedido.examenes ?? []).reduce((sum: number, e: any) => sum + (Number(e.cantidad) || 0), 0)} exámenes
-            </ThemedText>
-          </View>
-          <TouchableOpacity
-            style={[styles.btnVerPacientesExamenes, { borderColor: primaryColor, backgroundColor: primaryColor + '12' }]}
-            onPress={() => router.push({ pathname: '/pacientes-examenes-pedido', params: { id: String(pedido.id) } })}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="people" size={22} color={primaryColor} />
-            <ThemedText style={[styles.btnVerPacientesExamenesText, { color: primaryColor }]}>
-              Ver pacientes y exámenes por persona
-            </ThemedText>
-            <Ionicons name="chevron-forward" size={20} color={primaryColor} />
-          </TouchableOpacity>
-        </View>
-
-        {/* Solicitudes del cliente */}
-        <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
-          <ThemedText style={styles.sectionTitle}>Solicitudes del cliente</ThemedText>
-          {isCliente && pedido && pedido.estado !== 'CANCELADO' && (() => {
-            const tieneSolicitudPendiente = solicitudes.some((s) => s.estado === 'PENDIENTE');
-            const tieneFactura = !!pedido.factura_id;
-            const deshabilitado = tieneSolicitudPendiente || tieneFactura;
-            return (
-              <>
-                <TouchableOpacity
-                  style={[
-                    styles.btnSolicitarAgregar,
-                    { borderColor: primaryColor, backgroundColor: primaryColor + '12' },
-                    deshabilitado && styles.btnSolicitarAgregarDisabled,
-                  ]}
-                  onPress={
-                    deshabilitado
-                      ? undefined
-                      : () =>
-                          router.push({
-                            pathname: '/solicitar-agregar-examenes',
-                            params: { id: String(pedido.id) },
-                          })
-                  }
-                  activeOpacity={deshabilitado ? 1 : 0.8}
-                  disabled={deshabilitado}
-                >
-                  <Ionicons name="add-circle-outline" size={22} color={primaryColor} />
-                  <ThemedText style={[styles.btnSolicitarAgregarText, { color: primaryColor }]}>
-                    {tieneSolicitudPendiente
-                      ? 'Hay una solicitud pendiente'
-                      : 'Solicitar agregar exámenes'}
-                  </ThemedText>
-                </TouchableOpacity>
-                {tieneFactura && (
-                  <ThemedText style={styles.mensajeAgregarDeshabilitado}>
-                    Factura ya creada. Si desea más exámenes, genere otro pedido.
-                  </ThemedText>
-                )}
-              </>
-            );
-          })()}
-          {solicitudes.length === 0 ? (
-            <ThemedText style={styles.emptyHistorial}>Sin solicitudes</ThemedText>
-          ) : (
-            solicitudesOrdenadas.map((sol, idx) => {
+        ) : (
+          <View style={styles.solicitudList}>
+            {solicitudesOrdenadas.map((sol, idx) => {
               const iconName: keyof typeof Ionicons.glyphMap =
                 sol.estado === 'PENDIENTE'
                   ? 'time-outline'
@@ -457,7 +903,17 @@ export default function DetallePedidoScreen() {
                     ? 'checkmark-circle'
                     : 'close-circle';
               const iconColor =
-                sol.estado === 'PENDIENTE' ? '#f59e0b' : sol.estado === 'APROBADA' ? '#16a34a' : '#dc2626';
+                sol.estado === 'PENDIENTE'
+                  ? '#f59e0b'
+                  : sol.estado === 'APROBADA'
+                    ? '#16a34a'
+                    : '#dc2626';
+              const estadoLabelSol =
+                sol.estado === 'PENDIENTE'
+                  ? 'Pendiente'
+                  : sol.estado === 'APROBADA'
+                    ? 'Aprobada'
+                    : 'Rechazada';
               const textoPopup =
                 sol.estado === 'RECHAZADA'
                   ? sol.mensaje_rechazo || 'Sin motivo indicado'
@@ -467,43 +923,57 @@ export default function DetallePedidoScreen() {
                       ? 'Sin mensaje'
                       : 'Aprobada';
               return (
-                <View key={sol.id} style={styles.solicitudRow}>
+                <View
+                  key={sol.id}
+                  style={[
+                    styles.solicitudRow,
+                    { backgroundColor: surfaceSubtle, borderColor: borderSoft },
+                  ]}
+                >
                   <View style={[styles.solicitudIconWrap, { backgroundColor: iconColor + '20' }]}>
-                    <Ionicons name={iconName} size={22} color={iconColor} />
+                    <Ionicons name={iconName} size={20} color={iconColor} />
                   </View>
                   <View style={styles.solicitudInfo}>
-                    <ThemedText style={styles.solicitudId}>Solicitud #{idx + 1}</ThemedText>
-                    <ThemedText style={styles.solicitudFecha}>
+                    <View style={styles.solicitudTopRow}>
+                      <ThemedText style={styles.solicitudTitulo}>
+                        Solicitud #{idx + 1}
+                      </ThemedText>
+                      <ThemedText style={[styles.solicitudEstado, { color: iconColor }]}>
+                        {estadoLabelSol}
+                      </ThemedText>
+                    </View>
+                    <ThemedText style={[styles.solicitudFecha, { color: textMuted }]}>
                       {formatFecha(sol.fecha_solicitud)}
                     </ThemedText>
                   </View>
                   <TouchableOpacity
-                    style={[styles.solicitudMsgBtn, { backgroundColor: primaryColor + '18' }]}
+                    style={[styles.solicitudMsgBtn, { backgroundColor: primaryColor + '15' }]}
                     onPress={() => setModalSolicitudMsg({ solicitud: sol, texto: textoPopup })}
+                    accessibilityLabel="Ver mensaje"
                   >
-                    <Ionicons name="chatbox-ellipses-outline" size={20} color={primaryColor} />
+                    <Ionicons name="chatbox-ellipses-outline" size={18} color={primaryColor} />
                   </TouchableOpacity>
-                  {(isVendedor || isManager) && sol.estado === 'PENDIENTE' && (
+                  {(isVendedor || isManager) && sol.estado === 'PENDIENTE' ? (
                     <View style={styles.solicitudActions}>
-                  <TouchableOpacity
-                    style={[styles.solicitudActionBtn, { backgroundColor: '#16a34a' }]}
-                    onPress={async () => {
-                      setActualizandoEstado(true);
-                      try {
-                        await actualizarEstado(sol.id, 'APROBADA');
-                        recargarSolicitudes();
-                        if (pedidoId) {
-                          obtenerPedido(pedidoId)
-                            .then((data) => setPedidoDetail(data))
-                            .catch(() => {});
-                        }
-                      } finally {
-                        setActualizandoEstado(false);
-                      }
-                    }}
-                    disabled={actualizandoEstado}
-                  >
-                        <Ionicons name="checkmark" size={18} color="#fff" />
+                      <TouchableOpacity
+                        style={[styles.solicitudActionBtn, { backgroundColor: '#16a34a' }]}
+                        disabled={actualizandoEstado}
+                        onPress={async () => {
+                          setActualizandoEstado(true);
+                          try {
+                            await actualizarEstado(sol.id, 'APROBADA');
+                            recargarSolicitudes();
+                            if (pedidoId) {
+                              obtenerPedido(pedidoId)
+                                .then((data) => setPedidoDetail(data))
+                                .catch(() => {});
+                            }
+                          } finally {
+                            setActualizandoEstado(false);
+                          }
+                        }}
+                      >
+                        <Ionicons name="checkmark" size={16} color="#fff" />
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={[styles.solicitudActionBtn, { backgroundColor: '#dc2626' }]}
@@ -512,78 +982,398 @@ export default function DetallePedidoScreen() {
                           setMensajeRechazo('');
                         }}
                       >
-                        <Ionicons name="close" size={18} color="#fff" />
+                        <Ionicons name="close" size={16} color="#fff" />
                       </TouchableOpacity>
                     </View>
-                  )}
+                  ) : null}
                 </View>
               );
-            })
-          )}
-        </View>
+            })}
+          </View>
+        )}
+      </View>
 
-        {/* Historial */}
-        <View style={[styles.section, { borderColor: primaryColor + '30' }]}>
-          <ThemedText style={styles.sectionTitle}>Historial</ThemedText>
-          {historial.length === 0 ? (
-            <ThemedText style={styles.emptyHistorial}>Sin eventos aún</ThemedText>
-          ) : (
-            historial.map((h) => (
-              <View key={h.id} style={styles.historialItem}>
-                <View style={[styles.historialDot, { backgroundColor: primaryColor }]} />
-                <View style={styles.historialContent}>
-                  <ThemedText style={styles.historialDesc}>{h.descripcion}</ThemedText>
-                  {h.usuario && (
-                    <ThemedText style={styles.historialUsuario}>— {h.usuario}</ThemedText>
-                  )}
-                  {h.valor_anterior != null && h.valor_nuevo != null && (
-                    <ThemedText style={styles.historialValor}>
-                      S/ {h.valor_anterior} → S/ {h.valor_nuevo}
+      {/* HISTORIAL (timeline) */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: cardBackground, borderColor: borderSoft },
+        ]}
+      >
+        <SectionTitle icon="time-outline" color={primaryColor} text="Historial" />
+        <ThemedText style={[styles.timelineOrdenHint, { color: textMuted }]}>
+          Orden: del más antiguo al más reciente (auditoría del pedido).
+        </ThemedText>
+        {historial.length === 0 ? (
+          <View style={[styles.emptyMini, { borderColor: borderSoft }]}>
+            <Ionicons name="hourglass-outline" size={24} color={textMuted} />
+            <ThemedText style={[styles.emptyMiniText, { color: textMuted }]}>
+              Sin eventos aún
+            </ThemedText>
+          </View>
+        ) : (
+          <View style={styles.timeline}>
+            {historial.map((h, idx) => (
+              <View key={h.reactKey} style={styles.timelineItem}>
+                <View style={styles.timelineLeft}>
+                  <View style={[styles.timelineDot, { backgroundColor: primaryColor }]} />
+                  {idx < historial.length - 1 ? (
+                    <View style={[styles.timelineLine, { backgroundColor: primaryColor + '30' }]} />
+                  ) : null}
+                </View>
+                <View style={styles.timelineBody}>
+                  <ThemedText style={[styles.timelineTipo, { color: primaryColor }]}>
+                    {h.etiquetaTipo}
+                  </ThemedText>
+                  <ThemedText style={styles.timelineDesc}>{h.descripcion}</ThemedText>
+                  {h.usuario ? (
+                    <ThemedText style={[styles.timelineMeta, { color: textMuted }]}>
+                      por {h.usuario}
                     </ThemedText>
-                  )}
-                  {h.atendidos != null && h.no_atendidos != null && (
-                    <ThemedText style={styles.historialValor}>
-                      Atendidos: {h.atendidos}, No atendidos: {h.no_atendidos}
+                  ) : null}
+                  {h.lineaValor ? (
+                    <ThemedText style={[styles.timelineMeta, { color: textMuted }]}>
+                      {h.lineaValor}
                     </ThemedText>
-                  )}
-                  <ThemedText style={styles.historialFecha}>{h.fecha}</ThemedText>
+                  ) : null}
+                  {h.atendidos != null || h.no_atendidos != null ? (
+                    <ThemedText style={[styles.timelineMeta, { color: textMuted }]}>
+                      {[
+                        h.atendidos != null ? `Atendidos: ${h.atendidos}` : null,
+                        h.no_atendidos != null ? `No atendidos: ${h.no_atendidos}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </ThemedText>
+                  ) : null}
+                  <ThemedText style={[styles.timelineFecha, { color: textMuted }]}>
+                    {h.fecha}
+                  </ThemedText>
                 </View>
               </View>
-            ))
-          )}
-        </View>
-      </ScrollView>
+            ))}
+          </View>
+        )}
+      </View>
 
+      {/* Cancelación del pedido (al final del detalle) */}
+      {pedido.estado !== 'CANCELADO' &&
+      (isCliente
+        ? pedidoEsCancelable || cancelacionPendiente || ultimaCancelacionRechazada
+        : !!cancelacionPendiente) ? (
+        <View
+          style={[
+            styles.card,
+            styles.cancelSectionCard,
+            {
+              backgroundColor: cardBackground,
+              borderColor: cancelacionPendiente ? 'rgba(220, 38, 38, 0.35)' : borderSoft,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.cancelSectionStripe,
+              {
+                backgroundColor: cancelacionPendiente
+                  ? '#dc2626'
+                  : colorScheme === 'dark'
+                    ? '#475569'
+                    : '#cbd5e1',
+              },
+            ]}
+          />
+          <View style={styles.cancelSectionBody}>
+            <View style={styles.cancelSectionHeader}>
+              <View style={styles.cancelSectionHeaderIcon}>
+                <Ionicons
+                  name={cancelacionPendiente ? 'hourglass-outline' : 'ban-outline'}
+                  size={18}
+                  color={cancelacionPendiente ? '#dc2626' : primaryColor}
+                />
+              </View>
+              <View style={styles.cancelSectionHeaderText}>
+                <View style={styles.cancelSectionTitleRow}>
+                  <ThemedText
+                    style={[styles.cancelSectionTitle, { color: textColor as string }]}
+                    numberOfLines={2}
+                  >
+                    Cancelación del pedido
+                  </ThemedText>
+                  {cancelacionPendiente ? (
+                    <View style={[styles.cancelStatusPill, { backgroundColor: '#dc262618' }]}>
+                      <View style={styles.cancelStatusDot} />
+                      <ThemedText style={[styles.cancelStatusPillText, { color: '#dc2626' }]}>
+                        En revisión
+                      </ThemedText>
+                    </View>
+                  ) : null}
+                </View>
+                <ThemedText style={[styles.cancelSectionSubtitle, { color: textMuted }]}>
+                  {cancelacionPendiente
+                    ? isCliente
+                      ? 'Tu vendedor debe aprobar o rechazar la solicitud.'
+                      : 'Revisa el mensaje y decide si cancelas el pedido.'
+                    : isCliente && pedidoEsCancelable
+                      ? 'Si ya no necesitas este pedido, puedes solicitar su cancelación.'
+                      : 'Gestión de solicitudes de cancelación.'}
+                </ThemedText>
+              </View>
+            </View>
+
+            {cancelacionPendiente ? (
+              <View
+                style={[
+                  styles.cancelPanel,
+                  {
+                    borderColor: 'rgba(220, 38, 38, 0.22)',
+                    backgroundColor:
+                      colorScheme === 'dark' ? 'rgba(59, 15, 18, 0.75)' : '#fff5f5',
+                  },
+                ]}
+              >
+                <View style={styles.cancelPanelLead}>
+                  <Ionicons name="document-text-outline" size={18} color="#dc2626" />
+                  <ThemedText
+                    style={[
+                      styles.cancelPanelLeadText,
+                      {
+                        color: isCliente
+                          ? colorScheme === 'dark'
+                            ? '#fecaca'
+                            : '#991b1b'
+                          : (textColor as string),
+                      },
+                    ]}
+                  >
+                    {isCliente
+                      ? 'Solicitud enviada'
+                      : `${cancelacionPendiente.cliente_nombre ?? 'El cliente'} solicitó cancelar`}
+                  </ThemedText>
+                </View>
+                <View style={styles.cancelPanelMetaRow}>
+                  <Ionicons name="calendar-outline" size={14} color={textMuted as string} />
+                  <ThemedText style={[styles.cancelPanelMeta, { color: textMuted }]}>
+                    {formatFecha(cancelacionPendiente.fecha_solicitud)}
+                  </ThemedText>
+                </View>
+
+                {cancelacionPendiente.mensaje_cliente ? (
+                  <View
+                    style={[
+                      styles.cancelQuote,
+                      {
+                        backgroundColor: cardBackground,
+                        borderColor: 'rgba(220, 38, 38, 0.15)',
+                      },
+                    ]}
+                  >
+                    <ThemedText style={[styles.cancelQuoteLabel, { color: textMuted }]}>
+                      Mensaje del cliente
+                    </ThemedText>
+                    <ThemedText style={[styles.cancelQuoteBody, { color: textColor as string }]}>
+                      {cancelacionPendiente.mensaje_cliente}
+                    </ThemedText>
+                  </View>
+                ) : !isCliente ? (
+                  <ThemedText style={[styles.cancelPanelMeta, { color: textMuted, fontStyle: 'italic' }]}>
+                    El cliente no dejó mensaje adjunto.
+                  </ThemedText>
+                ) : null}
+
+                {isVendedor || isManager ? (
+                  <View style={styles.cancelVendorActions}>
+                    <TouchableOpacity
+                      style={[
+                        styles.cancelVendorBtnPrimary,
+                        {
+                          backgroundColor: '#dc2626',
+                          opacity: procesandoCancelacion ? 0.55 : 1,
+                        },
+                      ]}
+                      disabled={procesandoCancelacion}
+                      onPress={() => handleAprobarCancelacion(cancelacionPendiente)}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="checkmark-circle-outline" size={20} color="#fff" />
+                      <ThemedText style={styles.cancelVendorBtnPrimaryText}>
+                        Aprobar y cancelar pedido
+                      </ThemedText>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.cancelVendorBtnGhost,
+                        {
+                          borderColor: 'rgba(220, 38, 38, 0.45)',
+                          opacity: procesandoCancelacion ? 0.55 : 1,
+                        },
+                      ]}
+                      disabled={procesandoCancelacion}
+                      onPress={() => {
+                        setRechazarCancelacionState(cancelacionPendiente);
+                        setMensajeRechazoCancel('');
+                      }}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="close-circle-outline" size={20} color="#dc2626" />
+                      <ThemedText style={[styles.cancelVendorBtnGhostText, { color: '#dc2626' }]}>
+                        Rechazar solicitud
+                      </ThemedText>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {!cancelacionPendiente && ultimaCancelacionRechazada ? (
+              <View
+                style={[
+                  styles.cancelPanel,
+                  {
+                    borderColor: borderSoft,
+                    backgroundColor: surfaceSubtle,
+                  },
+                ]}
+              >
+                <View style={styles.cancelPanelLead}>
+                  <Ionicons name="information-circle-outline" size={18} color="#dc2626" />
+                  <ThemedText style={[styles.cancelPanelLeadText, { color: textColor as string }]}>
+                    Tu última solicitud fue rechazada
+                  </ThemedText>
+                </View>
+                <View style={styles.cancelPanelMetaRow}>
+                  <Ionicons name="calendar-outline" size={14} color={textMuted as string} />
+                  <ThemedText style={[styles.cancelPanelMeta, { color: textMuted }]}>
+                    {formatFecha(ultimaCancelacionRechazada.fecha_revision)}
+                  </ThemedText>
+                </View>
+                {ultimaCancelacionRechazada.mensaje_rechazo ? (
+                  <View
+                    style={[
+                      styles.cancelQuote,
+                      { backgroundColor: cardBackground, borderColor: borderSoft },
+                    ]}
+                  >
+                    <ThemedText style={[styles.cancelQuoteLabel, { color: textMuted }]}>
+                      Motivo indicado
+                    </ThemedText>
+                    <ThemedText style={[styles.cancelQuoteBody, { color: textColor as string }]}>
+                      {ultimaCancelacionRechazada.mensaje_rechazo}
+                    </ThemedText>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {isCliente && !cancelacionPendiente && pedidoEsCancelable ? (
+              <TouchableOpacity
+                style={[
+                  styles.cancelCtaButton,
+                  {
+                    borderColor: 'rgba(220, 38, 38, 0.35)',
+                    backgroundColor: colorScheme === 'dark' ? 'rgba(42, 10, 12, 0.9)' : '#fef2f2',
+                  },
+                ]}
+                onPress={() => {
+                  setMensajeCancelar('');
+                  setMostrarModalCancelar(true);
+                }}
+                activeOpacity={0.85}
+              >
+                <View style={styles.cancelCtaInner}>
+                  <View
+                    style={[
+                      styles.cancelCtaIconWrap,
+                      { backgroundColor: 'rgba(220, 38, 38, 0.15)' },
+                    ]}
+                  >
+                    <Ionicons name="hand-left-outline" size={22} color="#dc2626" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <ThemedText style={[styles.cancelCtaTitle, { color: '#dc2626' }]}>
+                      Solicitar cancelación
+                    </ThemedText>
+                    <ThemedText style={[styles.cancelCtaHint, { color: textMuted }]}>
+                      Se envía a tu vendedor para su aprobación
+                    </ThemedText>
+                  </View>
+                  <Ionicons name="chevron-forward" size={20} color="#dc2626" />
+                </View>
+              </TouchableOpacity>
+            ) : null}
+
+            {isCliente && !pedidoEsCancelable && !cancelacionPendiente ? (
+              <View
+                style={[
+                  styles.cancelInfoFoot,
+                  { backgroundColor: surfaceSubtle, borderColor: borderSoft },
+                ]}
+              >
+                <Ionicons name="lock-closed-outline" size={18} color={textMuted as string} />
+                <ThemedText style={[styles.cancelInfoFootText, { color: textMuted }]}>
+                  Este pedido ya no puede cancelarse desde la app. Contacta a tu vendedor.
+                </ThemedText>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {/* Modal: ver mensaje */}
       <Modal visible={!!modalSolicitudMsg} animationType="fade" transparent>
         <Pressable style={styles.modalOverlay} onPress={() => setModalSolicitudMsg(null)}>
-          <Pressable style={styles.modalBox} onPress={(e) => e.stopPropagation()}>
+          <Pressable
+            style={[styles.modalBox, { backgroundColor: cardBackground }]}
+            onPress={(e) => e.stopPropagation()}
+          >
             <ThemedText style={styles.modalTitle}>
-              {modalSolicitudMsg?.solicitud.estado === 'RECHAZADA' ? 'Motivo de rechazo' : 'Mensaje'}
+              {modalSolicitudMsg?.solicitud.estado === 'RECHAZADA'
+                ? 'Motivo de rechazo'
+                : 'Mensaje'}
             </ThemedText>
             <ThemedText style={styles.modalBody}>{modalSolicitudMsg?.texto}</ThemedText>
-            <TouchableOpacity style={[styles.modalCerrar, { backgroundColor: primaryColor }]} onPress={() => setModalSolicitudMsg(null)}>
+            <TouchableOpacity
+              style={[styles.modalCerrar, { backgroundColor: primaryColor }]}
+              onPress={() => setModalSolicitudMsg(null)}
+            >
               <ThemedText style={styles.modalCerrarText}>Cerrar</ThemedText>
             </TouchableOpacity>
           </Pressable>
         </Pressable>
       </Modal>
 
+      {/* Modal: rechazar */}
       <Modal visible={!!rechazarSolicitud} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlay} onPress={() => !actualizandoEstado && setRechazarSolicitud(null)}>
-          <Pressable style={styles.modalBox} onPress={(e) => e.stopPropagation()}>
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => !actualizandoEstado && setRechazarSolicitud(null)}
+        >
+          <Pressable
+            style={[styles.modalBox, { backgroundColor: cardBackground }]}
+            onPress={(e) => e.stopPropagation()}
+          >
             <ThemedText style={styles.modalTitle}>Rechazar solicitud</ThemedText>
-            <ThemedText style={styles.modalSubtitle}>Indique el motivo (el cliente lo verá):</ThemedText>
+            <ThemedText style={styles.modalSubtitle}>
+              Indique el motivo (el cliente lo verá):
+            </ThemedText>
             <TextInput
-              style={[styles.modalInput, { borderColor: primaryColor + '50' }]}
+              style={[
+                styles.modalInput,
+                { borderColor: borderSoft, color: textColor as string },
+              ]}
               placeholder="Motivo de rechazo"
-              placeholderTextColor="#999"
+              placeholderTextColor={textMuted as string}
               value={mensajeRechazo}
               onChangeText={setMensajeRechazo}
               multiline
               numberOfLines={3}
             />
             <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.modalBtnCancel} onPress={() => setRechazarSolicitud(null)} disabled={actualizandoEstado}>
+              <TouchableOpacity
+                style={styles.modalBtnCancel}
+                onPress={() => setRechazarSolicitud(null)}
+                disabled={actualizandoEstado}
+              >
                 <ThemedText>Cancelar</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
@@ -592,7 +1382,11 @@ export default function DetallePedidoScreen() {
                   if (!rechazarSolicitud || !mensajeRechazo.trim()) return;
                   setActualizandoEstado(true);
                   try {
-                    await actualizarEstado(rechazarSolicitud.id, 'RECHAZADA', mensajeRechazo.trim());
+                    await actualizarEstado(
+                      rechazarSolicitud.id,
+                      'RECHAZADA',
+                      mensajeRechazo.trim()
+                    );
                     setRechazarSolicitud(null);
                     setMensajeRechazo('');
                     recargarSolicitudes();
@@ -608,276 +1402,541 @@ export default function DetallePedidoScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      {/* Modal: cliente solicita cancelación */}
+      <Modal visible={mostrarModalCancelar} animationType="fade" transparent>
+        <Pressable
+          style={styles.modalCancelOverlay}
+          onPress={() => !procesandoCancelacion && setMostrarModalCancelar(false)}
+        >
+          <Pressable
+            style={[
+              styles.modalCancelSheet,
+              {
+                backgroundColor: cardBackground,
+                borderColor: borderSoft,
+              },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.modalCancelTopStripe} />
+            <View style={styles.modalCancelHero}>
+              <View
+                style={[
+                  styles.modalCancelIconRing,
+                  {
+                    borderColor:
+                      colorScheme === 'dark' ? 'rgba(248,113,113,0.35)' : 'rgba(220,38,38,0.22)',
+                    backgroundColor:
+                      colorScheme === 'dark' ? 'rgba(127,29,29,0.35)' : '#fef2f2',
+                  },
+                ]}
+              >
+                <Ionicons name="hand-left-outline" size={28} color="#dc2626" />
+              </View>
+              <ThemedText style={[styles.modalCancelEyebrow, { color: textMuted }]}>
+                Pedido {pedido.numero_pedido}
+              </ThemedText>
+              <ThemedText style={[styles.modalCancelTitle, { color: textColor as string }]}>
+                Solicitar cancelación
+              </ThemedText>
+            </View>
+
+            <View
+              style={[
+                styles.modalCancelInfo,
+                {
+                  backgroundColor: surfaceSubtle,
+                  borderColor: borderSoft,
+                },
+              ]}
+            >
+              <Ionicons name="shield-checkmark-outline" size={20} color={primaryColor} />
+              <ThemedText style={[styles.modalCancelInfoText, { color: textColor as string }]}>
+                Tu vendedor revisará la solicitud y te avisará si aprueba o rechaza la
+                cancelación. Puedes explicar el motivo abajo (opcional).
+              </ThemedText>
+            </View>
+
+            <View style={styles.modalCancelFieldRow}>
+              <ThemedText style={[styles.modalCancelLabel, { color: textColor as string }]}>
+                Mensaje para el vendedor
+              </ThemedText>
+              <ThemedText style={[styles.modalCancelHint, { color: textMuted }]}>
+                Opcional
+              </ThemedText>
+            </View>
+            <TextInput
+              style={[
+                styles.modalCancelInput,
+                {
+                  borderColor: borderSoft,
+                  backgroundColor: surfaceSubtle,
+                  color: textColor as string,
+                },
+              ]}
+              placeholder="Ej. ya no necesitamos los exámenes para esta fecha…"
+              placeholderTextColor={textMuted as string}
+              value={mensajeCancelar}
+              onChangeText={setMensajeCancelar}
+              multiline
+              numberOfLines={5}
+              maxLength={2000}
+              textAlignVertical="top"
+            />
+            <ThemedText style={[styles.modalCancelCounter, { color: textMuted }]}>
+              {mensajeCancelar.length} / 2000
+            </ThemedText>
+
+            <View style={styles.modalCancelActions}>
+              <TouchableOpacity
+                style={[
+                  styles.modalCancelBtnSecondary,
+                  { borderColor: borderSoft, backgroundColor: surfaceSubtle },
+                ]}
+                onPress={() => setMostrarModalCancelar(false)}
+                disabled={procesandoCancelacion}
+                activeOpacity={0.75}
+              >
+                <ThemedText style={[styles.modalCancelBtnSecondaryText, { color: textColor as string }]}>
+                  Volver
+                </ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.modalCancelBtnPrimary,
+                  {
+                    backgroundColor: '#dc2626',
+                    opacity: procesandoCancelacion ? 0.65 : 1,
+                  },
+                ]}
+                onPress={handleEnviarSolicitudCancelacion}
+                disabled={procesandoCancelacion}
+                activeOpacity={0.85}
+              >
+                {procesandoCancelacion ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <Ionicons name="send-outline" size={18} color="#fff" />
+                    <ThemedText style={styles.modalCancelBtnPrimaryText}>
+                      Enviar solicitud
+                    </ThemedText>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Modal: vendedor/manager rechaza la solicitud de cancelación */}
+      <Modal visible={!!rechazarCancelacion} animationType="fade" transparent>
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => !procesandoCancelacion && setRechazarCancelacionState(null)}
+        >
+          <Pressable
+            style={[styles.modalBox, { backgroundColor: cardBackground }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.modalHeaderRow}>
+              <View style={[styles.modalIconCircle, { backgroundColor: '#fee2e2' }]}>
+                <Ionicons name="close-outline" size={22} color="#dc2626" />
+              </View>
+              <ThemedText style={styles.modalTitle}>Rechazar cancelación</ThemedText>
+            </View>
+            <ThemedText style={[styles.modalSubtitle, { color: textMuted }]}>
+              El cliente verá tu mensaje. Indica por qué no procede cancelar el pedido.
+            </ThemedText>
+            <TextInput
+              style={[
+                styles.modalInput,
+                { borderColor: borderSoft, color: textColor as string, minHeight: 96 },
+              ]}
+              placeholder="Motivo del rechazo"
+              placeholderTextColor={textMuted as string}
+              value={mensajeRechazoCancel}
+              onChangeText={setMensajeRechazoCancel}
+              multiline
+              numberOfLines={4}
+              maxLength={2000}
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalBtnCancel}
+                onPress={() => setRechazarCancelacionState(null)}
+                disabled={procesandoCancelacion}
+              >
+                <ThemedText>Cancelar</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.modalBtnRechazar,
+                  {
+                    backgroundColor: '#dc2626',
+                    opacity:
+                      procesandoCancelacion || !mensajeRechazoCancel.trim() ? 0.6 : 1,
+                  },
+                ]}
+                onPress={handleRechazarCancelacion}
+                disabled={procesandoCancelacion || !mensajeRechazoCancel.trim()}
+              >
+                {procesandoCancelacion ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <ThemedText style={styles.modalBtnRechazarText}>Rechazar</ThemedText>
+                )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </TuSaludScreenShell>
+  );
+}
+
+/* ---------- Subcomponentes presentacionales ---------- */
+
+function SectionTitle({
+  icon,
+  color,
+  text,
+  right,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  color: string;
+  text: string;
+  right?: React.ReactNode;
+}) {
+  return (
+    <View style={styles.sectionTitleRow}>
+      <Ionicons name={icon} size={18} color={color} />
+      <ThemedText style={styles.sectionTitleText}>{text}</ThemedText>
+      {right ? <View style={{ marginLeft: 'auto' }}>{right}</View> : null}
+    </View>
+  );
+}
+
+function MetaCell({
+  label,
+  value,
+  icon,
+  color,
+  mutedColor,
+}: {
+  label: string;
+  value: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  color: string;
+  mutedColor: string;
+}) {
+  return (
+    <View style={styles.metaCell}>
+      <View style={[styles.metaIconWrap, { backgroundColor: color + '15' }]}>
+        <Ionicons name={icon} size={16} color={color} />
       </View>
-    </ThemedView>
+      <View style={styles.metaText}>
+        <ThemedText style={[styles.metaLabel, { color: mutedColor }]} numberOfLines={1}>
+          {label}
+        </ThemedText>
+        <ThemedText style={styles.metaValue} numberOfLines={2}>
+          {value}
+        </ThemedText>
+      </View>
+    </View>
+  );
+}
+
+function StatTile({
+  value,
+  label,
+  icon,
+  color,
+  surface,
+  border,
+  muted,
+}: {
+  value: string;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  color: string;
+  surface: string;
+  border: string;
+  muted: string;
+}) {
+  return (
+    <View style={[styles.statTile, { backgroundColor: surface, borderColor: border }]}>
+      <View style={[styles.statTileIconWrap, { backgroundColor: color + '18' }]}>
+        <Ionicons name={icon} size={18} color={color} />
+      </View>
+      <ThemedText style={styles.statTileValue}>{value}</ThemedText>
+      <ThemedText style={[styles.statTileLabel, { color: muted }]}>{label}</ThemedText>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  inner: {
+  loadingWrap: {
     flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 16,
+    paddingVertical: 60,
   },
-  innerDesktop: {
-    width: '100%',
-    maxWidth: 960,
-    alignSelf: 'center',
-  },
-  header: {
+  loadingText: { fontSize: 15, opacity: 0.8 },
+  errorText: { fontSize: 16, opacity: 0.9, textAlign: 'center', paddingHorizontal: 24 },
+
+  estadoPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 60,
-    paddingBottom: 16,
-    gap: 12,
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
   },
-  backBtn: { padding: 4 },
-  title: { flex: 1 },
-  scroll: { flex: 1 },
-  content: { paddingHorizontal: 20, paddingBottom: 40, gap: 24 },
-  section: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
+  estadoDot: { width: 8, height: 8, borderRadius: 4 },
+  estadoText: { fontSize: 13, fontWeight: '700' },
+
+  /* Cards */
+  card: {
+    borderRadius: 14,
     padding: 16,
     borderWidth: 1,
+    marginBottom: 14,
   },
-  sectionTitle: { fontSize: 16, fontWeight: '700', marginBottom: 16 },
-  cotizacionAlert: {
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 10,
+  cardAccent: {
+    borderWidth: 1.5,
+  },
+
+  /* Section title */
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
+    marginBottom: 14,
   },
-  cotizacionAlertText: {
-    fontSize: 13,
-    opacity: 0.9,
+  sectionTitleText: { fontSize: 15, fontWeight: '700' },
+
+  countPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 2,
+    borderRadius: 999,
+    minWidth: 26,
+    alignItems: 'center',
   },
-  cotizacionAlertBtn: {
+  countPillText: { fontSize: 12, fontWeight: '700' },
+
+  /* Meta grid */
+  metaGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginHorizontal: -6,
+  },
+  metaCell: {
+    width: '50%',
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  metaIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  metaText: { flex: 1, minWidth: 0 },
+  metaLabel: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 },
+  metaValue: { fontSize: 14, fontWeight: '600', marginTop: 2 },
+
+  /* Stats tiles */
+  statsRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  statTile: {
+    flex: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  statTileIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statTileValue: { fontSize: 22, fontWeight: '800' },
+  statTileLabel: { fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 },
+
+  /* Buttons */
+  btnLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  btnLinkText: { fontSize: 14, fontWeight: '700', flex: 1, marginLeft: 4 },
+
+  actionsCol: { gap: 10 },
+  btnPrimary: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 999,
+    paddingVertical: 13,
+    borderRadius: 12,
+  },
+  btnPrimaryText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  btnDisabled: { opacity: 0.55 },
+
+  /* Alert */
+  alertBox: {
     borderWidth: 1,
-    alignSelf: 'flex-start',
+    borderRadius: 10,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    flexWrap: 'wrap',
+    marginBottom: 14,
   },
-  cotizacionAlertBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
+  alertText: { flex: 1, fontSize: 13, minWidth: 180 },
+  alertBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 999,
   },
+  alertBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+
+  /* Cotizaciones */
+  cotizacionBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3, flexWrap: 'wrap' },
+  cotizacionEstadoPill: { paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 },
+  cotizacionEstadoText: { fontSize: 11, fontWeight: '700' },
+  cotizacionList: { gap: 8 },
   cotizacionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 12,
     paddingVertical: 12,
     paddingHorizontal: 12,
-    borderWidth: 1,
-    borderRadius: 10,
-    marginBottom: 8,
-  },
-  cotizacionRowLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
-  cotizacionRowNumero: { fontSize: 15, fontWeight: '600' },
-  badgeComplementaria: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-  badgeComplementariaText: { fontSize: 11, fontWeight: '600' },
-  cotizacionRowEstado: { fontSize: 13, opacity: 0.85, marginRight: 8 },
-  estadoActualRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  estadoActualDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
-  estadoActualLabel: { fontSize: 16, fontWeight: '600' },
-  datoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#f0f0f0' },
-  datoLabel: { fontSize: 14, opacity: 0.8 },
-  datoValor: { fontSize: 14, fontWeight: '600', flex: 1, marginLeft: 12, textAlign: 'right' },
-  alertaCliente: {
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1.5,
-  },
-  alertaClienteHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    marginBottom: 14,
-  },
-  alertaClienteIcono: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  alertaClienteContenido: { flex: 1 },
-  alertaClienteTitulo: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  alertaClienteDesc: {
-    fontSize: 14,
-    opacity: 0.85,
-    lineHeight: 20,
-  },
-  btnIrCotizaciones: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    borderRadius: 10,
-  },
-  btnIrCotizacionesText: {
-    color: '#fff',
-    fontWeight: '600',
-    fontSize: 15,
-  },
-  actions: { gap: 12 },
-  btnAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    paddingVertical: 14,
-    borderRadius: 12,
-  },
-  btnActionText: { color: '#fff', fontWeight: '600', fontSize: 16 },
-  btnActionSecondary: {
-    backgroundColor: 'transparent',
-    borderWidth: 1.5,
-  },
-  btnActionTextSecondary: { fontWeight: '600', fontSize: 16 },
-  btnActionDisabled: {
-    borderColor: '#d1d5db',
-    backgroundColor: '#f3f4f6',
-  },
-  mensajeAgregarDeshabilitado: {
-    marginTop: 6,
-    fontSize: 13,
-    color: '#b91c1c',
-    textAlign: 'center',
-  },
-  composicionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-  },
-  composicionText: { fontSize: 15, fontWeight: '600' },
-  examenRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
-  },
-  examenNombre: { fontSize: 14, flex: 1 },
-  examenCantidad: { fontSize: 14, opacity: 0.8, marginRight: 12 },
-  examenPrecio: { fontSize: 14, fontWeight: '600' },
-  btnVerPacientesExamenes: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    marginTop: 16,
-  },
-  btnVerPacientesExamenesText: { fontSize: 15, fontWeight: '600' },
-  historialNotaCliente: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
     borderRadius: 10,
     borderWidth: 1,
-    marginBottom: 16,
+    marginBottom: 0,
   },
-  historialNotaClienteText: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: '500',
+  cotizacionIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  historialItem: {
-    flexDirection: 'row',
-    marginBottom: 16,
-  },
-  historialDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginTop: 6,
-    marginRight: 12,
-  },
-  historialContent: { flex: 1 },
-  historialDesc: { fontSize: 14, fontWeight: '500', marginBottom: 2 },
-  historialUsuario: { fontSize: 12, opacity: 0.7, marginBottom: 2 },
-  historialValor: { fontSize: 12, opacity: 0.8, marginBottom: 2 },
-  historialFecha: { fontSize: 11, opacity: 0.5 },
-  emptyHistorial: { fontSize: 14, opacity: 0.6, fontStyle: 'italic' },
-  btnSolicitarAgregar: {
+  cotizacionInfo: { flex: 1, minWidth: 0 },
+  cotizacionNumero: { fontSize: 14, fontWeight: '700' },
+  cotizacionBadge: { fontSize: 11, marginTop: 2 },
+
+  /* Solicitar agregar */
+  btnSolicitar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
     paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
     borderWidth: 1.5,
-    marginBottom: 16,
-  },
-  btnSolicitarAgregarDisabled: { opacity: 0.5 },
-  mensajeAgregarDeshabilitado: {
-    marginTop: -8,
     marginBottom: 12,
-    fontSize: 13,
+  },
+  btnSolicitarText: { fontSize: 14, fontWeight: '700' },
+  facturaHint: {
+    fontSize: 12,
     color: '#b91c1c',
     textAlign: 'center',
+    marginTop: -6,
+    marginBottom: 10,
   },
-  btnSolicitarAgregarText: { fontSize: 15, fontWeight: '600' },
+
+  /* Solicitud rows */
+  solicitudList: { gap: 8 },
   solicitudRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
     gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
   },
   solicitudIconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: 'center',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  solicitudInfo: { flex: 1 },
-  solicitudId: { fontSize: 14, fontWeight: '600', marginBottom: 2 },
-  solicitudFecha: { fontSize: 12, opacity: 0.7 },
+  solicitudInfo: { flex: 1, minWidth: 0 },
+  solicitudTopRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+  },
+  solicitudTitulo: { fontSize: 14, fontWeight: '700' },
+  solicitudEstado: { fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+  solicitudFecha: { fontSize: 12, marginTop: 2 },
   solicitudMsgBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: 'center',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  solicitudActions: { flexDirection: 'row', gap: 8 },
+  solicitudActions: { flexDirection: 'row', gap: 6 },
   solicitudActionBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: 'center',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
+    justifyContent: 'center',
   },
+
+  /* Empty mini */
+  emptyMini: {
+    alignItems: 'center',
+    paddingVertical: 22,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    gap: 6,
+  },
+  emptyMiniText: { fontSize: 13 },
+
+  /* Timeline */
+  timeline: { paddingLeft: 4 },
+  timelineOrdenHint: { fontSize: 12, lineHeight: 17, marginBottom: 12 },
+  timelineItem: { flexDirection: 'row', gap: 12, paddingBottom: 14 },
+  timelineLeft: { width: 14, alignItems: 'center' },
+  timelineDot: { width: 10, height: 10, borderRadius: 5, marginTop: 4 },
+  timelineLine: { flex: 1, width: 2, marginTop: 4 },
+  timelineBody: { flex: 1, gap: 2 },
+  timelineTipo: { fontSize: 11, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.35, marginBottom: 2 },
+  timelineDesc: { fontSize: 14, fontWeight: '600' },
+  timelineMeta: { fontSize: 12 },
+  timelineFecha: { fontSize: 11, marginTop: 2 },
+
+  /* Modal */
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
@@ -886,17 +1945,14 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   modalBox: {
-    backgroundColor: '#fff',
     borderRadius: 16,
     padding: 24,
     width: '100%',
-    maxWidth: 360,
+    maxWidth: 380,
   },
   modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
-  modalBody: { fontSize: 14, opacity: 0.9, lineHeight: 22, marginBottom: 20 },
-  modalCerrar: { paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
-  modalCerrarText: { color: '#fff', fontWeight: '600' },
   modalSubtitle: { fontSize: 14, opacity: 0.8, marginBottom: 12 },
+  modalBody: { fontSize: 14, opacity: 0.9, lineHeight: 22, marginBottom: 20 },
   modalInput: {
     borderWidth: 1,
     borderRadius: 10,
@@ -911,13 +1967,332 @@ const styles = StyleSheet.create({
   modalBtnCancel: { paddingVertical: 12, paddingHorizontal: 20 },
   modalBtnRechazar: { paddingVertical: 12, paddingHorizontal: 24, borderRadius: 10 },
   modalBtnRechazarText: { color: '#fff', fontWeight: '600' },
-  error: { fontSize: 16, padding: 20 },
-  loadingWrap: {
+  modalCerrar: { paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  modalCerrarText: { color: '#fff', fontWeight: '600' },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 8,
+  },
+  modalIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  /* Modal solicitar cancelación (cliente) */
+  modalCancelOverlay: {
     flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 16,
-    paddingVertical: 60,
+    padding: 20,
   },
-  loadingText: { fontSize: 15, opacity: 0.8 },
+  modalCancelSheet: {
+    width: '100%',
+    maxWidth: 400,
+    borderRadius: 20,
+    borderWidth: 1,
+    overflow: 'hidden',
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.18,
+    shadowRadius: 28,
+    elevation: 16,
+  },
+  modalCancelTopStripe: {
+    height: 4,
+    width: '100%',
+    backgroundColor: '#dc2626',
+    opacity: 0.85,
+  },
+  modalCancelHero: {
+    alignItems: 'center',
+    paddingTop: 22,
+    paddingHorizontal: 22,
+    paddingBottom: 4,
+    gap: 6,
+  },
+  modalCancelIconRing: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  modalCancelEyebrow: {
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  modalCancelTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    textAlign: 'center',
+    letterSpacing: -0.3,
+  },
+  modalCancelInfo: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    marginHorizontal: 20,
+    marginTop: 16,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  modalCancelInfoText: {
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 21,
+    opacity: 0.92,
+  },
+  modalCancelFieldRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    marginTop: 20,
+    marginHorizontal: 20,
+    marginBottom: 6,
+  },
+  modalCancelLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  modalCancelHint: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  modalCancelInput: {
+    marginHorizontal: 20,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    fontSize: 15,
+    minHeight: 120,
+    lineHeight: 22,
+  },
+  modalCancelCounter: {
+    fontSize: 12,
+    marginTop: 6,
+    marginHorizontal: 20,
+    textAlign: 'right',
+  },
+  modalCancelActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 20,
+    marginHorizontal: 20,
+    marginBottom: 22,
+  },
+  modalCancelBtnSecondary: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelBtnSecondaryText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  modalCancelBtnPrimary: {
+    flex: 1.35,
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelBtnPrimaryText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+
+  /* Cancelación del pedido (tarjeta al final) */
+  cancelSectionCard: {
+    padding: 0,
+    overflow: 'hidden',
+  },
+  cancelSectionStripe: {
+    height: 4,
+    width: '100%',
+  },
+  cancelSectionBody: {
+    padding: 16,
+    gap: 14,
+  },
+  cancelSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  cancelSectionHeaderIcon: {
+    paddingTop: 1,
+  },
+  cancelSectionHeaderText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 6,
+  },
+  cancelSectionTitleRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cancelSectionTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  cancelSectionSubtitle: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  cancelStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  cancelStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#dc2626',
+  },
+  cancelStatusPillText: {
+    fontSize: 11,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.35,
+  },
+  cancelPanel: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  cancelPanelLead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cancelPanelLeadText: {
+    fontSize: 15,
+    fontWeight: '700',
+    flex: 1,
+  },
+  cancelPanelMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cancelPanelMeta: {
+    fontSize: 12,
+  },
+  cancelQuote: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 6,
+  },
+  cancelQuoteLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  cancelQuoteBody: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  cancelVendorActions: {
+    gap: 10,
+    marginTop: 4,
+  },
+  cancelVendorBtnPrimary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+  },
+  cancelVendorBtnPrimaryText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  cancelVendorBtnGhost: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    backgroundColor: 'transparent',
+  },
+  cancelVendorBtnGhostText: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  cancelCtaButton: {
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  cancelCtaInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+  },
+  cancelCtaIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelCtaTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  cancelCtaHint: {
+    fontSize: 12,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  cancelInfoFoot: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  cancelInfoFootText: {
+    fontSize: 13,
+    flex: 1,
+    lineHeight: 18,
+  },
 });

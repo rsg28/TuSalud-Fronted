@@ -280,21 +280,39 @@ export default function EditarCotizacionManagerScreen() {
   const yaAprobada =
     cotizacion.estado === 'APROBADA' || cotizacion.estado === 'APROBADA_POR_MANAGER';
 
+  /** Determina los colores del pill de estado de la cotización. */
+  const estadoCotPill = (() => {
+    if (yaAprobada) return { bg: '#dcfce7', fg: '#16a34a', label: 'Aprobada por manager' };
+    if (cotizacion.estado === 'ENVIADA_AL_MANAGER')
+      return { bg: '#6366f118', fg: '#6366f1', label: 'Por revisar' };
+    if (cotizacion.estado === 'RECHAZADA' || (cotizacion as any).estado === 'COTIZACION_RECHAZADA')
+      return { bg: '#fee2e2', fg: '#dc2626', label: 'Rechazada' };
+    return { bg: primaryColor + '18', fg: primaryColor, label: String(cotizacion.estado ?? '—') };
+  })();
+
   return (
     <ThemedView style={styles.container}>
       <View style={[styles.inner, isDesktop && styles.innerDesktop]}>
-        <View style={[styles.header, { borderBottomColor: primaryColor + '20', paddingTop: contentPaddingTop }]}>
+        <View style={[styles.headerHero, { borderBottomColor: primaryColor + '22', paddingTop: contentPaddingTop, backgroundColor: '#fff' }]}>
           <View style={styles.headerRow}>
-            <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-              <Ionicons name="arrow-back" size={24} color={primaryColor} />
+            <TouchableOpacity
+              style={[styles.backBtnCircle, { backgroundColor: primaryColor + '18' }]}
+              onPress={() => router.back()}
+            >
+              <Ionicons name="arrow-back" size={22} color={primaryColor} />
             </TouchableOpacity>
-            <ThemedText type="subtitle" style={[styles.title, { color: '#000' }]}>
-              Revisar Cotización
-            </ThemedText>
+            <View style={styles.headerTitleCol}>
+              <ThemedText style={styles.headerEyebrow}>Bandeja de entrada</ThemedText>
+              <ThemedText type="subtitle" style={styles.title}>
+                Revisar cotización
+              </ThemedText>
+            </View>
+            <View style={[styles.estadoCotPill, { backgroundColor: estadoCotPill.bg }]}>
+              <ThemedText style={[styles.estadoCotPillText, { color: estadoCotPill.fg }]} numberOfLines={1}>
+                {estadoCotPill.label}
+              </ThemedText>
+            </View>
           </View>
-          <ThemedText style={styles.subtitle}>
-            Revise precios y exámenes. Guarde cambios o apruebe.
-          </ThemedText>
         </View>
 
         <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -302,17 +320,32 @@ export default function EditarCotizacionManagerScreen() {
         <View style={[styles.infoCard, { borderColor: primaryColor + '25' }]}>
           <View style={styles.infoRow}>
             <View style={styles.infoBlock}>
-              <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cotización</ThemedText>
-              <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.numero_cotizacion}</ThemedText>
+              <View style={[styles.infoIconWrap, { backgroundColor: primaryColor + '15' }]}>
+                <Ionicons name="document-text-outline" size={16} color={primaryColor} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cotización</ThemedText>
+                <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.numero_cotizacion}</ThemedText>
+              </View>
             </View>
             <View style={styles.infoBlock}>
-              <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cliente</ThemedText>
-              <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.cliente_nombre}</ThemedText>
+              <View style={[styles.infoIconWrap, { backgroundColor: primaryColor + '15' }]}>
+                <Ionicons name="business-outline" size={16} color={primaryColor} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Cliente</ThemedText>
+                <ThemedText style={styles.infoValue} numberOfLines={1}>{cotizacion.cliente_nombre}</ThemedText>
+              </View>
             </View>
             {pedido && (
               <View style={styles.infoBlock}>
-                <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Pedido</ThemedText>
-                <ThemedText style={styles.infoValue} numberOfLines={1}>{pedido.numero_pedido}</ThemedText>
+                <View style={[styles.infoIconWrap, { backgroundColor: primaryColor + '15' }]}>
+                  <Ionicons name="cube-outline" size={16} color={primaryColor} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <ThemedText style={[styles.infoLabel, { color: primaryColor }]}>Pedido</ThemedText>
+                  <ThemedText style={styles.infoValue} numberOfLines={1}>{pedido.numero_pedido}</ThemedText>
+                </View>
               </View>
             )}
           </View>
@@ -365,9 +398,12 @@ export default function EditarCotizacionManagerScreen() {
         )}
 
         {items.length === 0 ? (
-          <View style={[styles.tablaVacia, { borderColor: primaryColor + '25' }]}>
-            <Ionicons name="list-outline" size={40} color={primaryColor} style={{ opacity: 0.5 }} />
-            <ThemedText style={styles.tablaVaciaText}>Sin ítems. Agregue exámenes más abajo.</ThemedText>
+          <View style={[styles.tablaVacia, { borderColor: primaryColor + '25', backgroundColor: '#fff' }]}>
+            <View style={[styles.tablaVaciaIcon, { backgroundColor: primaryColor + '15' }]}>
+              <Ionicons name="list-outline" size={28} color={primaryColor} />
+            </View>
+            <ThemedText style={styles.tablaVaciaTitle}>Sin ítems en la cotización</ThemedText>
+            <ThemedText style={styles.tablaVaciaText}>Use el botón de abajo para agregar exámenes.</ThemedText>
           </View>
         ) : (
           <View style={[styles.tabla, { borderColor: primaryColor + '20' }]}>
@@ -505,8 +541,11 @@ export default function EditarCotizacionManagerScreen() {
 
         {/* Total */}
         {items.length > 0 && (
-          <View style={[styles.totalRow, { borderTopColor: primaryColor + '30' }]}>
-            <ThemedText style={styles.totalLabel}>Total</ThemedText>
+          <View style={[styles.totalRow, { borderColor: primaryColor + '30' }]}>
+            <View>
+              <ThemedText style={styles.totalLabel}>Total a cobrar</ThemedText>
+              <ThemedText style={[styles.totalSubLabel]}>{items.length} ítem{items.length === 1 ? '' : 's'}</ThemedText>
+            </View>
             <ThemedText style={[styles.totalValue, { color: primaryColor }]}>S/ {total.toFixed(2)}</ThemedText>
           </View>
         )}
@@ -635,9 +674,37 @@ const styles = StyleSheet.create({
     paddingBottom: 16,
     borderBottomWidth: 1,
   },
-  headerRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  headerHero: {
+    paddingHorizontal: 20,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+  },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headerTitleCol: { flex: 1, minWidth: 0 },
+  headerEyebrow: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    opacity: 0.6,
+    marginBottom: 2,
+  },
   backBtn: { padding: 4 },
-  title: { flex: 1, marginBottom: 0 },
+  backBtnCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  title: { flex: 1, marginBottom: 0, fontSize: 19, fontWeight: '800' },
+  estadoCotPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    maxWidth: 160,
+  },
+  estadoCotPillText: { fontSize: 11, fontWeight: '800' },
   subtitle: { fontSize: 14, opacity: 0.75, marginTop: 0 },
   scroll: { flex: 1 },
   content: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 24 },
@@ -646,18 +713,39 @@ const styles = StyleSheet.create({
   loadingText: { fontSize: 14, opacity: 0.8 },
   infoCard: {
     borderRadius: 14,
-    padding: 18,
+    padding: 16,
     borderWidth: 1,
-    marginBottom: 24,
+    marginBottom: 18,
+    backgroundColor: '#fff',
   },
   infoRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 20,
+    gap: 14,
   },
-  infoBlock: { minWidth: 120, flex: 1 },
-  infoLabel: { fontSize: 12, fontWeight: '600', opacity: 0.7, marginBottom: 4 },
-  infoValue: { fontSize: 15, fontWeight: '600' },
+  infoBlock: {
+    minWidth: 160,
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  infoIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  infoLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+    opacity: 0.85,
+  },
+  infoValue: { fontSize: 14, fontWeight: '700' },
   sectionTitle: { fontSize: 16, fontWeight: '700', marginBottom: 6 },
   sectionTitleSpaced: { marginTop: 8 },
   sectionSubtitle: { fontSize: 14, opacity: 0.7, marginBottom: 12 },
@@ -674,13 +762,22 @@ const styles = StyleSheet.create({
   },
   btnAgregarExamenesText: { fontSize: 15, fontWeight: '600' },
   tablaVacia: {
-    padding: 32,
+    padding: 28,
     borderRadius: 14,
     borderWidth: 1,
     alignItems: 'center',
-    gap: 12,
+    gap: 6,
   },
-  tablaVaciaText: { fontSize: 14, opacity: 0.7 },
+  tablaVaciaIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  tablaVaciaTitle: { fontSize: 15, fontWeight: '700' },
+  tablaVaciaText: { fontSize: 13, opacity: 0.65, textAlign: 'center' },
   cargarMasRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -807,12 +904,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingTop: 20,
-    marginTop: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    marginTop: 18,
+    borderRadius: 12,
+    borderWidth: 1,
     borderTopWidth: 1,
+    backgroundColor: '#fff',
   },
-  totalLabel: { fontSize: 18, fontWeight: '700' },
-  totalValue: { fontSize: 22, fontWeight: '700' },
+  totalLabel: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6, opacity: 0.7 },
+  totalSubLabel: { fontSize: 12, opacity: 0.55, marginTop: 2 },
+  totalValue: { fontSize: 26, fontWeight: '800' },
   notasManagerWrap: {
     marginTop: 20,
     paddingTop: 16,

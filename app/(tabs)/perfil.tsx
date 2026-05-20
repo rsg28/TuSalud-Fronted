@@ -10,7 +10,6 @@ import {
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
-import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
 import { useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
@@ -19,7 +18,9 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
 import { useUser } from '@/contexts/UserContext';
-import { getSafeContentPaddingBottom } from '@/constants/layout';
+import { getSafeContentPaddingBottom, getSafeContentPaddingTop } from '@/constants/layout';
+
+/* @refresh reset */
 
 export default function PerfilScreen() {
   const contentOpacity = useRef(new Animated.Value(0)).current;
@@ -28,6 +29,7 @@ export default function PerfilScreen() {
   const colorScheme = useColorScheme() ?? 'light';
   const isDesktop = useIsDesktop();
   const primaryColor = useThemeColor({}, 'primary');
+  const topPad = getSafeContentPaddingTop();
   const cardBackground = useThemeColor({ light: '#ffffff' }, 'cardBackground');
   const borderColor = useThemeColor({}, 'border');
   const textColor = useThemeColor({}, 'text');
@@ -71,16 +73,59 @@ export default function PerfilScreen() {
     router.replace('/welcome');
   };
 
-  const menuOptions = [
-    ...(isCliente ? [{ label: 'Modificar empresa', icon: 'business-outline' as const, action: () => router.push('/modificar-empresa') }] : []),
-    ...((isManager || isVendedor)
-      ? [{ label: 'Perfiles EMO', icon: 'briefcase-outline' as const, action: () => router.push('/emo-perfiles') }]
+  type MenuOption = {
+    label: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    action: () => void;
+  };
+  type MenuSection = { id: string; title: string; options: MenuOption[] };
+
+  const menuSections: MenuSection[] = [
+    {
+      id: 'cuenta',
+      title: 'Mi cuenta',
+      options: [
+        { label: 'Editar perfil', icon: 'create-outline', action: () => router.push('/editar-perfil') },
+        { label: 'Notificaciones', icon: 'notifications-outline', action: () => router.push('/notificaciones') },
+      ],
+    },
+    ...(isCliente || isManager || isVendedor
+      ? [
+          {
+            id: 'gestion',
+            title: 'Gestión',
+            options: [
+              ...(isCliente
+                ? [
+                    {
+                      label: 'Modificar empresa',
+                      icon: 'business-outline' as const,
+                      action: () => router.push('/modificar-empresa'),
+                    },
+                  ]
+                : []),
+              ...((isManager || isVendedor)
+                ? [
+                    {
+                      label: 'Perfiles EMO',
+                      icon: 'briefcase-outline' as const,
+                      action: () => router.push('/emo-perfiles'),
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ].filter((s) => s.options.length > 0)
       : []),
-    { label: 'Editar perfil', icon: 'create-outline' as const, action: () => router.push('/editar-perfil') },
-    { label: 'Configuración', icon: 'settings-outline' as const, action: () => router.push('/configuracion') },
-    { label: 'Notificaciones', icon: 'notifications-outline' as const, action: () => router.push('/notificaciones') },
-    { label: 'Ayuda y soporte', icon: 'help-circle-outline' as const, action: () => router.push('/ayuda-soporte') },
-    { label: 'Acerca de', icon: 'information-circle-outline' as const, action: () => router.push('/acerca-de') },
+    {
+      id: 'sistema',
+      title: 'Sistema',
+      options: [
+        { label: 'Configuración', icon: 'settings-outline', action: () => router.push('/configuracion') },
+        { label: 'Ayuda y soporte', icon: 'help-circle-outline', action: () => router.push('/ayuda-soporte') },
+        { label: 'Acerca de', icon: 'information-circle-outline', action: () => router.push('/acerca-de') },
+      ],
+    },
   ];
 
   const bottomPad = getSafeContentPaddingBottom() + 32;
@@ -106,7 +151,14 @@ export default function PerfilScreen() {
         bounces={Platform.OS !== 'web'}
         overScrollMode="never"
       >
-        <TuSaludTabScreenHeader title="Perfil" subtitle="Tu cuenta, rol y accesos rápidos" />
+        <View style={[styles.header, { backgroundColor: primaryColor, paddingTop: topPad + 20 }]}>
+          <View style={styles.eyebrow}>
+            <Ionicons name="person-circle-outline" size={13} color="#fff" />
+            <ThemedText style={styles.eyebrowText}>MI CUENTA</ThemedText>
+          </View>
+          <ThemedText style={styles.headerTitle}>Perfil</ThemedText>
+          <ThemedText style={styles.headerSubtitle}>Tu cuenta, rol y accesos rápidos</ThemedText>
+        </View>
 
         <Animated.View style={[styles.body, { opacity: contentOpacity }]}>
           <View style={isDesktop ? styles.desktopRow : styles.mobileCol}>
@@ -194,38 +246,52 @@ export default function PerfilScreen() {
               <ThemedText style={[styles.sectionTitle, { color: textColor }]}>Accesos</ThemedText>
               <ThemedText style={styles.sectionHint}>Gestiona tu cuenta y la aplicación</ThemedText>
 
-              <View
-                style={[
-                  styles.menuGrid,
-                  isDesktop ? styles.menuGridDesktop : styles.menuGridMobile,
-                ]}
-              >
-                {menuOptions.map((option, index) => (
-                  <Pressable
-                    key={`${option.label}-${index}`}
-                    style={({ pressed }) => [
-                      styles.menuTile,
+              {menuSections.map((section) => (
+                <View key={section.id} style={styles.menuSection}>
+                  <ThemedText style={[styles.menuSectionLabel, { color: primaryColor }]}>
+                    {section.title.toUpperCase()}
+                  </ThemedText>
+                  <View
+                    style={[
                       sectionCardSurface,
+                      styles.menuSectionCard,
                       { borderColor: primaryColor + '20' },
                       cardShadow,
-                      isDesktop ? styles.menuTileDesktop : styles.menuTileFullWidth,
-                      pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] },
                     ]}
-                    onPress={option.action}
-                    android_ripple={{ color: primaryColor + '22' }}
                   >
-                    <View style={[styles.menuTileIcon, { backgroundColor: primaryColor + '12' }]}>
-                      <Ionicons name={option.icon as keyof typeof Ionicons.glyphMap} size={22} color={primaryColor} />
-                    </View>
-                    <View style={styles.menuTileTextWrap}>
-                      <ThemedText style={[styles.menuTileTitle, { color: textColor }]} numberOfLines={2}>
-                        {option.label}
-                      </ThemedText>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color={primaryColor} style={styles.menuTileChevron} />
-                  </Pressable>
-                ))}
-              </View>
+                    {section.options.map((option, index) => (
+                      <Pressable
+                        key={`${section.id}-${option.label}`}
+                        style={({ pressed }) => [
+                          styles.menuRow,
+                          index < section.options.length - 1 && {
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderBottomColor: borderColor,
+                          },
+                          pressed && { backgroundColor: primaryColor + '08' },
+                        ]}
+                        onPress={option.action}
+                        android_ripple={{ color: primaryColor + '22' }}
+                      >
+                        <View style={[styles.menuRowIcon, { backgroundColor: primaryColor + '12' }]}>
+                          <Ionicons name={option.icon} size={20} color={primaryColor} />
+                        </View>
+                        <View style={styles.menuRowTextWrap}>
+                          <ThemedText style={[styles.menuRowTitle, { color: textColor }]} numberOfLines={2}>
+                            {option.label}
+                          </ThemedText>
+                        </View>
+                        <Ionicons
+                          name="chevron-forward"
+                          size={18}
+                          color={primaryColor}
+                          style={styles.menuRowChevron}
+                        />
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              ))}
 
               <TouchableOpacity
                 style={[
@@ -250,6 +316,38 @@ export default function PerfilScreen() {
 }
 
 const styles = StyleSheet.create({
+  header: {
+    paddingHorizontal: 24,
+    paddingBottom: 32,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+  },
+  eyebrow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 10,
+  },
+  eyebrowText: {
+    color: '#ffffffbb',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  headerTitle: {
+    color: '#fff',
+    fontSize: 32,
+    fontWeight: '800',
+    letterSpacing: -0.8,
+    lineHeight: 38,
+    marginBottom: 6,
+  },
+  headerSubtitle: {
+    color: '#ffffffcc',
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 20,
+  },
   scroll: {
     flex: 1,
     minHeight: 0,
@@ -260,7 +358,7 @@ const styles = StyleSheet.create({
   },
   body: {
     paddingHorizontal: 20,
-    paddingTop: 4,
+    paddingTop: 16,
   },
   desktopRow: {
     flexDirection: 'row',
@@ -400,52 +498,48 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     lineHeight: 22,
   },
-  menuGrid: {
+  menuSection: {
     width: '100%',
+    marginBottom: 18,
   },
-  menuGridMobile: {
-    gap: 10,
+  menuSectionLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    marginBottom: 8,
+    marginLeft: 4,
+    opacity: 0.85,
   },
-  menuGridDesktop: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
+  menuSectionCard: {
+    borderWidth: 1,
+    borderRadius: 14,
+    overflow: 'hidden',
   },
-  menuTile: {
+  menuRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingVertical: 14,
-    paddingHorizontal: 14,
     gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     minHeight: 56,
   },
-  menuTileDesktop: {
-    width: '47.5%',
-    flexGrow: 0,
-  },
-  menuTileFullWidth: {
-    width: '100%',
-    alignSelf: 'stretch',
-  },
-  menuTileIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+  menuRowIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  menuTileTextWrap: {
+  menuRowTextWrap: {
     flex: 1,
     minWidth: 0,
   },
-  menuTileTitle: {
+  menuRowTitle: {
     fontSize: 15,
     fontWeight: '600',
     lineHeight: 20,
   },
-  menuTileChevron: {
+  menuRowChevron: {
     opacity: 0.45,
   },
   logoutButton: {

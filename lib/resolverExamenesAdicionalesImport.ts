@@ -71,6 +71,9 @@ export function candidatosBusquedaExamenDesdeTexto(archivo: string): string[] {
  * `scoreCoincidenciaExamenImport`) y aplica un umbral mínimo. En empate de
  * score se prefiere el nombre más corto (canónico) y luego el id menor.
  */
+/** Si el servidor devolvió candidatos pero el filtro estricto ninguno, ordenamos solo por overlap (riesgo menor que dejar todo en pendiente cuando la API sí responde). */
+const MIN_SCORE_SIN_COINCIDENCIA_ESTRICTA = 0.38;
+
 export function elegirExamenCatalogoParaImport(
   textoArchivo: string,
   resultados: ExamenBusquedaRow[]
@@ -78,20 +81,34 @@ export function elegirExamenCatalogoParaImport(
   const t = (textoArchivo ?? '').trim();
   if (!t || !resultados.length) return null;
 
-  const validas = resultados.filter((r) => coincidenNombreExamenImport(textoArchivo, r.nombre_examen));
-  if (validas.length === 0) return null;
-  if (validas.length === 1) return validas[0]!;
+  const ordenarPreferencia = (
+    filas: ExamenBusquedaRow[]
+  ): ExamenBusquedaRow => {
+    if (filas.length === 1) return filas[0]!;
+    return [...filas]
+      .map((r) => ({
+        r,
+        score: scoreCoincidenciaExamenImport(textoArchivo, r.nombre_examen),
+        len: normalizarTextoExamenImport(r.nombre_examen).length,
+      }))
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          a.len - b.len ||
+          a.r.examen_id - b.r.examen_id
+      )[0]!.r;
+  };
 
-  return [...validas]
-    .map((r) => ({
-      r,
-      score: scoreCoincidenciaExamenImport(textoArchivo, r.nombre_examen),
-      len: normalizarTextoExamenImport(r.nombre_examen).length,
-    }))
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        a.len - b.len ||
-        a.r.examen_id - b.r.examen_id
-    )[0]!.r;
+  const validas = resultados.filter((r) => coincidenNombreExamenImport(textoArchivo, r.nombre_examen));
+  if (validas.length > 0) return ordenarPreferencia(validas);
+
+  const sueltas = resultados.filter((r) => {
+    const s = scoreCoincidenciaExamenImport(textoArchivo, r.nombre_examen);
+    if (s >= MIN_SCORE_SIN_COINCIDENCIA_ESTRICTA) return true;
+    const nt = normalizarTextoExamenImport(textoArchivo);
+    const nb = normalizarTextoExamenImport(r.nombre_examen);
+    if (nt.length >= 5 && nt.length <= 52 && nb.length >= nt.length && nb.startsWith(nt + ' ')) return true;
+    return false;
+  });
+  return sueltas.length === 0 ? null : ordenarPreferencia(sueltas);
 }

@@ -1,8 +1,10 @@
 import { useState, useCallback } from 'react';
 import { api } from '@/services/api';
 import { storage } from '@/services/storage';
+import type { TipoItem, TipoEmo } from '@/lib/items';
+import { getTipoItem, toApiItem } from '@/lib/items';
 
-// Tipos alineados al backend (y compatibles con dummyData donde aplica)
+// Tipos alineados al backend.
 export type EstadoPedido =
   | 'PENDIENTE'
   | 'LISTO_PARA_COTIZACION'
@@ -38,14 +40,38 @@ export interface Pedido {
   [key: string]: unknown;
 }
 
+/**
+ * Item de pedido (modelo HÍBRIDO):
+ *   - tipo_item = 'EXAMEN' → examen_id NOT NULL
+ *   - tipo_item = 'PERFIL' → perfil_id + tipo_emo NOT NULL
+ *
+ * Mantenemos el alias `examen_id` opcional/nullable para compat con backend legacy.
+ */
 export interface PedidoArticulo {
   id?: number;
-  examen_id: number;
-  examen_nombre?: string;
+  tipo_item?: TipoItem;
+  perfil_id?: number | null;
+  tipo_emo?: TipoEmo | null;
+  examen_id?: number | null;
+  examen_nombre?: string | null;
+  perfil_nombre?: string | null;
+  /** Nombre a mostrar (resuelto, fallback a examen_nombre/perfil_nombre). */
+  nombre?: string;
   cantidad: number;
   precio_base: number;
   [key: string]: unknown;
 }
+
+/** Input flexible para agregar items a un pedido (PERFIL o EXAMEN). */
+export type PedidoItemInput = {
+  tipo_item?: TipoItem;
+  perfil_id?: number | null;
+  tipo_emo?: TipoEmo | null;
+  examen_id?: number | null;
+  nombre?: string;
+  cantidad?: number;
+  precio_base?: number;
+};
 
 export interface PedidoEmpleado {
   id: number;
@@ -206,22 +232,6 @@ export function usePedidos() {
     }
   }, [getToken]);
 
-  const obtenerHistorial = useCallback(async (pedidoId: number): Promise<HistorialItem[]> => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await getToken();
-      const res = await api.request<{ historial: HistorialItem[] }>(`/api/pedidos/${pedidoId}/historial`, { token });
-      return res.historial;
-    } catch (err: any) {
-      const msg = err?.message || 'Error al obtener historial';
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [getToken]);
-
   const crearPedido = useCallback(async (data: {
     empresa_id: number;
     sede_id: number;
@@ -230,16 +240,43 @@ export function usePedidos() {
     observaciones?: string;
     condiciones_pago?: string;
     fecha_vencimiento?: string | null;
-    examenes?: Array<{ examen_id: number; cantidad?: number }>;
-    empleados?: Array<{ dni: string; nombre_completo: string; cargo?: string; area?: string; examenes: number[] }>;
+    /**
+     * Items del pedido. Soporta el formato legacy (solo examen_id) y el HÍBRIDO
+     * nuevo (PERFIL/EXAMEN). El backend acepta ambos por retrocompatibilidad.
+     */
+    examenes?: PedidoItemInput[];
+    empleados?: Array<{
+      dni: string;
+      nombre_completo: string;
+      cargo?: string;
+      area?: string;
+      examenes: number[];
+      emo_tipo?: TipoEmo | null;
+      emo_perfil_id?: number | null;
+      /** Varias filas de catálogo por paciente (el backend puede ignorar campos extra). */
+      perfiles_aplicados?: Array<{ emo_perfil_id: number; perfil_nombre: string; emo_tipo: TipoEmo }>;
+    }>;
   }) => {
     setLoading(true);
     setError(null);
     try {
       const token = await getToken();
+      const examenesNorm = data.examenes
+        ? data.examenes.map((it) =>
+            toApiItem({
+              tipo_item: getTipoItem(it),
+              perfil_id: it.perfil_id ?? null,
+              tipo_emo: (it.tipo_emo ?? null) as TipoEmo | null,
+              examen_id: it.examen_id ?? null,
+              nombre: it.nombre ?? '',
+              cantidad: Math.max(1, Number(it.cantidad ?? 1)),
+              precio_base: Number(it.precio_base ?? 0),
+            })
+          )
+        : undefined;
       const res = await api.request<{ message: string; pedido: Pedido }>('/api/pedidos', {
         method: 'POST',
-        body: data,
+        body: { ...data, examenes: examenesNorm },
         token,
       });
       return { message: res.message, pedido: res.pedido };
@@ -252,91 +289,23 @@ export function usePedidos() {
     }
   }, [getToken]);
 
-  const agregarArticulo = useCallback(async (pedidoId: number, item: { examen_id: number; cantidad?: number }) => {
+  /**
+   * Marca el pedido como COMPLETADO. Solo es válido cuando el pedido está
+   * `FACTURADO` (es decir, la factura ya fue pagada). Acción típica del
+   * manager: cierra el ciclo del pedido.
+   */
+  const marcarCompletado = useCallback(async (pedidoId: number) => {
     setLoading(true);
     setError(null);
     try {
       const token = await getToken();
-      await api.request<{ message: string }>(`/api/pedidos/${pedidoId}/examenes`, {
-        method: 'POST',
-        body: { examen_id: item.examen_id, cantidad: item.cantidad ?? 1 },
-        token,
-      });
-      return { message: 'Examen agregado' };
-    } catch (err: any) {
-      const msg = err?.message || 'Error al agregar artículo';
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [getToken]);
-
-  const solicitarAprobacion = useCallback(async (pedidoId: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await getToken();
-      const res = await api.request<{ message: string; pedido: { id: number; estado: string } }>(`/api/pedidos/${pedidoId}/estado`, {
-        method: 'PATCH',
-        token,
-        body: { estado: 'LISTO_PARA_COTIZACION' },
-      });
-      return { message: res.message, pedido: res.pedido as unknown as Pedido };
-    } catch (err: any) {
-      const msg = err?.message || 'Error al solicitar aprobación';
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [getToken]);
-
-  const aprobarPrecioArticulo = useCallback(async (_articuloId: number, _aprobado: boolean) => {
-    setError(null);
-    throw new Error('Aprobación de precio por artículo no implementada en el backend actual');
-  }, []);
-
-  const cargarEmpleados = useCallback(async (pedidoId: number, empleados: Array<{
-    dni: string;
-    nombre_completo: string;
-    cargo?: string;
-    area?: string;
-    examenes?: number[];
-  }>) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await getToken();
-      // Nota: la ruta POST /api/pedidos/:id/empleados fue eliminada. Para consultar use GET /api/pedidos/:id/pacientes-examenes.
-      // Si necesita cargar empleados, restaure la ruta en el backend o use otro flujo (ej. crear pedido con empleados).
-      const res = await api.request<{ message: string; empleados_agregados: number }>(
-        `/api/pedidos/${pedidoId}/empleados`,
-        { method: 'POST', body: { empleados }, token }
+      const res = await api.request<{ message: string; pedido: Pedido }>(
+        `/api/pedidos/${pedidoId}/completar`,
+        { method: 'POST', token }
       );
-      return { message: res.message, empleados_agregados: res.empleados_agregados };
+      return res;
     } catch (err: any) {
-      const msg = err?.message || 'Error al cargar empleados';
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [getToken]);
-
-  const cerrarPedido = useCallback(async (pedidoId: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await getToken();
-      const res = await api.request<{ message: string; pedido: { id: number; estado: string } }>(`/api/pedidos/${pedidoId}/estado`, {
-        method: 'PATCH',
-        token,
-        body: { estado: 'COMPLETADO' },
-      });
-      return { message: res.message, pedido: res.pedido as unknown as Pedido };
-    } catch (err: any) {
-      const msg = err?.message || 'Error al cerrar pedido';
+      const msg = err?.message || 'Error al marcar el pedido como completado';
       setError(msg);
       throw new Error(msg);
     } finally {
@@ -363,27 +332,6 @@ export function usePedidos() {
     }
   }, [getToken]);
 
-  const generarFactura = useCallback(async (_pedidoId: number) => {
-    setError(null);
-    throw new Error('Usa el módulo de facturas (POST /api/facturas) para generar facturas');
-  }, []);
-
-  const obtenerArticulosPendientes = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await getToken();
-      const res = await api.request<{ articulos: unknown[] }>('/api/pedidos/pendientes-aprobacion', { token });
-      return res.articulos;
-    } catch (err: any) {
-      const msg = err?.message || 'Error al obtener pendientes';
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [getToken]);
-
   return {
     loading,
     error,
@@ -391,15 +339,8 @@ export function usePedidos() {
     listarMisPedidos,
     listarPedidosConCotizacionAprobada,
     obtenerPedido,
-    obtenerHistorial,
     crearPedido,
-    agregarArticulo,
-    solicitarAprobacion,
-    aprobarPrecioArticulo,
-    cargarEmpleados,
-    cerrarPedido,
+    marcarCompletado,
     cancelarPedido,
-    generarFactura,
-    obtenerArticulosPendientes,
   };
 }

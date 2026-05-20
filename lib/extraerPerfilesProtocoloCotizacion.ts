@@ -428,6 +428,67 @@ function extraerPerfilesDesdeFilasMarcadas(
 }
 
 /** Extrae perfiles propuestos del protocolo Excel sin resolver catálogo (paso 1). */
+/**
+ * Hoja de programación con columnas «PERFIL > …» y marcas X por trabajador
+ * (sin matriz de exámenes). Crea un perfil por columna con al menos una X.
+ */
+function extraerPerfilesDesdeProgramacionColumnasPerfil(
+  sheet: ExcelSheetLog,
+  sheetIndex: number,
+  perfilesMap: Map<string, PerfilProtocoloPropuesto>,
+  keysEstructurados: Set<string>
+): number {
+  const headers = (sheet.headers ?? []).filter((h) => /\bperfil\b/i.test(String(h)));
+  if (headers.length === 0) return 0;
+  let creados = 0;
+  for (const header of headers) {
+    const tieneMarca = (sheet.tableRows ?? []).some((r) =>
+      esMarcaActiva(String(r[header] ?? ''))
+    );
+    if (!tieneMarca) continue;
+    const { tipo, label } = detectarTipoEmoDesdeHeader(header);
+    const partesHeader = String(header)
+      .split(/\s*>\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nombrePerfil =
+      (partesHeader.length >= 2
+        ? partesHeader[partesHeader.length - 1]
+        : nombrePerfilDesdeHeader(header)
+      )?.trim() ?? '';
+    if (!nombrePerfil) continue;
+    const key = `${sheet.sheetName}|${tipo ?? 'OTRO'}|${normalizarKeyPerfil(nombrePerfil)}`;
+    if (perfilesMap.has(key)) continue;
+    perfilesMap.set(key, {
+      key,
+      sheet_name: sheet.sheetName,
+      sheet_index: sheetIndex,
+      tipo_emo: tipo,
+      tipo_emo_label: label || (tipo ?? 'OTRO'),
+      nombre: nombrePerfil,
+      examenes: [],
+      examenes_sin_match: 0,
+      total_precio_base: 0,
+      total_precio_archivo: null,
+    });
+    keysEstructurados.add(key);
+    creados += 1;
+  }
+  return creados;
+}
+
+/** Hoja de programación que también trae columnas PERFIL / marcas X (asignación por empleado). */
+function hojaProgramacionConColumnasPerfil(sheet: ExcelSheetLog): boolean {
+  const headers = sheet.headers ?? [];
+  if (headers.some((h) => /\bperfil\b/i.test(String(h)))) return true;
+  for (const block of sheet.rowBlocks ?? []) {
+    for (const row of block.rows) {
+      if (row.activos?.some((h) => /\bperfil\b/i.test(String(h)))) return true;
+    }
+  }
+  return false;
+}
+
 export function extraerPerfilesProtocoloCotizacion(
   sheets: ExcelSheetLog[]
 ): PerfilProtocoloPropuesto[] {
@@ -444,10 +505,9 @@ export function extraerPerfilesProtocoloCotizacion(
       sheet.sheetKind === 'vigencia' ||
       sheet.sheetKind === 'criterios' ||
       sheet.sheetKind === 'parametros' ||
-      // PROGRAMACION suele ser una asignación de empleados a tipos de
-      // exámenes, no un protocolo de exámenes propiamente. La saltamos
-      // para no producir falsos positivos a partir de marcas casuales.
-      sheet.sheetKind === 'programacion'
+      // PROGRAMACION pura (solo empleados/fechas) se omite; si trae columnas
+      // PERFIL con marcas X (COPEINCA / asignación por trabajador) sí se procesa.
+      (sheet.sheetKind === 'programacion' && !hojaProgramacionConColumnasPerfil(sheet))
     ) {
       continue;
     }
@@ -570,6 +630,15 @@ export function extraerPerfilesProtocoloCotizacion(
         extraerPerfilesDesdeFilasMarcadas(sheet, sheetIndex, perfilesMap, textosPorPerfil);
       }
     }
+
+    if (sheet.sheetKind === 'programacion' && hojaProgramacionConColumnasPerfil(sheet)) {
+      extraerPerfilesDesdeProgramacionColumnasPerfil(
+        sheet,
+        sheetIndex,
+        perfilesMap,
+        keysEstructurados
+      );
+    }
   }
 
   // Filtro final: descartamos perfiles con un único examen sin tipo EMO
@@ -579,8 +648,11 @@ export function extraerPerfilesProtocoloCotizacion(
   // explícito (vienen de rowBlocks/secciones numeradas, donde sabemos que
   // sí es un protocolo).
   return [...perfilesMap.values()]
-    .filter((p) =>
-      keysEstructurados.has(p.key) || p.examenes.length >= 2 || p.tipo_emo != null
+    .filter(
+      (p) =>
+        keysEstructurados.has(p.key) ||
+        p.examenes.length >= 2 ||
+        (p.tipo_emo != null && p.examenes.length >= 1)
     )
     .sort((a, b) => {
       if (a.sheet_index !== b.sheet_index) return a.sheet_index - b.sheet_index;
@@ -1670,7 +1742,7 @@ export async function resolverPerfilesProtocoloCotizacion(
  *   queda 1 fragmento idéntico al original, devuelve un array vacío para
  *   no añadir consultas inútiles.
  */
-function fragmentarCeldaCompuesta(texto: string): string[] {
+export function fragmentarCeldaCompuesta(texto: string): string[] {
   const base = (texto ?? '')
     .replace(/\u00a0/g, ' ')
     .replace(/[\u200b-\u200d\ufeff]/g, '')

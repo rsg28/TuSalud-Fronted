@@ -72,9 +72,9 @@ export default function ClienteScreen() {
       </View>
 
       <View style={styles.content}>
-        {activeTab === 'pacientes' && <ClientePacientes onImportError={setImportError} />}
+        {activeTab === 'pacientes' && <ClientePacientes onImportError={setImportError} embedded />}
         {activeTab === 'cotizaciones' && <CotizacionesView rol="cliente" />}
-        {activeTab === 'pagos' && <ClientePagos />}
+        {activeTab === 'pagos' && <ClientePagos embedded />}
         {activeTab === 'revision' && <ClienteRevision />}
       </View>
     </TuSaludTabScaffold>

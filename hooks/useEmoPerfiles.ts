@@ -4,9 +4,45 @@ import { storage } from '@/services/storage';
 
 export type EmoTipo = 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA';
 
+export type EmoVisibilidad = 'GLOBAL' | 'PRIVADO';
+
+export interface EmoEmpresaAsignada {
+  empresa_id: number;
+  nombre: string;
+  ruc?: string | null;
+}
+
+export interface EmoGrupoAsignado {
+  grupo_id: number;
+  nombre: string;
+  empresas_count?: number;
+}
+
 export interface EmoPerfil {
   id: number;
   nombre: string;
+  /** Disponible cuando el backend lo expone (listar / crear). */
+  visibilidad?: EmoVisibilidad;
+  /** Empresas asignadas directamente al perfil (solo PRIVADO). */
+  empresas?: EmoEmpresaAsignada[];
+  /** Grupos empresariales asignados al perfil (solo PRIVADO). */
+  grupos?: EmoGrupoAsignado[];
+}
+
+export interface EmoPerfilVisible extends EmoPerfil {
+  /**
+   * Razones por las que el perfil es visible para una empresa específica
+   * (al consultar /visibles-para-empresa/:id).
+   *   - 'GLOBAL'           → catálogo abierto a cualquier empresa.
+   *   - 'EMPRESA'          → asignación directa a la empresa.
+   *   - 'GRUPO:<nombre>'   → asignado a un grupo del que la empresa es miembro.
+   */
+  origenes: string[];
+  /**
+   * Cuando se pide `include_examenes=1`, el backend devuelve los exámenes asociados
+   * agrupados por tipo EMO (formato idéntico al de `listarPerfilesFiltrados`).
+   */
+  examenes_por_tipo?: Partial<Record<EmoTipo, Array<{ examen_id: number; nombre_examen: string }>>>;
 }
 
 export interface EmoPerfilExamen {
@@ -71,19 +107,101 @@ export function useEmoPerfiles() {
   );
 
   const crearPerfil = useCallback(
-    async (nombre: string): Promise<EmoPerfil> => {
+    async (
+      nombreOData:
+        | string
+        | {
+            nombre: string;
+            visibilidad?: EmoVisibilidad;
+            empresa_ids?: number[];
+            grupo_ids?: number[];
+          }
+    ): Promise<EmoPerfil> => {
       setLoading(true);
       setError(null);
       try {
         const token = await getToken();
+        const body =
+          typeof nombreOData === 'string' ? { nombre: nombreOData } : nombreOData;
         const res = await api.request<{ perfil: EmoPerfil }>('/api/emo-perfiles', {
           method: 'POST',
           token,
-          body: { nombre },
+          body,
         });
         return res.perfil;
       } finally {
         setLoading(false);
+      }
+    },
+    [getToken]
+  );
+
+  /**
+   * Actualiza visibilidad y asignaciones (empresas y/o grupos) de un perfil.
+   * El backend fuerza visibilidad=PRIVADO si se envían asignaciones.
+   */
+  const actualizarVisibilidad = useCallback(
+    async (
+      perfilId: number,
+      data: {
+        visibilidad: EmoVisibilidad;
+        empresa_ids?: number[];
+        grupo_ids?: number[];
+      }
+    ) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const token = await getToken();
+        return await api.request<{
+          perfil_id: number;
+          visibilidad: EmoVisibilidad;
+          empresa_ids: number[];
+          grupo_ids: number[];
+        }>(`/api/emo-perfiles/${perfilId}/visibilidad`, {
+          method: 'PUT',
+          token,
+          body: data,
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [getToken]
+  );
+
+  /**
+   * Lista los perfiles visibles para una empresa específica
+   * (catálogo del cliente al armar pedido).
+   * Acepta `q` (búsqueda por nombre) y `tipo` para filtrar exactamente igual
+   * que `listarPerfilesFiltrados`.
+   */
+  const listarVisiblesParaEmpresa = useCallback(
+    async (
+      empresaId: number,
+      params?: { q?: string; tipo?: EmoTipo; silent?: boolean; includeExamenes?: boolean }
+    ): Promise<EmoPerfilVisible[]> => {
+      const silent = Boolean(params?.silent);
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const token = await getToken();
+        const res = await api.request<{ perfiles: EmoPerfilVisible[] }>(
+          `/api/emo-perfiles/visibles-para-empresa/${empresaId}`,
+          {
+            token,
+            query: {
+              q: params?.q ? params.q : undefined,
+              tipo_emo: params?.tipo ? params.tipo : undefined,
+              include_examenes: params?.includeExamenes ? '1' : undefined,
+            },
+          }
+        );
+        return res.perfiles ?? [];
+      } finally {
+        if (!silent) setLoading(false);
       }
     },
     [getToken]
@@ -195,6 +313,47 @@ export function useEmoPerfiles() {
     [getToken]
   );
 
+  /**
+   * Resuelve el precio de un perfil para (perfil_id, tipo_emo, [empresa_id], [sede_id]).
+   * Prioridad: empresa+sede > empresa > sede > global.
+   * Si no hay precio configurado, devuelve la suma de precios base de los exámenes
+   * en `precio_sugerido`.
+   */
+  const obtenerPrecioPerfil = useCallback(
+    async (params: {
+      perfil_id: number;
+      tipo_emo: EmoTipo;
+      empresa_id?: number | null;
+      sede_id?: number | null;
+    }): Promise<{
+      precio: number | null;
+      precio_sugerido: number | null;
+      origen: 'empresa_sede' | 'empresa' | 'sede' | 'global' | null;
+    }> => {
+      const token = await getToken();
+      const res = await api.request<{
+        perfil_id: number;
+        tipo_emo: EmoTipo;
+        precio: number | null;
+        precio_sugerido: number | null;
+        origen: 'empresa_sede' | 'empresa' | 'sede' | 'global' | null;
+      }>(`/api/emo-perfiles/${params.perfil_id}/precio`, {
+        token,
+        query: {
+          tipo_emo: params.tipo_emo,
+          empresa_id: params.empresa_id ?? undefined,
+          sede_id: params.sede_id ?? undefined,
+        },
+      });
+      return {
+        precio: res.precio != null ? Number(res.precio) : null,
+        precio_sugerido: res.precio_sugerido != null ? Number(res.precio_sugerido) : null,
+        origen: res.origen ?? null,
+      };
+    },
+    [getToken]
+  );
+
   return {
     loading,
     error,
@@ -202,10 +361,13 @@ export function useEmoPerfiles() {
     listarPerfilesFiltrados,
     crearPerfil,
     actualizarPerfil,
+    actualizarVisibilidad,
     eliminarPerfil,
     guardarExamenesPorTipoReal,
     obtenerExamenesPorTipo,
     resolveEmoPerfil,
+    obtenerPrecioPerfil,
+    listarVisiblesParaEmpresa,
   };
 }
 

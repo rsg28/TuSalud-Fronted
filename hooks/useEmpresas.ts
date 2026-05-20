@@ -7,6 +7,8 @@ export interface Empresa {
   codigo?: string | null;
   ruc?: string | null;
   razon_social?: string;
+  /** Grupos empresariales a los que pertenece la empresa (N:N). Lo expone el backend en GET. */
+  grupos?: Array<{ id: number; nombre: string }>;
   tipo_persona?: string | null;
   tipo_documento?: string | null;
   dni?: string | null;

@@ -431,7 +431,7 @@ export function diagnosticosDesdePerfilesSinExamenes(grupos: PerfilSinExamenesGr
       severidad: 'advertencia',
       categoria: 'perfil_sin_examenes',
       titulo: `Perfil sin exámenes en catálogo — ${label}`,
-      detalle: `Pacientes: ${pacientesTexto}. No hay exámenes activos mapeados para ese tipo EMO: ${label}. Configure en administración (Perfiles EMO) o asigne manualmente en «Ver pacientes».`,
+      detalle: `Pacientes: ${pacientesTexto}. El perfil «${g.perfilNombre}» está reconocido; no hay exámenes activos asociados en la base para el tipo EMO ${g.emoTipo}. Configúrelo en administración (Perfiles EMO) o asigne manualmente en «Ver pacientes».`,
       nombrePaciente: g.pacientes[0],
     });
   });
@@ -604,7 +604,7 @@ export async function diagnosticosPerfilSinExamenesParaTipoEmoEnImportacion(
       severidad: 'advertencia',
       categoria: 'perfil_sin_examenes',
       titulo: `Perfil sin exámenes en catálogo — ${label}`,
-      detalle: `Pacientes: ${pacientesTexto}. El nombre del perfil existe en el catálogo, pero no hay exámenes mapeados para el tipo EMO ${label}. Configúrelo en administración (Perfiles EMO). En Nuevo pedido, al elegir sede, se aplican precios por sede y solo entonces se completan los exámenes si el mapeo y los exámenes activos lo permiten.`,
+      detalle: `Pacientes: ${pacientesTexto}. El perfil «${g.perfilNombre}» está reconocido en catálogo; no hay exámenes activos mapeados para el tipo EMO ${g.emoTipo}. Configúrelo en administración (Perfiles EMO).`,
       nombrePaciente: g.pacientes[0],
     });
   });
@@ -614,18 +614,22 @@ export function diagnosticoPerfilModalNombreDistinto(
   res: {
     nombre_perfil_bd?: string;
     coincidencia_laxa?: boolean;
+    coincidencia_parcial?: boolean;
     texto_distinto_de_bd?: boolean;
   },
   solicitado: string
 ): DiagnosticoImportacion | null {
-  if (!res.coincidencia_laxa && !res.texto_distinto_de_bd) return null;
+  const laxa = Boolean(res.coincidencia_laxa);
+  const parcial = Boolean(res.coincidencia_parcial);
+  const textoDistinto = Boolean(res.texto_distinto_de_bd);
+  /** Misma cadena que en BD ignorando espacios entre caracteres: no es un fallo de detección. */
+  if (laxa && !parcial) return null;
+  if (!parcial && !textoDistinto) return null;
+
   const bd = res.nombre_perfil_bd ?? '—';
-  const detalle =
-    res.coincidencia_laxa && res.texto_distinto_de_bd
-      ? `Lo indicado («${solicitado}») se resolvió al perfil «${bd}». Coincidió por comparación sin espacios y el texto dista del nombre en la base de datos.`
-      : res.coincidencia_laxa
-        ? `Lo indicado («${solicitado}») se resolvió al perfil «${bd}». Coincidió solo al ignorar espacios entre caracteres.`
-        : `Lo indicado («${solicitado}») se resolvió al perfil «${bd}». El texto no coincide exactamente con el nombre en la base de datos.`;
+  const detalle = parcial
+    ? `Lo indicado («${solicitado}») se enlazó al perfil «${bd}» por coincidencia parcial; confirme que sea el correcto.`
+    : `Lo indicado («${solicitado}») se enlazó al perfil «${bd}». El texto no coincide exactamente con el nombre en la base de datos.`;
   return crearDiagnostico({
     severidad: 'advertencia',
     categoria: 'perfil_bd',
@@ -763,7 +767,7 @@ export function diagnosticosDesdeExamenesAdicionalesNoEncontrados(nombres: strin
         sorted.length === 1
           ? 'Examen adicional no encontrado en catálogo'
           : `Exámenes adicionales no encontrados (${sorted.length})`,
-      detalle: `Los siguientes no coinciden con ningún examen activo en la base de datos (se compara ignorando mayúsculas/minúsculas y espacios): ${lista}. Revise «Ver pacientes» y asigne manualmente.`,
+      detalle: `Los siguientes no coinciden con ningún examen activo en el catálogo (mayúsculas, espacios, detalle entre paréntesis y códigos con _ se comparan de forma normalizada): ${lista}. Revise «Ver pacientes» o el nombre en su archivo.`,
     }),
   ];
 }

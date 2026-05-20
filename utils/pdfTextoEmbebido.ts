@@ -539,11 +539,51 @@ function primeraLineaEsEncabezadoHochschildSintetico(lines: string[]): boolean {
 }
 
 /**
+ * `.xlsx` → TSV (`excelToCsv`): ancho de línea dominante = misma cantidad de tabulaciones en muchas filas
+ * (incluye filas de título con menos columnas: no asumimos que las 4 primeras filas sean la tabla).
+ * Criterio puramente estructural. Si esto falla, `transformarPlantillaPdfHochschildEmo` puede reordenar columnas.
+ */
+function textoPareceTsvExcelPlantillaEmoCompleta(raw: string): boolean {
+  const t = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!t.includes('\t')) return false;
+
+  const lineas = t.split('\n').filter((l) => l.trim().length > 0);
+  if (lineas.length < 3) return false;
+
+  const tabCounts = lineas.map((l) => (l.match(/\t/g) || []).length);
+  /** ≥7 columnas útiles ⇒ al menos 6 tabs (plantillas anchas típicas de lista EMO exportada desde Excel). */
+  const MIN_TABS_REJILLA = 6;
+  const freq = new Map<number, number>();
+  for (const c of tabCounts) {
+    if (c >= MIN_TABS_REJILLA) freq.set(c, (freq.get(c) ?? 0) + 1);
+  }
+
+  let mejorTabs = -1;
+  let mejorN = 0;
+  for (const [c, n] of freq) {
+    if (n > mejorN || (n === mejorN && c > mejorTabs)) {
+      mejorN = n;
+      mejorTabs = c;
+    }
+  }
+  if (mejorTabs < MIN_TABS_REJILLA || mejorN < 3) return false;
+
+  let filasDelAnchoDominante = 0;
+  for (let i = 0; i < lineas.length; i++) {
+    if (tabCounts[i] === mejorTabs && lineas[i].split('\t').length >= 8) filasDelAnchoDominante++;
+  }
+  return filasDelAnchoDominante >= 3;
+}
+
+/**
  * Plantilla tipo EMO Hochschild: intenta dos lecturas de fila (perfil→DNI y DNI→perfil en el texto)
  * y elige la que produce más filas plausibles, sin depender del orden de columnas en el encabezado del PDF.
  */
 export function transformarPlantillaPdfHochschildEmo(text: string): string | null {
   const raw = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (textoPareceTsvExcelPlantillaEmoCompleta(raw)) {
+    return null;
+  }
   const lines = raw
     .split('\n')
     .map((l) => normalizarLineaTextoImportacion(l))
@@ -578,6 +618,7 @@ const MAX_LOG_FILAS_PDF = 200;
  * Limita filas de datos para no inundar la consola.
  */
 export function logPdfTablaParaImportacion(contenidoNormalizado: string): void {
+  if (typeof process !== 'undefined' && process.env?.VITEST) return;
   const isDev =
     typeof __DEV__ !== 'undefined'
       ? __DEV__

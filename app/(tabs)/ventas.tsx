@@ -59,7 +59,13 @@ export default function VentasScreen() {
           />
         </TouchableOpacity>
       )}
-      <TuSaludTabScreenHeader title="Ventas" subtitle="Pedidos, cotizaciones y facturas" />
+      <TuSaludTabScreenHeader
+        title="Ventas"
+        subtitle="Centraliza pedidos, cotizaciones y facturas de tus clientes."
+        icon="briefcase-outline"
+        eyebrow="PANEL DEL VENDEDOR"
+        bannerColor="#1d4ed8"
+      />
 
       <View style={[styles.tabsRow, { borderColor: primaryColor + '30' }]}>
         {tabs.map((tab) => (

@@ -97,7 +97,15 @@ export default function RootLayout() {
               },
             }} 
           />
-        <Stack.Screen name="editar-pedido" options={{ title: 'Editar pedido' }} />
+        <Stack.Screen
+          name="editar-pedido"
+          options={{ title: 'Editar pedido' }}
+          getId={({ params }) => {
+            const raw = params?.id;
+            const id = raw == null ? '' : Array.isArray(raw) ? raw[0] : String(raw);
+            return id ? `pedido-${id}` : 'pedido-nuevo';
+          }}
+        />
         <Stack.Screen name="importar-empleados-pedido" options={{ title: 'Importar empleados' }} />
         <Stack.Screen
           name="diagnosticos-importacion"
@@ -106,11 +114,34 @@ export default function RootLayout() {
         <Stack.Screen name="detalle-pedido" options={{ title: 'Detalle Pedido' }} />
         <Stack.Screen name="pacientes-examenes-pedido" options={{ title: 'Pacientes y exámenes' }} />
         <Stack.Screen name="nueva-cotizacion" options={{ title: 'Nueva cotización' }} />
+        <Stack.Screen
+          name="previsualizar-importacion-cotizacion"
+          options={{ title: 'Revisar archivo importado' }}
+        />
+        <Stack.Screen
+          name="revisar-perfiles-cotizacion"
+          options={{ title: 'Revisar perfiles' }}
+        />
+        <Stack.Screen
+          name="asignar-cotizacion-destino"
+          options={{ title: 'Asignar destino' }}
+        />
+        <Stack.Screen
+          name="examenes-no-encontrados"
+          options={{ title: 'Sin coincidencias en catálogo' }}
+        />
+        <Stack.Screen
+          name="previsualizar-importacion-emo-perfil"
+          options={{ title: 'Revisar archivo (perfiles EMO)' }}
+        />
+        <Stack.Screen name="revisar-perfiles-emo" options={{ title: 'Revisar perfiles EMO' }} />
+        <Stack.Screen name="asignar-perfiles-emo" options={{ title: 'Asignar perfiles EMO' }} />
         <Stack.Screen name="editar-cotizacion-manager" options={{ title: 'Sugerir cambios' }} />
         <Stack.Screen name="nueva-factura" options={{ title: 'Nueva factura' }} />
         <Stack.Screen name="precios-examenes" options={{ title: 'Precios de exámenes' }} />
         <Stack.Screen name="sugerencias-examenes" options={{ title: 'Sugerencias de exámenes' }} />
         <Stack.Screen name="como-usar" options={{ title: 'Cómo usar la aplicación' }} />
+        <Stack.Screen name="notificaciones" options={{ title: 'Notificaciones' }} />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
       </Stack>
       <StatusBar style="auto" />

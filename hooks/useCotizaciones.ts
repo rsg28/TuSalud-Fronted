@@ -2,15 +2,60 @@ import { useState, useCallback } from 'react';
 import { api } from '@/services/api';
 import { storage } from '@/services/storage';
 import type { Cotizacion, CreadorCotizacion } from '@/constants/ventasData';
+import type { TipoItem, TipoEmo } from '@/lib/items';
+import { getTipoItem, toApiItem } from '@/lib/items';
+
+/**
+ * Item de cotización (modelo HÍBRIDO):
+ *   - tipo_item = 'EXAMEN' → examen_id NOT NULL
+ *   - tipo_item = 'PERFIL' → perfil_id + tipo_emo NOT NULL
+ */
+/**
+ * Snapshot inmutable que el backend guarda en `cotizacion_items.examenes_snapshot_json`
+ * cuando el ítem es un PERFIL. Contiene la lista de exámenes del perfil agrupados
+ * por categoría tal como existían al momento de cotizar (ver utils/perfilSnapshot.js).
+ */
+export interface PerfilSnapshot {
+  perfil_id?: number;
+  perfil_nombre?: string;
+  perfil_tipo?: string;
+  tipo_emo?: string;
+  snapshot_at?: string;
+  total_examenes?: number;
+  categorias?: Array<{
+    id?: string | null;
+    id_cola?: number | null;
+    examenes?: Array<{
+      examen_id: number;
+      codigo_legacy?: string | null;
+      nombre: string;
+      nombre_cliente?: string | null;
+      /** Precio unitario del examen (tarifa sede o general; 0 si no hay tarifa). */
+      precio?: number;
+      sexo_aplicable?: string;
+      edad_minima?: number | null;
+      edad_maxima?: number | null;
+      es_condicional?: number;
+    }>;
+  }>;
+}
 
 export interface CotizacionItem {
-  examen_id: number;
+  id?: number;
+  tipo_item: TipoItem;
+  perfil_id?: number | null;
+  tipo_emo?: TipoEmo | null;
+  examen_id?: number | null;
   nombre: string;
   cantidad: number;
   precio_base: number;
   precio_final: number;
   variacion_pct?: number;
   subtotal?: number;
+  examen_nombre?: string | null;
+  perfil_nombre?: string | null;
+  /** Snapshot del perfil con los exámenes y categorías incluidas (solo PERFIL). */
+  examenes_snapshot?: PerfilSnapshot | null;
 }
 
 // Respuesta lista: backend devuelve numero_pedido, empresa_nombre
@@ -37,16 +82,35 @@ interface CotizacionRowApi {
 interface CotizacionDetalleApi {
   cotizacion: CotizacionRowApi;
   items: Array<{
-    examen_id: number;
+    id?: number;
+    tipo_item?: string | null;
+    perfil_id?: number | null;
+    tipo_emo?: string | null;
+    examen_id?: number | null;
     nombre?: string;
-    examen_nombre?: string;
+    examen_nombre?: string | null;
+    perfil_nombre?: string | null;
     cantidad: number;
     precio_base: number;
     precio_final: number;
     variacion_pct?: number;
     subtotal?: number;
+    /** Snapshot devuelto por el backend; viene como string JSON o como objeto. */
+    examenes_snapshot_json?: string | Record<string, unknown> | null;
     [key: string]: unknown;
   }>;
+}
+
+/** Parsea el snapshot del backend (string JSON o objeto) a la forma tipada. */
+function parsePerfilSnapshot(raw: unknown): PerfilSnapshot | null {
+  if (raw == null) return null;
+  try {
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (obj && typeof obj === 'object') return obj as PerfilSnapshot;
+  } catch {
+    // Snapshot inválido: ignoramos y dejamos null.
+  }
+  return null;
 }
 
 function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = []): Cotizacion {
@@ -60,12 +124,17 @@ function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = [])
     fecha: typeof row.fecha === 'string' ? row.fecha.split('T')[0] : String(row.fecha ?? ''),
     estado: row.estado as Cotizacion['estado'],
     items: items.map((i) => ({
-      examen_id: i.examen_id,
+      tipo_item: i.tipo_item,
+      perfil_id: i.perfil_id ?? null,
+      tipo_emo: i.tipo_emo ?? null,
+      examen_id: i.examen_id ?? null,
       nombre: i.nombre,
       cantidad: i.cantidad,
       precio_base: Number(i.precio_base),
       precio_final: Number(i.precio_final),
       variacion_pct: i.variacion_pct ?? 0,
+      perfil_nombre: i.perfil_nombre ?? null,
+      examen_nombre: i.examen_nombre ?? null,
     })),
     total,
     solicitud_manager_pendiente: Boolean(row.solicitud_manager_pendiente),
@@ -80,15 +149,69 @@ function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = [])
 function mapItemsFromApi(
   items: CotizacionDetalleApi['items']
 ): CotizacionItem[] {
-  return items.map((i) => ({
-    examen_id: i.examen_id,
-    nombre: i.nombre ?? i.examen_nombre ?? 'Examen',
-    cantidad: Number(i.cantidad),
-    precio_base: Number(i.precio_base),
-    precio_final: Number(i.precio_final),
-    variacion_pct: Number(i.variacion_pct ?? 0),
-    subtotal: i.subtotal != null ? Number(i.subtotal) : undefined,
-  }));
+  return items.map((i) => {
+    const tipo_item = getTipoItem(i);
+    const nombre = i.nombre
+      ?? (tipo_item === 'PERFIL' ? i.perfil_nombre : i.examen_nombre)
+      ?? (tipo_item === 'PERFIL' ? 'Perfil' : 'Examen');
+    return {
+      id: i.id,
+      tipo_item,
+      perfil_id: i.perfil_id ?? null,
+      tipo_emo: (i.tipo_emo as TipoEmo | null) ?? null,
+      examen_id: i.examen_id ?? null,
+      nombre,
+      cantidad: Number(i.cantidad),
+      precio_base: Number(i.precio_base),
+      precio_final: Number(i.precio_final),
+      variacion_pct: Number(i.variacion_pct ?? 0),
+      subtotal: i.subtotal != null ? Number(i.subtotal) : undefined,
+      examen_nombre: i.examen_nombre ?? null,
+      perfil_nombre: i.perfil_nombre ?? null,
+      examenes_snapshot: parsePerfilSnapshot(i.examenes_snapshot_json),
+    };
+  });
+}
+
+/**
+ * Tipo flexible para crear/actualizar items en cotizaciones.
+ * Soporta tanto el formato legacy (solo examen_id) como el HÍBRIDO nuevo.
+ */
+export type CotizacionItemInput = {
+  tipo_item?: TipoItem;
+  perfil_id?: number | null;
+  tipo_emo?: TipoEmo | null;
+  examen_id?: number | null;
+  nombre?: string;
+  cantidad: number;
+  precio_base?: number;
+  precio_final: number;
+  /** Texto exacto del protocolo (import); el backend lo guarda en examenes_snapshot_json para EXAMEN. */
+  nombre_cliente_protocolo?: string;
+  /** Para ítems PERFIL: mapa examen_id → texto del protocolo (fusionado en snapshot). */
+  examenes_nombre_cliente?: Array<{ examen_id: number; nombre_cliente: string }>;
+  examenes_snapshot_json?: Record<string, unknown> | string;
+};
+
+function normalizeInputItems(items: CotizacionItemInput[]) {
+  return items.map((i) => {
+    const base = toApiItem({
+      tipo_item: getTipoItem(i),
+      perfil_id: i.perfil_id ?? null,
+      tipo_emo: (i.tipo_emo ?? null) as TipoEmo | null,
+      examen_id: i.examen_id ?? null,
+      nombre: i.nombre ?? '',
+      cantidad: i.cantidad,
+      precio_base: i.precio_base ?? i.precio_final,
+      precio_final: i.precio_final,
+    });
+    const extra: Record<string, unknown> = { ...base };
+    const nc = i.nombre_cliente_protocolo?.trim();
+    if (nc) extra.nombre_cliente_protocolo = nc;
+    if (i.examenes_nombre_cliente?.length) extra.examenes_nombre_cliente = i.examenes_nombre_cliente;
+    if (i.examenes_snapshot_json != null) extra.examenes_snapshot_json = i.examenes_snapshot_json;
+    return extra;
+  });
 }
 
 export function useCotizaciones() {
@@ -165,13 +288,7 @@ export function useCotizaciones() {
     async (body: {
       pedido_id: number;
       cotizacion_base_id?: number | null;
-      items: Array<{
-        examen_id: number;
-        nombre?: string;
-        cantidad: number;
-        precio_base?: number;
-        precio_final: number;
-      }>;
+      items: CotizacionItemInput[];
     }) => {
       setLoading(true);
       setError(null);
@@ -185,13 +302,7 @@ export function useCotizaciones() {
             body: {
               pedido_id: body.pedido_id,
               cotizacion_base_id: body.cotizacion_base_id ?? undefined,
-              items: body.items.map((i) => ({
-                examen_id: i.examen_id,
-                nombre: i.nombre ?? 'Examen',
-                cantidad: i.cantidad,
-                precio_base: i.precio_base ?? i.precio_final,
-                precio_final: i.precio_final,
-              })),
+              items: normalizeInputItems(body.items),
             },
           }
         );
@@ -215,13 +326,7 @@ export function useCotizaciones() {
       cotizacion_base_id?: number | null;
       es_complementaria?: boolean;
       creador_tipo?: string;
-      items: Array<{
-        examen_id: number;
-        nombre?: string;
-        cantidad: number;
-        precio_base?: number;
-        precio_final: number;
-      }>;
+      items: CotizacionItemInput[];
     }) => {
       setLoading(true);
       setError(null);
@@ -232,6 +337,7 @@ export function useCotizaciones() {
           token,
           body: {
             ...body,
+            items: normalizeInputItems(body.items),
             es_complementaria: body.es_complementaria ?? false,
             creador_tipo: body.creador_tipo ?? 'VENDEDOR',
           },
@@ -258,13 +364,7 @@ export function useCotizaciones() {
         solicitud_manager_pendiente?: boolean;
         mensaje_rechazo?: string;
         notas_manager?: string;
-        items?: Array<{
-          examen_id: number;
-          nombre?: string;
-          cantidad: number;
-          precio_base?: number;
-          precio_final: number;
-        }>;
+        items?: CotizacionItemInput[];
       }
     ) => {
       setLoading(true);
@@ -279,7 +379,7 @@ export function useCotizaciones() {
             solicitud_manager_pendiente: payload.solicitud_manager_pendiente,
             mensaje_rechazo: payload.mensaje_rechazo,
             notas_manager: payload.notas_manager,
-            items: payload.items,
+            items: payload.items ? normalizeInputItems(payload.items) : undefined,
           },
         });
         const cot = mapRowToCotizacion(res.cotizacion, []);

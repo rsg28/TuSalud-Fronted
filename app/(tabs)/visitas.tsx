@@ -115,14 +115,12 @@ export default function VisitasScreen() {
     return date.toLocaleDateString('es-ES', options);
   };
 
-  const handleEditarVisita = (visita: Visita) => {
+  const handleEditarVisita = (_visita: Visita) => {
     // TODO: Implementar lógica de edición
-    console.log('Editar visita:', visita.id);
   };
 
-  const handleCancelarVisita = (visita: Visita) => {
+  const handleCancelarVisita = (_visita: Visita) => {
     // TODO: Implementar lógica de cancelación
-    console.log('Cancelar visita:', visita.id);
   };
 
   // Filtrar y ordenar visitas

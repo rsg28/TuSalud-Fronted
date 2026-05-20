@@ -6,7 +6,13 @@ import { ManagerPedidos } from '@/components/ventas/ManagerPedidos';
 export default function ManagerPedidosScreen() {
   return (
     <TuSaludTabScaffold maxContentWidth={960}>
-      <TuSaludTabScreenHeader title="Pedidos" subtitle="Todos los pedidos de la empresa" />
+      <TuSaludTabScreenHeader
+        title="Pedidos"
+        subtitle="Todos los pedidos de la empresa, con estado y trazabilidad."
+        icon="cube-outline"
+        eyebrow="PANEL DEL MANAGER"
+        bannerColor="#ea580c"
+      />
       <View style={styles.content}>
         <ManagerPedidos />
       </View>

@@ -27,6 +27,36 @@ export interface ExamenBusqueda {
   precio: number;
 }
 
+export type TipoEmo = 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA';
+
+export interface PrecioPerfilTipo {
+  tipo_emo: TipoEmo;
+  precio: number | null;
+  origen: 'SEDE' | 'GLOBAL' | null;
+}
+
+export interface PerfilConPrecio {
+  perfil_id: number;
+  nombre: string;
+  tipo: 'PERFIL' | 'ADICIONAL';
+  descripcion?: string | null;
+  visibilidad: 'GLOBAL' | 'PRIVADO';
+  total_examenes: number;
+  precios: PrecioPerfilTipo[];
+  empresas: Array<{ empresa_id: number; nombre: string }>;
+  grupos: Array<{ grupo_id: number; nombre: string }>;
+}
+
+export interface ExamenConPrecio {
+  examen_id: number;
+  nombre_examen: string;
+  examen_principal?: string;
+  codigo?: string;
+  precio: number | null;
+  precio_sede_id?: number | null;
+  precio_general_id?: number | null;
+}
+
 export function usePrecios() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,42 +103,41 @@ export function usePrecios() {
     }
   }, []);
 
-  const listarCategorias = useCallback(async (sedeId: number): Promise<Array<{ nombre: string; cantidad: number }>> => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await storage.getToken();
-      if (!token) throw new Error('Debes iniciar sesión');
-      const res = await api.request<{ categorias: Array<{ nombre: string; cantidad: number }> }>('/api/precios/categorias', {
-        token,
-        query: { sede_id: sedeId },
-      });
-      return res.categorias ?? [];
-    } catch (err: any) {
-      const msg = err?.message || 'Error al listar categorías';
-      setError(msg);
-      return [];
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const listarExamenesPorCategoria = useCallback(
+  const listarCategorias = useCallback(
     async (
-      sedeId: number,
-      categoria: string
-    ): Promise<Array<{ examen_id: number; nombre_examen: string; examen_principal?: string; precio: number }>> => {
+      sedeId: number
+    ): Promise<Array<{ nombre: string; cantidad: number; sin_precio?: number }>> => {
       setLoading(true);
       setError(null);
       try {
         const token = await storage.getToken();
         if (!token) throw new Error('Debes iniciar sesión');
         const res = await api.request<{
-          examenes: Array<{ examen_id: number; nombre_examen: string; examen_principal?: string; precio: number }>;
-        }>(`/api/precios/categorias/${encodeURIComponent(categoria)}/examenes`, {
-          token,
-          query: { sede_id: sedeId },
-        });
+          categorias: Array<{ nombre: string; cantidad: number; sin_precio?: number }>;
+        }>('/api/precios/categorias', { token, query: { sede_id: sedeId } });
+        return res.categorias ?? [];
+      } catch (err: any) {
+        const msg = err?.message || 'Error al listar categorías';
+        setError(msg);
+        return [];
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  const listarExamenesPorCategoria = useCallback(
+    async (sedeId: number, categoria: string): Promise<ExamenConPrecio[]> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const token = await storage.getToken();
+        if (!token) throw new Error('Debes iniciar sesión');
+        const res = await api.request<{ examenes: ExamenConPrecio[] }>(
+          `/api/precios/categorias/${encodeURIComponent(categoria)}/examenes`,
+          { token, query: { sede_id: sedeId } }
+        );
         return res.examenes ?? [];
       } catch (err: any) {
         const msg = err?.message || 'Error al listar exámenes';
@@ -117,6 +146,62 @@ export function usePrecios() {
       } finally {
         setLoading(false);
       }
+    },
+    []
+  );
+
+  const listarPerfilesConPrecio = useCallback(
+    async (sedeId: number): Promise<PerfilConPrecio[]> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const token = await storage.getToken();
+        if (!token) throw new Error('Debes iniciar sesión');
+        const res = await api.request<{ perfiles: PerfilConPrecio[] }>(
+          '/api/precios/perfiles',
+          { token, query: { sede_id: sedeId } }
+        );
+        return res.perfiles ?? [];
+      } catch (err: any) {
+        const msg = err?.message || 'Error al listar perfiles con precio';
+        setError(msg);
+        return [];
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  const setPrecioExamen = useCallback(
+    async (examenId: number, precio: number, sedeId?: number) => {
+      const token = await storage.getToken();
+      if (!token) throw new Error('Debes iniciar sesión');
+      return await api.request<{ message: string }>(
+        `/api/precios/examen/${examenId}`,
+        { method: 'PUT', token, body: { precio, sede_id: sedeId } }
+      );
+    },
+    []
+  );
+
+  const setPrecioPerfil = useCallback(
+    async (
+      perfilId: number,
+      tipoEmo: TipoEmo,
+      precio: number,
+      sedeId?: number
+    ) => {
+      const token = await storage.getToken();
+      if (!token) throw new Error('Debes iniciar sesión');
+      return await api.request<{ message: string }>(
+        `/api/precios/perfil/${perfilId}`,
+        {
+          method: 'PUT',
+          token,
+          body: { tipo_emo: tipoEmo, precio, sede_id: sedeId },
+        }
+      );
     },
     []
   );
@@ -196,6 +281,9 @@ export function usePrecios() {
     obtenerMatrizArticulos,
     listarCategorias,
     listarExamenesPorCategoria,
+    listarPerfilesConPrecio,
+    setPrecioExamen,
+    setPrecioPerfil,
     listarPreciosSede,
     solicitarPrecio,
     listarPendientes,

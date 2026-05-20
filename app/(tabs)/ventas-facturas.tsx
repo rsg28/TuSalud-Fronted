@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react';
 import { StyleSheet, View, TouchableOpacity } from 'react-native';
 import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
 import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
@@ -6,6 +7,8 @@ import { Notification } from '@/components/notification';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { getSafeContentPaddingTop } from '@/constants/layout';
 
+type Stats = { total: number; pendientes: number; pagadas: number; montoTotal: number };
+
 export default function VentasFacturasScreen() {
   const {
     notificacionCotizacionAprobada,
@@ -13,6 +16,8 @@ export default function VentasFacturasScreen() {
     notificacionFacturaCreada,
     cerrarNotificacionFacturaCreada,
   } = useVentasContext();
+  const [stats, setStats] = useState<Stats>({ total: 0, pendientes: 0, pagadas: 0, montoTotal: 0 });
+  const handleStats = useCallback((s: Stats) => setStats(s), []);
 
   return (
     <TuSaludTabScaffold maxContentWidth={960}>
@@ -49,9 +54,25 @@ export default function VentasFacturasScreen() {
           />
         </TouchableOpacity>
       )}
-      <TuSaludTabScreenHeader title="Facturas" subtitle="Crear y gestionar facturas" />
+      <TuSaludTabScreenHeader
+        title="Facturas"
+        subtitle="Crea facturas, registra pagos y descarga comprobantes."
+        icon="receipt-outline"
+        eyebrow="VENTAS · FACTURAS"
+        bannerColor="#0d9488"
+        stats={[
+          { label: 'Totales', value: stats.total, icon: 'apps-outline' },
+          { label: 'Pendientes', value: stats.pendientes, icon: 'time-outline' },
+          { label: 'Pagadas', value: stats.pagadas, icon: 'checkmark-circle-outline' },
+          {
+            label: 'Monto',
+            value: `S/ ${stats.montoTotal.toFixed(2)}`,
+            icon: 'cash-outline',
+          },
+        ]}
+      />
       <View style={styles.content}>
-        <VentasFacturas />
+        <VentasFacturas onStatsChange={handleStats} />
       </View>
     </TuSaludTabScaffold>
   );

@@ -30,6 +30,29 @@ export interface Pedido {
 
 export type CreadorCotizacion = 'VENDEDOR' | 'CLIENTE';
 
+/**
+ * Item de cotización (modelo HÍBRIDO):
+ *  - tipo_item = 'EXAMEN' → examen_id NOT NULL
+ *  - tipo_item = 'PERFIL' → perfil_id + tipo_emo NOT NULL
+ *
+ * Para retrocompatibilidad, `examen_id` queda como número opcional/nullable.
+ */
+export interface CotizacionItemView {
+  /** id de fila en BD si aplica. */
+  id?: number;
+  tipo_item?: 'PERFIL' | 'EXAMEN';
+  perfil_id?: number | null;
+  tipo_emo?: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null;
+  examen_id?: number | null;
+  nombre: string;
+  cantidad: number;
+  precio_base: number;
+  precio_final: number;
+  variacion_pct: number;
+  perfil_nombre?: string | null;
+  examen_nombre?: string | null;
+}
+
 export interface Cotizacion {
   id: number;
   numero_cotizacion: string;
@@ -38,7 +61,7 @@ export interface Cotizacion {
   cliente_nombre: string;
   fecha: string;
   estado: 'BORRADOR' | 'ENVIADA' | 'ENVIADA_AL_CLIENTE' | 'ENVIADA_AL_MANAGER' | 'APROBADA_POR_MANAGER' | 'APROBADA' | 'RECHAZADA';
-  items: { examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number; variacion_pct: number }[];
+  items: CotizacionItemView[];
   total: number;
   solicitud_manager_pendiente?: boolean;
   mensaje_rechazo?: string;

@@ -4,6 +4,7 @@ import { View, StyleSheet, TouchableOpacity, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { HapticTab } from '@/components/haptic-tab';
+import { NotificacionesFab } from '@/components/NotificacionesFab';
 import {
   TAB_BAR_BACKGROUND_DARK,
   TAB_BAR_BACKGROUND_LIGHT,
@@ -301,7 +302,10 @@ export default function TabLayout() {
             );
           })}
         </View>
-        <View style={[styles.desktopContent, { backgroundColor: sceneBackground }]}>{tabs}</View>
+        <View style={[styles.desktopContent, { backgroundColor: sceneBackground }]}>
+          {tabs}
+          <NotificacionesFab />
+        </View>
       </View>
     );
   }
@@ -309,6 +313,7 @@ export default function TabLayout() {
   return (
     <View style={[styles.container, { backgroundColor: sceneBackground }]}>
       {tabs}
+      <NotificacionesFab />
     </View>
   );
 }

@@ -12,7 +12,10 @@ import {
   Modal,
   ActivityIndicator,
   BackHandler,
+  Dimensions,
+  type ScrollViewProps,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
@@ -37,6 +40,7 @@ import {
   pareceDni,
   claveDniParaDedupImport,
   normalizarParaComparacion,
+  normalizarTextoExamenImport,
   normalizarNombrePerfilEmoImport,
   crearVistaPreviaImportacion,
   type ResultadoParseoEmpleados,
@@ -58,6 +62,10 @@ import {
 } from '@/utils/diagnosticosImportacion';
 import { ImportacionMapeoModal } from '@/components/import/ImportacionMapeoModal';
 import { useEmoPerfiles, type EmoPerfilConExamenes, type EmoTipo } from '@/hooks/useEmoPerfiles';
+import PerfilExamenPicker from '@/components/items/PerfilExamenPicker';
+import type { PickerSelection } from '@/components/items/PerfilExamenPicker';
+import { labelTipoEmo, getTipoItem, toApiItem, shortTipoEmo } from '@/lib/items';
+import { candidatosBusquedaExamenDesdeTexto, elegirExamenCatalogoParaImport } from '@/lib/resolverExamenesAdicionalesImport';
 type EmpleadoFormData = {
   dni: string;
   nombre_completo: string;
@@ -87,8 +95,16 @@ const FormAgregarEmpleado = memo(function FormAgregarEmpleado({
       Alert.alert('Error', 'El DNI es obligatorio');
       return;
     }
+    const dniLimpio = dniTrim.replace(/\D/g, '');
+    if (!/^\d{8}$/.test(dniLimpio)) {
+      Alert.alert(
+        'DNI no válido',
+        'Ingrese 8 dígitos numéricos del documento (DNI peruano). Puede escribirlos con o sin guiones o espacios.'
+      );
+      return;
+    }
     onAgregar({
-      dni: dniTrim,
+      dni: dniLimpio,
       nombre_completo: nombre.trim() || 'Sin nombre',
       cargo: cargo.trim() || undefined,
       area: area.trim() || undefined,
@@ -105,8 +121,10 @@ const FormAgregarEmpleado = memo(function FormAgregarEmpleado({
         style={[styles.formInput, { borderColor: primaryColor + '40', backgroundColor: inputSurfaceColor }]}
         value={dni}
         onChangeText={setDni}
-        placeholder="DNI *"
+        placeholder="DNI * (8 dígitos)"
         placeholderTextColor="rgba(0,0,0,0.4)"
+        keyboardType="number-pad"
+        maxLength={12}
       />
       <TextInput
         style={[styles.formInput, { borderColor: primaryColor + '40', backgroundColor: inputSurfaceColor }]}
@@ -151,6 +169,11 @@ type EmpleadoPendiente = {
   emo_tipo?: EmoTipo;
   /** ID del perfil EMO resuelto en BD (se asigna cuando hay sede). */
   emo_perfil_id?: number | null;
+  /**
+   * Perfiles del catálogo aplicados a este paciente (puede haber varios + exámenes adicionales).
+   * `emo_perfil_id` / `perfil_nombre` / `emo_tipo` reflejan el último aplicado (compat. con código legacy).
+   */
+  perfiles_aplicados?: Array<{ emo_perfil_id: number; perfil_nombre: string; emo_tipo: EmoTipo }>;
   examenes_asignados: number[];
   /** Nombres de exámenes del archivo importado (se resuelven a IDs cuando hay sede) */
   nombres_examenes?: string[];
@@ -161,6 +184,36 @@ type EmpleadoPendiente = {
   /** Importación EMO: el archivo tenía más de una columna de tipo marcada; el usuario debe confirmar un solo tipo. */
   emo_multiples_tipos_marcados?: boolean;
 };
+
+/** Añade un perfil resuelto al historial del paciente sin duplicar (mismo id + tipo EMO). */
+function mergePerfilAplicado(
+  actual: EmpleadoPendiente['perfiles_aplicados'] | undefined,
+  entrada: { emo_perfil_id: number; perfil_nombre: string; emo_tipo: EmoTipo }
+): NonNullable<EmpleadoPendiente['perfiles_aplicados']> {
+  const list = [...(actual ?? [])];
+  const k = `${entrada.emo_perfil_id}:${entrada.emo_tipo}`;
+  if (!list.some((x) => `${x.emo_perfil_id}:${x.emo_tipo}` === k)) {
+    list.push(entrada);
+  }
+  return list;
+}
+
+/** Lista de perfiles de catálogo de un paciente (array + campos legacy si faltan en el array). */
+function perfilesCatalogoDeEmpleado(emp: EmpleadoPendiente): Array<{ emo_perfil_id: number; perfil_nombre: string; emo_tipo: EmoTipo }> {
+  const base = [...(emp.perfiles_aplicados ?? [])];
+  if (
+    emp.emo_perfil_id != null &&
+    emp.emo_tipo &&
+    !base.some((x) => x.emo_perfil_id === emp.emo_perfil_id && x.emo_tipo === emp.emo_tipo)
+  ) {
+    base.push({
+      emo_perfil_id: emp.emo_perfil_id,
+      perfil_nombre: emp.perfil_nombre ?? `Perfil ${emp.emo_perfil_id}`,
+      emo_tipo: emp.emo_tipo,
+    });
+  }
+  return base;
+}
 
 /** Misma lógica que el backend (`normalizarNombrePerfil`) para validar coincidencia exacta al resolver. */
 function normalizarNombrePerfilEMO(s: string): string {
@@ -176,6 +229,8 @@ function normalizarNombrePerfilEMO(s: string): string {
 }
 
 const TIPOS_EMO: EmoTipo[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA'];
+
+/* @refresh reset: al recargar (Fast Refresh) el asistente vuelve al paso inicial en «Nuevo pedido». */
 
 export default function EditarPedidoScreen() {
   const params = useLocalSearchParams<{ id?: string; verPacientes?: string }>();
@@ -220,8 +275,14 @@ export default function EditarPedidoScreen() {
   const { buscarExamenes, obtenerMatrizArticulos } = usePrecios();
   const { crearPedido, obtenerPedido } = usePedidos();
   const { crearCotizacion: crearCotizacionApi, actualizarEstado: actualizarEstadoCotizacion } = useCotizaciones();
-  const { resolveEmoPerfil, listarPerfilesFiltrados } = useEmoPerfiles();
+  const {
+    resolveEmoPerfil,
+    listarPerfilesFiltrados,
+    listarVisiblesParaEmpresa,
+    obtenerExamenesPorTipo,
+  } = useEmoPerfiles();
   const isDesktop = useIsDesktop();
+  const insets = useSafeAreaInsets();
   const { validarDni } = useReniec();
 
   const [empresas, setEmpresas] = useState<Array<{ id: number; razon_social?: string }>>([]);
@@ -245,23 +306,28 @@ export default function EditarPedidoScreen() {
   /** Precarga catálogo al abrir «Añadir examen» (búsqueda). */
   const [cargandoModalBuscarExamen, setCargandoModalBuscarExamen] = useState(false);
   const [resolviendoExamenesArchivo, setResolviendoExamenesArchivo] = useState(false);
-  const [modalModoAgregarExamen, setModalModoAgregarExamen] = useState<
-    | null
-    | { scope: 'empleado'; index: number }
-    | { scope: 'todos' }
-  >(null);
   const [modalAgregarPorPerfil, setModalAgregarPorPerfil] = useState<
     | null
     | { scope: 'empleado'; index: number }
     | { scope: 'todos' }
   >(null);
   const [perfilDraft, setPerfilDraft] = useState('');
+  /** Perfil elegido en el picker: evita depender solo de la búsqueda (puede devolver [] con filtro tipo_emo). */
+  const [perfilCatalogoPick, setPerfilCatalogoPick] = useState<{
+    perfil_id: number;
+    nombre: string;
+    tipo_emo: EmoTipo;
+  } | null>(null);
   const [perfilModalSugerencias, setPerfilModalSugerencias] = useState<EmoPerfilConExamenes[]>([]);
   const [perfilModalBuscando, setPerfilModalBuscando] = useState(false);
+  /** Picker compartido para seleccionar un PERFIL del catálogo y rellenar `perfilDraft`. */
+  const [perfilPickerVisible, setPerfilPickerVisible] = useState(false);
   const [resolviendoEmoPorPerfil, setResolviendoEmoPorPerfil] = useState(false);
   /** Controla que primero se resuelva el set base EMO antes de resolver exámenes adicionales del archivo. */
   const [emoBaseResolucionCompleta, setEmoBaseResolucionCompleta] = useState(true);
   const resolverEmoPerfilBaseRef = useRef(false);
+  /** Detecta paso de «editar pedido X» a «nuevo pedido» en la misma instancia y reinicia el wizard al paso 1. */
+  const prevPedidoIdParaWizardRef = useRef<number | null | undefined>(undefined);
   const reniecVerificacionRunIdRef = useRef(0);
   const prevSedeIdParaEmoRef = useRef<number | null>(null);
   const [queryBusqueda, setQueryBusqueda] = useState('');
@@ -276,6 +342,17 @@ export default function EditarPedidoScreen() {
   const [loadingVerPacientes, setLoadingVerPacientes] = useState(false);
   /** Evita montar cientos de filas en el mismo frame que el shell: primero pantalla vacía, luego lista. */
   const [verPacientesMontarLista, setVerPacientesMontarLista] = useState(false);
+  /** Fila cuyo menú desplegable de tipo EMO está abierto (solo una a la vez). */
+  const [emoTipoMenuOpenIdx, setEmoTipoMenuOpenIdx] = useState<number | null>(null);
+  /** En «Ver pacientes», lista de chips de exámenes por fila — colapsada por defecto para no saturar la pantalla. */
+  const [vpExamenesExpandedIdx, setVpExamenesExpandedIdx] = useState<Set<number>>(() => new Set());
+  /** Pulsa un contador para programar la aplicación automática del perfil EMO tras seleccionarlo
+   * en el picker (la aplicación corre cuando el estado de `perfilDraft` / `perfilCatalogoPick`
+   * y `empleadosPendientes` ya está consolidado en el siguiente render).
+   */
+  const [autoAplicarPerfilTick, setAutoAplicarPerfilTick] = useState(0);
+  /** Mensaje breve tras aplicar perfil EMO (visible en «Ver pacientes»). */
+  const [bannerPerfilExito, setBannerPerfilExito] = useState<string | null>(null);
   /** Tras volver de «Ver pacientes» a Nuevo pedido: overlay hasta que la vista principal esté lista. */
   const [loadingVolverNuevoPedido, setLoadingVolverNuevoPedido] = useState(false);
   /** Exámenes del archivo que no se encontraron en la base de datos (para informar al usuario) */
@@ -413,6 +490,9 @@ export default function EditarPedidoScreen() {
   }, []);
 
   const cerrarVerPacientes = useCallback(() => {
+    setBannerPerfilExito(null);
+    /** Siempre volver al paso 3 del asistente para revisar resumen y usar «Siguiente» hacia el paso 4. */
+    setPasoActual(3);
     const next: Record<string, string> = { verPacientes: '' };
     if (pedidoId) next.id = String(pedidoId);
     router.setParams(next);
@@ -420,6 +500,22 @@ export default function EditarPedidoScreen() {
       setLoadingVolverNuevoPedido(true);
     });
   }, [pedidoId]);
+
+  /** Desplegar / ocultar la lista visual de exámenes en la tarjeta del paciente (Ver pacientes). */
+  const toggleVpExamenesLista = useCallback((empIdx: number) => {
+    setVpExamenesExpandedIdx((prev) => {
+      const next = new Set(prev);
+      if (next.has(empIdx)) next.delete(empIdx);
+      else next.add(empIdx);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!bannerPerfilExito) return;
+    const t = setTimeout(() => setBannerPerfilExito(null), 8000);
+    return () => clearTimeout(t);
+  }, [bannerPerfilExito]);
 
   /** Tras volver a Nuevo pedido: quitar overlay en el siguiente pintado (sin InteractionManager: evita demoras largas). */
   useEffect(() => {
@@ -450,6 +546,8 @@ export default function EditarPedidoScreen() {
     if (!panelVerPacientes) {
       setVerPacientesMontarLista(false);
       setLoadingVerPacientes(false);
+      setEmoTipoMenuOpenIdx(null);
+      setVpExamenesExpandedIdx(new Set());
       return;
     }
     setVerPacientesMontarLista(false);
@@ -950,12 +1048,17 @@ export default function EditarPedidoScreen() {
               precio: x.precio ?? 0,
             };
           });
-          if (res.coincidencia_laxa || res.coincidencia_parcial || res.texto_distinto_de_bd) {
+          const soloCoincidenciaCompacta =
+            Boolean(res.coincidencia_laxa) && !res.coincidencia_parcial;
+          if (
+            !soloCoincidenciaCompacta &&
+            (res.coincidencia_laxa || res.coincidencia_parcial || res.texto_distinto_de_bd)
+          ) {
             const bd = res.nombre_perfil_bd ?? '—';
-            const sufijo = res.coincidencia_laxa
-              ? ' [sin espacios]'
-              : res.coincidencia_parcial
-                ? ' [coincidencia parcial]'
+            const sufijo = res.coincidencia_parcial
+              ? ' [coincidencia parcial]'
+              : res.coincidencia_laxa
+                ? ' [sin espacios]'
                 : '';
             const linea = `• «${payload.perfilNombre}» → «${bd}» (${payload.emoTipo})${sufijo}`;
             const keyFallo = key;
@@ -1058,16 +1161,24 @@ export default function EditarPedidoScreen() {
               ...emp,
               examenes_asignados: [],
               emo_perfil_id: null,
+              perfiles_aplicados: [],
             };
           }
           const data = examIdsByKey.get(key);
           if (!data) return emp;
           const idsSet = new Set<number>([...emp.examenes_asignados, ...data.examenIds]);
           const nombreCanonico = data.nombre_perfil_bd?.trim() || perfilNombre;
+          const perfilEntrada =
+            data.perfil_id != null
+              ? { emo_perfil_id: data.perfil_id, perfil_nombre: nombreCanonico, emo_tipo: emoTipo }
+              : null;
           return {
             ...emp,
             perfil_nombre: nombreCanonico,
             emo_perfil_id: data.perfil_id ?? null,
+            perfiles_aplicados: perfilEntrada
+              ? mergePerfilAplicado(emp.perfiles_aplicados, perfilEntrada)
+              : emp.perfiles_aplicados,
             examenes_asignados: Array.from(idsSet),
           };
         })
@@ -1118,7 +1229,7 @@ export default function EditarPedidoScreen() {
   }, [sedeId]);
 
   // Exámenes por nombre (columnas «examen» o «evaluaciones adicionales / condicionales» del import):
-  // solo se asignan si `buscarExamenes` (GET /api/precios/buscar por sede) devuelve coincidencia exacta normalizada.
+  // se asignan si el catálogo (GET /api/precios/buscar) devuelve candidatos y `coincidenNombreExamenImport` confirma.
   const resolverNombresExamenesRef = useRef(false);
   useEffect(() => {
     const tienePendientes = empleadosPendientes.some((e) => e.nombres_examenes?.length);
@@ -1132,28 +1243,40 @@ export default function EditarPedidoScreen() {
     empleadosPendientes.forEach((e) => e.nombres_examenes?.forEach((n: string) => nombresUnicos.add(n.trim())));
 
     (async () => {
-      const noEncontrados = new Set<string>();
-      const nombreAExamenId: Record<string, number> = {};
+      const noEncontradosPorClave = new Map<string, string>();
+      const claveAExamenId: Record<string, number> = {};
       const examenInfo: Record<number, { id: number; nombre: string; precio: number }> = {};
 
       for (const nombreArchivo of nombresUnicos) {
         if (!nombreArchivo || nombreArchivo.length < 2) continue;
-        const buscados = await buscarExamenes(sedeId, nombreArchivo);
-        const claveArchivo = normalizarParaComparacion(nombreArchivo);
-        let encontrado = false;
-        for (const ex of buscados) {
-          if (normalizarParaComparacion(ex.nombre_examen) === claveArchivo) {
-            nombreAExamenId[nombreArchivo] = ex.examen_id;
-            examenInfo[ex.examen_id] = { id: ex.examen_id, nombre: ex.nombre_examen, precio: ex.precio };
-            encontrado = true;
-            break;
-          }
+        const clave = normalizarTextoExamenImport(nombreArchivo);
+        const queries = candidatosBusquedaExamenDesdeTexto(nombreArchivo);
+        if (queries.length === 0) {
+          if (!noEncontradosPorClave.has(clave)) noEncontradosPorClave.set(clave, nombreArchivo);
+          continue;
         }
-        if (!encontrado) noEncontrados.add(nombreArchivo);
+
+        let exMatch: { examen_id: number; nombre_examen: string; precio: number } | null = null;
+        for (const q of queries) {
+          const buscados = await buscarExamenes(sedeId, q);
+          exMatch = elegirExamenCatalogoParaImport(nombreArchivo, buscados);
+          if (exMatch) break;
+        }
+
+        if (exMatch) {
+          claveAExamenId[clave] = exMatch.examen_id;
+          examenInfo[exMatch.examen_id] = {
+            id: exMatch.examen_id,
+            nombre: exMatch.nombre_examen,
+            precio: exMatch.precio,
+          };
+        } else if (!noEncontradosPorClave.has(clave)) {
+          noEncontradosPorClave.set(clave, nombreArchivo);
+        }
       }
 
       setExamenesConocidos((prev) => ({ ...prev, ...examenInfo }));
-      const listaNoEncontrados = Array.from(noEncontrados).sort();
+      const listaNoEncontrados = Array.from(noEncontradosPorClave.values()).sort();
       setExamenesNoEncontrados(listaNoEncontrados);
       setExamenesNoEncontradosCtx(listaNoEncontrados.length > 0 ? listaNoEncontrados : null);
 
@@ -1180,7 +1303,7 @@ export default function EditarPedidoScreen() {
           if (!emp.nombres_examenes?.length) return emp;
           const ids = new Set(emp.examenes_asignados);
           emp.nombres_examenes.forEach((nom: string) => {
-            const id = nombreAExamenId[nom.trim()];
+            const id = claveAExamenId[normalizarTextoExamenImport(nom)];
             if (id != null) ids.add(id);
           });
           const { nombres_examenes: _noUsar, ...rest } = emp;
@@ -1199,19 +1322,27 @@ export default function EditarPedidoScreen() {
 
   const handleAgregarEmpleado = useCallback(
     (data: EmpleadoFormData) => {
-      const k = claveDniParaDedupImport(data.dni);
+      const dniLimpio = String(data.dni ?? '').replace(/\D/g, '');
+      if (!/^\d{8}$/.test(dniLimpio)) {
+        Alert.alert(
+          'DNI no válido',
+          'Ingrese 8 dígitos numéricos del documento (DNI peruano). Puede escribirlos con o sin guiones o espacios.'
+        );
+        return;
+      }
+      const k = claveDniParaDedupImport(dniLimpio);
       setEmpleadosPendientes((prev) => {
         if (k && prev.some((e) => claveDniParaDedupImport(e.dni) === k)) {
           Alert.alert(
             'DNI duplicado',
-            `Ya hay un paciente en la lista con el mismo documento (${data.dni.trim()}). No se añadió la fila repetida.`
+            `Ya hay un paciente en la lista con el mismo documento (${dniLimpio}). No se añadió la fila repetida.`
           );
           return prev;
         }
         return [
           ...prev,
           {
-            dni: data.dni,
+            dni: dniLimpio,
             nombre_completo: data.nombre_completo,
             cargo: data.cargo,
             area: data.area,
@@ -1308,12 +1439,51 @@ export default function EditarPedidoScreen() {
     setModalExamenParaIndex(index);
   };
 
-  const abrirModalExamen = (index: number) => {
+  /** Atajo: abre directamente el modal "Por perfil" para un paciente (sin pasar por el selector de modo). */
+  const abrirAsignarPerfilParaEmpleado = (index: number) => {
     if (requiereSedeYEmpresaParaExamenes) {
       alertaSedeEmpresaParaExamenes();
       return;
     }
-    setModalModoAgregarExamen({ scope: 'empleado', index });
+    setPerfilDraft('');
+    setPerfilCatalogoPick(null);
+    setModalAgregarPorPerfil({ scope: 'empleado', index });
+    /** Abrir de inmediato el catálogo visual (`PerfilExamenPicker`); el modal inferior queda para confirmación / texto manual si cierra el catálogo. */
+    setTimeout(() => setPerfilPickerVisible(true), 0);
+  };
+
+  /** Atajo: abre directamente el modal "Por perfil" en modo masivo. */
+  const abrirAsignarPerfilATodos = () => {
+    if (requiereSedeYEmpresaParaExamenes) {
+      alertaSedeEmpresaParaExamenes();
+      return;
+    }
+    setPerfilDraft('');
+    setPerfilCatalogoPick(null);
+    setModalAgregarPorPerfil({ scope: 'todos' });
+    setTimeout(() => setPerfilPickerVisible(true), 0);
+  };
+
+  /** Confirma antes de quitar un paciente del pedido. */
+  const eliminarEmpleadoConfirmacion = (index: number) => {
+    const emp = empleadosPendientes[index];
+    if (!emp) return;
+    const nombre = emp.nombre_completo || `DNI ${emp.dni}`;
+    if (Platform.OS === 'web') {
+      // En web, Alert.alert no tiene botones; usamos confirm()
+      // eslint-disable-next-line no-alert
+      const ok = typeof window !== 'undefined' && window.confirm(`¿Quitar a ${nombre} del pedido?`);
+      if (ok) eliminarEmpleado(index);
+      return;
+    }
+    Alert.alert(
+      '¿Quitar paciente?',
+      `Se quitará a ${nombre} del pedido. Sus exámenes asignados se eliminarán de este pedido.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Quitar', style: 'destructive', onPress: () => eliminarEmpleado(index) },
+      ]
+    );
   };
 
   const cerrarModalExamen = () => {
@@ -1343,20 +1513,26 @@ export default function EditarPedidoScreen() {
 
   const seleccionarExamenParaEmpleado = useCallback((examen: { examen_id: number; nombre_examen: string; examen_principal?: string; precio: number }) => {
     if (modalExamenParaIndex === null) return;
+    const idx = modalExamenParaIndex;
     const { examen_id, nombre_examen, precio } = examen;
+    const nomPaciente =
+      empleadosPendientes[idx]?.nombre_completo?.trim() || empleadosPendientes[idx]?.dni || 'el paciente';
     setExamenesConocidos((prev) => ({ ...prev, [examen_id]: { id: examen_id, nombre: nombre_examen, precio } }));
     setEmpleadosPendientes((prev) => {
       const next = [...prev];
-      const ids = new Set(next[modalExamenParaIndex!].examenes_asignados);
+      const ids = new Set(next[idx].examenes_asignados);
       ids.add(examen_id);
-      next[modalExamenParaIndex!] = { ...next[modalExamenParaIndex!], examenes_asignados: Array.from(ids) };
+      next[idx] = { ...next[idx], examenes_asignados: Array.from(ids) };
       return next;
     });
     setResultadosBusqueda([]);
     setQueryBusqueda('');
     queryBusquedaRef.current = '';
     cerrarModalExamen();
-  }, [modalExamenParaIndex]);
+    const msgEx = `Examen «${nombre_examen}» añadido a ${nomPaciente}.`;
+    if (panelVerPacientes) setBannerPerfilExito(msgEx);
+    else Alert.alert('Examen añadido', msgEx);
+  }, [modalExamenParaIndex, empleadosPendientes, panelVerPacientes]);
 
   const abrirModalExamenIndividualATodos = () => {
     setQueryBusqueda('');
@@ -1372,7 +1548,7 @@ export default function EditarPedidoScreen() {
       alertaSedeEmpresaParaExamenes();
       return;
     }
-    setModalModoAgregarExamen({ scope: 'todos' });
+    abrirModalExamenIndividualATodos();
   };
 
   /**
@@ -1383,18 +1559,10 @@ export default function EditarPedidoScreen() {
     const emp = empleadosPendientes[index];
     if (!emp) return false;
     if ((emp.examenes_asignados?.length ?? 0) === 0) return false;
-    return emp?.emo_perfil_id != null || Boolean(emp?.perfil_nombre && emp?.emo_tipo);
+    return (
+      perfilesCatalogoDeEmpleado(emp).length > 0 || Boolean(emp?.perfil_nombre && emp?.emo_tipo)
+    );
   };
-
-  /** Todos ya enlazados a un perfil del catálogo (emo_perfil_id); «Por perfil masivo» no aplica. */
-  const perfilYaDefinidoParaTodos = () => {
-    if (empleadosPendientes.length === 0) return false;
-    return empleadosPendientes.every((emp) => emp?.emo_perfil_id != null);
-  };
-
-  /** Fila aún sin enlace a catálogo: hace falta tipo EMO antes de aplicar perfil masivo. */
-  const faltaEmoParaPerfilTodos = () =>
-    empleadosPendientes.some((emp) => emp.emo_perfil_id == null && !emp?.emo_tipo);
 
   const setEmoTipoEmpleado = useCallback(
     (index: number, tipo: EmoTipo) => {
@@ -1408,6 +1576,7 @@ export default function EditarPedidoScreen() {
           emo_multiples_tipos_marcados: false,
           emo_perfil_id: null,
           perfil_nombre: undefined,
+          perfiles_aplicados: [],
         };
       })
     );
@@ -1420,23 +1589,14 @@ export default function EditarPedidoScreen() {
     [empleadosPendientes, setDiagnosticosImportacion]
   );
 
-  const cerrarModalModoAgregarExamen = () => setModalModoAgregarExamen(null);
-
-  const seleccionarModoAgregarIndividual = () => {
-    const payload = modalModoAgregarExamen;
-    if (!payload) return;
-    setModalModoAgregarExamen(null);
-    if (payload.scope === 'empleado') abrirModalExamenIndividual(payload.index);
-    else abrirModalExamenIndividualATodos();
-  };
-
-  const seleccionarModoAgregarPorPerfil = () => {
-    const payload = modalModoAgregarExamen;
-    if (!payload) return;
-    setModalModoAgregarExamen(null);
-    setPerfilDraft('');
-    setModalAgregarPorPerfil(payload);
-  };
+  const onPerfilDraftChange = useCallback((text: string) => {
+    setPerfilDraft(text);
+    setPerfilCatalogoPick((prev) => {
+      if (!prev) return null;
+      if (normalizarNombrePerfilEMO(prev.nombre) !== normalizarNombrePerfilEMO(text)) return null;
+      return prev;
+    });
+  }, []);
 
   const aplicarPerfilEmoAPacientes = async () => {
     if (!modalAgregarPorPerfil) return;
@@ -1449,8 +1609,13 @@ export default function EditarPedidoScreen() {
       Alert.alert('Perfil requerido', 'Ingresa el nombre del perfil EMO.');
       return;
     }
-    /** Nombre en BD (evita desajustes); el botón solo se habilita con match exacto en catálogo. */
-    const perfilNombreResolucion = perfilModalNombreExacto?.nombre?.trim() || perfilNombre;
+    const pickCoincide =
+      perfilCatalogoPick &&
+      normalizarNombrePerfilEMO(perfilCatalogoPick.nombre) === normalizarNombrePerfilEMO(perfilNombre);
+    /** Nombre canónico: prioriza lo elegido en el catálogo (picker) sobre la búsqueda en tiempo real. */
+    const perfilNombreResolucion = pickCoincide
+      ? perfilCatalogoPick!.nombre.trim()
+      : perfilModalNombreExacto?.nombre?.trim() || perfilNombre;
 
     setResolviendoEmoPorPerfil(true);
     try {
@@ -1470,50 +1635,107 @@ export default function EditarPedidoScreen() {
         const idx = modalAgregarPorPerfil.index;
         const tipo = empleadosPendientes[idx]?.emo_tipo;
         if (!tipo) {
-          Alert.alert('Falta tipo EMO', 'Selecciona el tipo de EMO del paciente en la lista de Ver pacientes.');
+          Alert.alert('Falta tipo EMO', 'Selecciona el tipo de EMO del paciente en la lista o elígelo al buscar el perfil en el catálogo.');
           return;
         }
         const res = await resolveEmoPerfil({ perfilNombre: perfilNombreResolucion, emoTipo: tipo, sedeId });
-        const examenes = res.examenes ?? [];
-        if (examenes.length === 0) {
-          const nom = empleadosPendientes[idx]?.nombre_completo ?? '';
-          agregarDiagnosticosImportacion(
-            diagnosticosDesdePerfilesSinExamenes([
-              { perfilNombre: perfilNombreResolucion, emoTipo: tipo, pacientes: nom ? [nom] : [] },
-            ])
-          );
-          return;
+        let examenes = res.examenes ?? [];
+        if (examenes.length === 0 && res.perfil_id) {
+          try {
+            const alt = await obtenerExamenesPorTipo(res.perfil_id, tipo);
+            examenes = alt.map((x) => ({
+              examen_id: x.examen_id,
+              nombre_examen: x.nombre_examen,
+              precio: x.precio ?? 0,
+            }));
+          } catch {
+            /* vacío */
+          }
         }
+        const nombreCanonico = res.nombre_perfil_bd?.trim() || perfilNombreResolucion;
+        const nomPac =
+          empleadosPendientes[idx]?.nombre_completo?.trim() ||
+          empleadosPendientes[idx]?.dni ||
+          'el paciente';
         const diagBd = diagnosticoPerfilModalNombreDistinto(res, perfilNombreResolucion);
         if (diagBd) agregarDiagnosticosImportacion([diagBd]);
-        const examIds = examenes.map((x) => x.examen_id);
-        mergeExamenesConocidos(examenes);
-        const nombreCanonico = res.nombre_perfil_bd?.trim() || perfilNombreResolucion;
 
-        // No usar tipoEmoBloqueadoPorPerfil aquí: importación puede traer perfil_nombre+emo_tipo sin exámenes resueltos;
-        // el usuario debe poder aplicar el catálogo desde este modal.
-        setEmpleadosPendientes((prev) =>
-          prev.map((emp, i) => {
-            if (i !== idx) return emp;
-            const ids = new Set<number>([...(emp.examenes_asignados ?? []), ...examIds]);
-            return {
-              ...emp,
-              perfil_nombre: nombreCanonico,
-              emo_tipo: tipo,
-              emo_perfil_id: res.perfil_id ?? null,
-              examenes_asignados: Array.from(ids),
-            };
-          })
-        );
+        if (examenes.length === 0) {
+          agregarDiagnosticosImportacion(
+            diagnosticosDesdePerfilesSinExamenes([
+              { perfilNombre: perfilNombreResolucion, emoTipo: tipo, pacientes: [nomPac] },
+            ])
+          );
+          setEmpleadosPendientes((prev) =>
+            prev.map((emp, i) => {
+              if (i !== idx) return emp;
+              const perfilEntrada =
+                res.perfil_id != null
+                  ? { emo_perfil_id: res.perfil_id, perfil_nombre: nombreCanonico, emo_tipo: tipo }
+                  : null;
+              return {
+                ...emp,
+                perfil_nombre: nombreCanonico,
+                emo_tipo: tipo,
+                emo_perfil_id: res.perfil_id ?? null,
+                perfiles_aplicados: perfilEntrada
+                  ? mergePerfilAplicado(emp.perfiles_aplicados, perfilEntrada)
+                  : emp.perfiles_aplicados,
+              };
+            })
+          );
+          const msgSin =
+            `«${nombreCanonico}» quedó asignado a ${nomPac} (${labelTipoEmo(tipo)}), pero no hay exámenes en el catálogo para esa combinación. Use «Añadir» para exámenes sueltos o revise el perfil en administración.`;
+          Alert.alert('Perfil enlazado', msgSin);
+        } else {
+          const examIds = examenes.map((x) => x.examen_id);
+          mergeExamenesConocidos(examenes);
+          setEmpleadosPendientes((prev) =>
+            prev.map((emp, i) => {
+              if (i !== idx) return emp;
+              const ids = new Set<number>([...(emp.examenes_asignados ?? []), ...examIds]);
+              const perfilEntrada =
+                res.perfil_id != null
+                  ? { emo_perfil_id: res.perfil_id, perfil_nombre: nombreCanonico, emo_tipo: tipo }
+                  : null;
+              return {
+                ...emp,
+                perfil_nombre: nombreCanonico,
+                emo_tipo: tipo,
+                emo_perfil_id: res.perfil_id ?? null,
+                perfiles_aplicados: perfilEntrada
+                  ? mergePerfilAplicado(emp.perfiles_aplicados, perfilEntrada)
+                  : emp.perfiles_aplicados,
+                examenes_asignados: Array.from(ids),
+              };
+            })
+          );
+          const msgOk = `Perfil «${nombreCanonico}» aplicado a ${nomPac}: ${examenes.length} examen${examenes.length === 1 ? '' : 'es'} (${labelTipoEmo(tipo)}).`;
+          if (panelVerPacientes) setBannerPerfilExito(msgOk);
+          else Alert.alert('Perfil aplicado', msgOk);
+        }
       } else {
-        for (const emp of empleadosPendientes) {
-          if (emp.emo_perfil_id != null) continue;
-          if (!emp.emo_tipo) {
-            Alert.alert(
-              'Falta tipo EMO',
-              'Todos los pacientes pendientes de enlace al catálogo deben tener un tipo de EMO en la lista de Ver pacientes.'
-            );
-            return;
+        /**
+         * Aplicación masiva: el perfil del catálogo viene con un tipo EMO fijo (elegido
+         * por el usuario en el picker). La regla de compatibilidad para cada paciente es:
+         *   - Sin tipo EMO previo  → hereda el del perfil (ya se hizo en `onSelect`).
+         *   - Mismo tipo EMO       → recibe el perfil.
+         *   - Tipo EMO distinto    → se omite y se informa al usuario.
+         * Si no hay perfil del catálogo (búsqueda por texto sin pick), caemos al
+         * comportamiento legacy: cada paciente debe tener tipo EMO y se resuelve con él.
+         */
+        const tipoPerfilElegido: EmoTipo | null =
+          (perfilCatalogoPick?.tipo_emo as EmoTipo | undefined) ?? null;
+
+        if (!tipoPerfilElegido) {
+          for (const emp of empleadosPendientes) {
+            if (!emp.emo_tipo) {
+              Alert.alert(
+                'Falta tipo EMO',
+                'Todos los pacientes deben tener un tipo de EMO en la lista para aplicar un perfil masivo (o elija el perfil desde el catálogo para fijar el tipo).'
+              );
+              return;
+            }
           }
         }
 
@@ -1529,13 +1751,49 @@ export default function EditarPedidoScreen() {
           string,
           { perfilNombre: string; emoTipo: string; pacientes: string[] }
         >();
+        const saltadosPorTipoDistinto: Array<{ nombre: string; tipoPaciente: EmoTipo }> = [];
 
         for (let i = 0; i < acumulado.length; i++) {
           const emp = acumulado[i];
-          if (emp.emo_perfil_id != null) continue;
-          const tipo = emp.emo_tipo!;
+          /**
+           * Compatibilidad por tipo EMO: si el perfil elegido tiene un tipo fijo y el
+           * paciente ya tenía OTRO tipo, se omite (no podemos cambiarle el tipo a la
+           * fuerza porque podría haber exámenes ya asignados para ese otro tipo).
+           */
+          if (
+            tipoPerfilElegido &&
+            emp.emo_tipo &&
+            emp.emo_tipo !== tipoPerfilElegido
+          ) {
+            saltadosPorTipoDistinto.push({
+              nombre: emp.nombre_completo || emp.dni || `Fila ${i + 1}`,
+              tipoPaciente: emp.emo_tipo as EmoTipo,
+            });
+            continue;
+          }
+          const tipo = (emp.emo_tipo ?? tipoPerfilElegido) as EmoTipo;
           const res = await resolveEmoPerfil({ perfilNombre: perfilNombreResolucion, emoTipo: tipo, sedeId });
-          const examenes = res.examenes ?? [];
+          let examenes = res.examenes ?? [];
+          if (examenes.length === 0 && res.perfil_id) {
+            try {
+              const alt = await obtenerExamenesPorTipo(res.perfil_id, tipo);
+              examenes = alt.map((x) => ({
+                examen_id: x.examen_id,
+                nombre_examen: x.nombre_examen,
+                precio: x.precio ?? 0,
+              }));
+            } catch {
+              /* vacío */
+            }
+          }
+          if (
+            res.perfil_id != null &&
+            perfilesCatalogoDeEmpleado(emp).some(
+              (x) => x.emo_perfil_id === res.perfil_id && x.emo_tipo === tipo
+            )
+          ) {
+            continue;
+          }
           if (examenes.length === 0) {
             const key = `${perfilNombreResolucion}|||${tipo}`;
             if (!sinExamenesMap.has(key)) {
@@ -1545,7 +1803,7 @@ export default function EditarPedidoScreen() {
                 pacientes: [],
               });
             }
-            sinExamenesMap.get(key)!.pacientes.push(emp.nombre_completo);
+            sinExamenesMap.get(key)!.pacientes.push(emp.nombre_completo || emp.dni || `Fila ${i + 1}`);
             continue;
           }
           resueltoPorIndice[i] = { res, examenes };
@@ -1555,41 +1813,98 @@ export default function EditarPedidoScreen() {
           agregarDiagnosticosImportacion(
             diagnosticosDesdePerfilesSinExamenes(Array.from(sinExamenesMap.values()))
           );
-          return;
         }
 
+        let filasAplicadas = 0;
+        let totalExamenesMasivo = 0;
         for (let i = 0; i < acumulado.length; i++) {
           const bundle = resueltoPorIndice[i];
           if (!bundle) continue;
           const emp = acumulado[i];
           const { res, examenes } = bundle;
-          const tipo = emp.emo_tipo!;
-          if (res.coincidencia_laxa || res.texto_distinto_de_bd) {
+          /**
+           * Tipo EMO efectivo del paciente al aplicar: si no tenía y el perfil viene del
+           * catálogo, hereda el tipo del perfil (caso "sin tipo previo").
+           */
+          const tipo: EmoTipo = (emp.emo_tipo ?? tipoPerfilElegido) as EmoTipo;
+          const soloCompacto = Boolean(res.coincidencia_laxa) && !res.coincidencia_parcial;
+          if (
+            !soloCompacto &&
+            (res.coincidencia_laxa || res.coincidencia_parcial || res.texto_distinto_de_bd)
+          ) {
             const bd = res.nombre_perfil_bd ?? '—';
-            lineasNombreDistintoBd.add(
-              `• (${tipo}) «${perfilNombreResolucion}» → «${bd}»${res.coincidencia_laxa ? ' [sin espacios]' : ''}`
-            );
+            const sufijo = res.coincidencia_parcial
+              ? ' [coincidencia parcial]'
+              : res.coincidencia_laxa
+                ? ' [sin espacios]'
+                : '';
+            lineasNombreDistintoBd.add(`• (${tipo}) «${perfilNombreResolucion}» → «${bd}»${sufijo}`);
           }
           const examIds = examenes.map((x) => x.examen_id);
           mergeExamenesConocidos(examenes);
           const ids = new Set<number>([...(emp.examenes_asignados ?? []), ...examIds]);
           const nombreCanonico = res.nombre_perfil_bd?.trim() || perfilNombreResolucion;
+          const perfilEntrada =
+            res.perfil_id != null
+              ? { emo_perfil_id: res.perfil_id, perfil_nombre: nombreCanonico, emo_tipo: tipo }
+              : null;
           acumulado[i] = {
             ...emp,
             perfil_nombre: nombreCanonico,
             emo_tipo: tipo,
             emo_perfil_id: res.perfil_id ?? null,
+            perfiles_aplicados: perfilEntrada
+              ? mergePerfilAplicado(emp.perfiles_aplicados, perfilEntrada)
+              : emp.perfiles_aplicados,
             examenes_asignados: Array.from(ids),
           };
+          filasAplicadas += 1;
+          totalExamenesMasivo += examenes.length;
         }
         if (lineasNombreDistintoBd.size > 0) {
           agregarDiagnosticosImportacion(diagnosticosDesdeLineasModalMasivo(Array.from(lineasNombreDistintoBd)));
         }
         setEmpleadosPendientes(acumulado);
+        const omitidos = saltadosPorTipoDistinto.length;
+        const sufijoOmitidos =
+          omitidos > 0
+            ? ` Se omitieron ${omitidos} paciente${omitidos === 1 ? '' : 's'} con tipo EMO distinto a ${labelTipoEmo(
+                tipoPerfilElegido as EmoTipo
+              )}.`
+            : '';
+        if (filasAplicadas > 0) {
+          const msgMasivo =
+            sinExamenesMap.size > 0
+              ? `Perfil aplicado a ${filasAplicadas} paciente(s) (${totalExamenesMasivo} exámenes).${sufijoOmitidos} Otros no tenían exámenes en catálogo para su tipo EMO — revise diagnósticos.`
+              : `Perfil «${perfilNombreResolucion}» aplicado a ${filasAplicadas} paciente(s): ${totalExamenesMasivo} exámenes en total.${sufijoOmitidos}`;
+          if (panelVerPacientes) setBannerPerfilExito(msgMasivo);
+          else Alert.alert('Perfil aplicado', msgMasivo);
+        } else if (omitidos > 0 && sinExamenesMap.size === 0) {
+          /**
+           * Caso especial: el único motivo por el que nadie recibió el perfil es que todos
+           * los pacientes tienen un tipo EMO distinto al del perfil.
+           */
+          const msg = `Ningún paciente recibió el perfil porque todos tenían un tipo EMO distinto a ${labelTipoEmo(
+            tipoPerfilElegido as EmoTipo
+          )}. Cambie el tipo EMO de los pacientes correspondientes o elija un perfil compatible.`;
+          if (panelVerPacientes) setBannerPerfilExito(msg);
+          else Alert.alert('Tipo EMO incompatible', msg);
+        } else if (sinExamenesMap.size > 0) {
+          Alert.alert(
+            'Sin exámenes en catálogo',
+            `Ningún paciente recibió exámenes: para el tipo EMO de cada fila no hay exámenes configurados en este perfil, o el nombre no coincide.${sufijoOmitidos} Compruebe tipos EMO y el nombre del perfil.`
+          );
+        } else {
+          Alert.alert(
+            'Sin cambios',
+            `Ningún paciente recibió el perfil: puede que todos ya tuvieran este mismo perfil y tipo EMO, o que el nombre no coincida con el catálogo para ningún tipo de la lista.${sufijoOmitidos}`
+          );
+        }
       }
 
       setModalAgregarPorPerfil(null);
       setPerfilDraft('');
+      setPerfilCatalogoPick(null);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       const tipoInfo =
@@ -1610,11 +1925,24 @@ export default function EditarPedidoScreen() {
     }
   };
 
+  /**
+   * Disparador de auto-aplicación tras elegir un perfil en el picker.
+   * Corre tras el render con los estados ya consolidados (perfilDraft / perfilCatalogoPick /
+   * empleadosPendientes), de modo que `aplicarPerfilEmoAPacientes` lea los valores frescos.
+   */
+  useEffect(() => {
+    if (autoAplicarPerfilTick === 0) return;
+    aplicarPerfilEmoAPacientes();
+    // Deps acotadas a propósito: solo el tick controla el disparo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoAplicarPerfilTick]);
+
   const abrirPantallaAsignarExamenes = () => {
     if (requiereSedeYEmpresaParaExamenes) {
       alertaSedeEmpresaParaExamenes();
       return;
     }
+    setPasoActual(3);
     const p: Record<string, string> = { verPacientes: '1' };
     if (pedidoId) p.id = String(pedidoId);
     router.setParams(p);
@@ -1649,12 +1977,9 @@ export default function EditarPedidoScreen() {
         const emp = next[empleadoIndex];
         if (!emp) return prev;
         const filtered = emp.examenes_asignados.filter((id) => id !== examenId);
-        /** Quitar enlace al perfil del catálogo al editar los exámenes (ya no aplica el paquete resuelto). */
-        const quitarPerfilCatalogo = emp.emo_perfil_id != null;
         next[empleadoIndex] = {
           ...emp,
           examenes_asignados: filtered,
-          ...(quitarPerfilCatalogo ? { emo_perfil_id: null, perfil_nombre: undefined } : {}),
         };
         setExamenesParaTodos((current) =>
           current.filter((id) => next.every((e) => e.examenes_asignados.includes(id)))
@@ -1694,10 +2019,19 @@ export default function EditarPedidoScreen() {
     const faltan: string[] = [];
     if (!empresaId || !sedeId) faltan.push('• Empresa y sede (paso 1)');
     if (empleadosPendientes.length === 0) faltan.push('• Al menos un empleado (paso 2)');
-    const sinExamenes = empleadosPendientes.filter((e) => e.examenes_asignados.length === 0);
-    if (sinExamenes.length > 0) faltan.push('• Por lo menos un paciente sin examen (paso 3)');
-    const items = empleadosPendientes.length > 0 ? agregarExamenesDesdePacientes(empleadosPendientes) : [];
-    if (items.length === 0 && empleadosPendientes.length > 0) faltan.push('• Al menos un examen asignado en total');
+    const sinExamenes = empleadosPendientes.filter(
+      (e) =>
+        e.examenes_asignados.length === 0 &&
+        perfilesCatalogoDeEmpleado(e).length === 0 &&
+        !e.perfil_nombre?.trim()
+    );
+    if (sinExamenes.length > 0) faltan.push('• Por lo menos un paciente sin examen ni perfil (paso 3)');
+    const itemsExamenesAgg =
+      empleadosPendientes.length > 0 ? agregarExamenesDesdePacientes(empleadosPendientes) : [];
+    const tieneAlgunPerfil = empleadosPendientes.some((e) => perfilesCatalogoDeEmpleado(e).length > 0);
+    if (itemsExamenesAgg.length === 0 && !tieneAlgunPerfil && empleadosPendientes.length > 0) {
+      faltan.push('• Al menos un examen o perfil asignado en total');
+    }
 
     if (faltan.length > 0) {
       Alert.alert(
@@ -1709,7 +2043,50 @@ export default function EditarPedidoScreen() {
 
     setCreando(true);
     try {
-      const examenes = items.map((i) => ({ examen_id: i.id, cantidad: i.cantidad }));
+      const countsPerfil = new Map<
+        string,
+        { perfil_id: number; tipo_emo: EmoTipo; nombre: string; cantidad: number }
+      >();
+      for (const e of empleadosPendientes) {
+        for (const p of perfilesCatalogoDeEmpleado(e)) {
+          const key = `${p.emo_perfil_id}|${p.emo_tipo}`;
+          const cur = countsPerfil.get(key) ?? {
+            perfil_id: p.emo_perfil_id,
+            tipo_emo: p.emo_tipo,
+            nombre: p.perfil_nombre,
+            cantidad: 0,
+          };
+          cur.cantidad += 1;
+          cur.nombre = p.perfil_nombre;
+          countsPerfil.set(key, cur);
+        }
+      }
+      const lineasPerfil = Array.from(countsPerfil.values()).map((v) => ({
+        tipo_item: 'PERFIL' as const,
+        perfil_id: v.perfil_id,
+        tipo_emo: v.tipo_emo,
+        nombre: v.nombre,
+        cantidad: v.cantidad,
+        precio_base: 0,
+      }));
+      const lineasExamen = itemsExamenesAgg.map((i) => ({
+        tipo_item: 'EXAMEN' as const,
+        examen_id: i.id,
+        nombre: i.nombre,
+        cantidad: i.cantidad,
+        precio_base: i.precio_base ?? 0,
+      }));
+      const examenes = [...lineasPerfil, ...lineasExamen].map((raw) =>
+        toApiItem({
+          tipo_item: getTipoItem(raw),
+          perfil_id: 'perfil_id' in raw ? raw.perfil_id : null,
+          tipo_emo: 'tipo_emo' in raw ? raw.tipo_emo : null,
+          examen_id: 'examen_id' in raw ? raw.examen_id : null,
+          nombre: raw.nombre,
+          cantidad: raw.cantidad,
+          precio_base: raw.precio_base,
+        })
+      );
       const empleados = empleadosPendientes.map((e) => ({
         dni: e.dni,
         nombre_completo: e.nombre_completo,
@@ -1718,12 +2095,17 @@ export default function EditarPedidoScreen() {
         examenes: e.examenes_asignados,
         emo_tipo: e.emo_tipo ?? null,
         emo_perfil_id: e.emo_perfil_id ?? null,
+        perfiles_aplicados: perfilesCatalogoDeEmpleado(e).map((p) => ({
+          emo_perfil_id: p.emo_perfil_id,
+          perfil_nombre: p.perfil_nombre,
+          emo_tipo: p.emo_tipo,
+        })),
       }));
       const payload: {
         empresa_id: number;
         sede_id: number;
         total_empleados: number;
-        examenes: { examen_id: number; cantidad: number }[];
+        examenes: ReturnType<typeof toApiItem>[];
         empleados: {
           dni: string;
           nombre_completo: string;
@@ -1732,6 +2114,7 @@ export default function EditarPedidoScreen() {
           examenes: number[];
           emo_tipo?: EmoTipo | null;
           emo_perfil_id?: number | null;
+          perfiles_aplicados?: Array<{ emo_perfil_id: number; perfil_nombre: string; emo_tipo: EmoTipo }>;
         }[];
         cliente_usuario_id?: number;
       } = {
@@ -1747,30 +2130,9 @@ export default function EditarPedidoScreen() {
           payload.cliente_usuario_id = uid;
         }
       }
-      console.log('[TuSalud:pedidos] CREAR → envío POST /api/pedidos', {
-        isCliente,
-        userIdSesion: user?.id ?? null,
-        payload: {
-          empresa_id: payload.empresa_id,
-          sede_id: payload.sede_id,
-          examenes: payload.examenes.length,
-          empleados: payload.empleados.length,
-          cliente_usuario_id: payload.cliente_usuario_id ?? null,
-        },
-      });
       const res = await crearPedido(payload);
       const id = res.pedido?.id ?? 0;
       setPedidoActualId(id);
-      const p = res.pedido;
-      console.log('[TuSalud:pedidos] CREAR ← respuesta OK', {
-        pedido_id: id,
-        numero_pedido: p?.numero_pedido ?? null,
-        estado: p?.estado ?? null,
-        cliente_usuario_id_en_pedido: p?.cliente_usuario_id ?? null,
-        empresa_id: p?.empresa_id ?? null,
-        sede_id: p?.sede_id ?? null,
-        mensaje: res.message ?? null,
-      });
 
       let cotizacionEnviada = false;
       if (incluirCotizacionDelArchivo) {
@@ -1783,7 +2145,10 @@ export default function EditarPedidoScreen() {
             const cot = await crearCotizacionApi({
               pedido_id: id,
               items: itemsCot.map((it) => ({
+                tipo_item: (it as { tipo_item?: string }).tipo_item ?? (it.examen_id ? 'EXAMEN' : 'PERFIL'),
                 examen_id: it.examen_id,
+                perfil_id: (it as { perfil_id?: number }).perfil_id,
+                tipo_emo: (it as { tipo_emo?: string }).tipo_emo,
                 nombre: it.nombre,
                 cantidad: it.cantidad,
                 precio_base: it.precio_base,
@@ -1848,7 +2213,8 @@ export default function EditarPedidoScreen() {
   const empleadosSinExamenesCount = empleadosPendientes.filter((e) => {
     const idsCount = e.examenes_asignados?.length ?? 0;
     const nombresCount = (e as { nombres_examenes?: unknown[] }).nombres_examenes?.length ?? 0;
-    return idsCount === 0 && nombresCount === 0;
+    const tienePerfiles = perfilesCatalogoDeEmpleado(e).length > 0 || Boolean(e.perfil_nombre?.trim());
+    return idsCount === 0 && nombresCount === 0 && !tienePerfiles;
   }).length;
 
   const itemsExamenesTotales =
@@ -1866,6 +2232,49 @@ export default function EditarPedidoScreen() {
         );
       });
   }, [empleadosPendientes, filtroEmpleado]);
+
+  /** Stats agregadas para el panel "Ver pacientes". */
+  const verPacientesStats = useMemo(() => {
+    const total = empleadosPendientes.length;
+    let conPerfil = 0;
+    let conTipoEmo = 0;
+    let sinExamenes = 0;
+    let totalExamenes = 0;
+    let sumaPrecios = 0;
+    let conPrecio = 0;
+    for (const e of empleadosPendientes) {
+      if (perfilesCatalogoDeEmpleado(e).length > 0 || (e.perfil_nombre?.trim() ?? '')) conPerfil += 1;
+      if (e.emo_tipo) conTipoEmo += 1;
+      const n = e.examenes_asignados?.length ?? 0;
+      if (n === 0) sinExamenes += 1;
+      totalExamenes += n;
+      if (typeof e.precio_total_sugerido === 'number') {
+        sumaPrecios += e.precio_total_sugerido;
+        conPrecio += 1;
+      }
+    }
+    return { total, conPerfil, conTipoEmo, sinExamenes, totalExamenes, sumaPrecios, conPrecio };
+  }, [empleadosPendientes]);
+
+  /** ScrollView interno del FlatList «Ver pacientes»: barra visible (web CSS + iOS/Android). */
+  const renderVerPacientesScrollComponent = useCallback(
+    (props: ScrollViewProps) => {
+      const webClass =
+        Platform.OS === 'web'
+          ? `ver-pacientes-scroll-inner${colorScheme === 'dark' ? ' ver-pacientes-scroll-inner--dark' : ''}`
+          : undefined;
+      return (
+        <ScrollView
+          {...props}
+          showsVerticalScrollIndicator
+          persistentScrollbar={Platform.OS === 'android'}
+          indicatorStyle={colorScheme === 'dark' ? 'white' : 'black'}
+          {...(webClass != null ? ({ className: webClass } as object) : {})}
+        />
+      );
+    },
+    [colorScheme]
+  );
 
   useEffect(() => {
     if (!modalAgregarPorPerfil) {
@@ -1889,11 +2298,21 @@ export default function EditarPedidoScreen() {
     const id = setTimeout(() => {
       void (async () => {
         try {
-          const list = await listarPerfilesFiltrados({
-            q: t,
-            silent: true,
-            ...(tipoEmoParaBusqueda ? { tipo: tipoEmoParaBusqueda } : {}),
-          });
+          // Si ya hay una empresa elegida en el pedido, restringimos el catálogo
+          // a los perfiles visibles para esa empresa (globales + privados asignados
+          // directamente o vía sus grupos). Caso contrario, mantenemos el listado
+          // global por compatibilidad.
+          const list = empresaId
+            ? await listarVisiblesParaEmpresa(empresaId, {
+                q: t,
+                silent: true,
+                ...(tipoEmoParaBusqueda ? { tipo: tipoEmoParaBusqueda } : {}),
+              })
+            : await listarPerfilesFiltrados({
+                q: t,
+                silent: true,
+                ...(tipoEmoParaBusqueda ? { tipo: tipoEmoParaBusqueda } : {}),
+              });
           setPerfilModalSugerencias(list);
         } catch {
           setPerfilModalSugerencias([]);
@@ -1903,7 +2322,14 @@ export default function EditarPedidoScreen() {
       })();
     }, 400);
     return () => clearTimeout(id);
-  }, [perfilDraft, modalAgregarPorPerfil, empleadosPendientes, listarPerfilesFiltrados]);
+  }, [
+    perfilDraft,
+    modalAgregarPorPerfil,
+    empleadosPendientes,
+    empresaId,
+    listarPerfilesFiltrados,
+    listarVisiblesParaEmpresa,
+  ]);
 
   const perfilModalNombreExacto = useMemo(() => {
     if (perfilModalBuscando) return null;
@@ -1913,28 +2339,70 @@ export default function EditarPedidoScreen() {
     return perfilModalSugerencias.find((p) => normalizarNombrePerfilEMO(p.nombre) === norm) ?? null;
   }, [perfilDraft, perfilModalSugerencias, perfilModalBuscando]);
 
+  const perfilPickActivo = useMemo(() => {
+    if (!perfilCatalogoPick) return false;
+    return (
+      normalizarNombrePerfilEMO(perfilCatalogoPick.nombre) === normalizarNombrePerfilEMO(perfilDraft.trim())
+    );
+  }, [perfilCatalogoPick, perfilDraft]);
+
+  /**
+   * null = aún no se puede validar (p. ej. falta tipo EMO en el paciente).
+   * true = el catálogo trae al menos un examen del perfil para el tipo EMO (o para algún tipo en «todos»).
+   * false = nombre encontrado pero sin exámenes para ese criterio.
+   */
+  const perfilCatalogoDisponibleParaTipoEmo = useMemo(() => {
+    if (!perfilModalNombreExacto || !modalAgregarPorPerfil) return null;
+    /**
+     * Elección explícita en «Buscar en el catálogo»: el listado del modal de texto puede usar
+     * otro endpoint (`visibles-para-empresa`) y traer `examenes_por_tipo` vacío aunque el picker
+     * ya mostró el perfil con precios/exámenes vía `listarPerfilesFiltrados`. No mostrar falso «sin exámenes».
+     */
+    if (
+      perfilPickActivo &&
+      perfilCatalogoPick &&
+      perfilCatalogoPick.perfil_id === perfilModalNombreExacto.id
+    ) {
+      return true;
+    }
+    const perfil = perfilModalNombreExacto;
+    if (modalAgregarPorPerfil.scope === 'empleado') {
+      const tipo = empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo;
+      if (!tipo) return null;
+      return (perfil.examenes_por_tipo?.[tipo]?.length ?? 0) > 0;
+    }
+    const map = perfil.examenes_por_tipo;
+    if (!map) return false;
+    return Object.values(map).some((arr) => (arr?.length ?? 0) > 0);
+  }, [perfilModalNombreExacto, modalAgregarPorPerfil, empleadosPendientes, perfilPickActivo, perfilCatalogoPick]);
+
   const puedeAplicarPerfilEMO = useMemo(() => {
     const t = perfilDraft.trim();
     if (t.length < 2) return false;
-    if (perfilModalBuscando) return false;
-    if (perfilModalNombreExacto == null) return false;
+    if (perfilModalBuscando && !perfilPickActivo) return false;
+    if (!perfilPickActivo && perfilModalNombreExacto == null) return false;
     if (modalAgregarPorPerfil?.scope === 'empleado') {
       const tipo = empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo;
       if (!tipo) return false;
     }
     return true;
-  }, [perfilDraft, perfilModalBuscando, perfilModalNombreExacto, modalAgregarPorPerfil, empleadosPendientes]);
+  }, [
+    perfilDraft,
+    perfilModalBuscando,
+    perfilModalNombreExacto,
+    perfilPickActivo,
+    modalAgregarPorPerfil,
+    empleadosPendientes,
+  ]);
 
   const cerrarModalPerfilEmo = useCallback(() => {
+    setPerfilPickerVisible(false);
     setModalAgregarPorPerfil(null);
     setPerfilDraft('');
+    setPerfilCatalogoPick(null);
   }, []);
 
   const handleAnadirCotizacion = () => {
-    console.log('[NuevoPedido] Generar cotización click', {
-      pedidoActualId,
-      itemsExamenesTotales: itemsExamenesTotales.length,
-    });
     if (itemsExamenesTotales.length === 0) {
       Alert.alert(
         'Sin exámenes para cotizar',
@@ -1972,6 +2440,8 @@ export default function EditarPedidoScreen() {
     (e) => e.precio_total_sugerido != null || (e.precios_por_examen?.length ?? 0) > 0
   );
 
+  const hayItemsPerfiles = empleadosPendientes.some((e) => perfilesCatalogoDeEmpleado(e).length > 0);
+
   const crearPedidoDisabled =
     creando ||
     !empresaId ||
@@ -1981,7 +2451,7 @@ export default function EditarPedidoScreen() {
     resolviendoEmoPorPerfil ||
     (empleadosPendientes.some((e) => Boolean(e.perfil_nombre && e.emo_tipo)) && !emoBaseResolucionCompleta) ||
     empleadosSinExamenesCount > 0 ||
-    (empleadosPendientes.length > 0 && itemsExamenesTotales.length === 0);
+    (empleadosPendientes.length > 0 && itemsExamenesTotales.length === 0 && !hayItemsPerfiles);
 
   const sectionCardSurface = { backgroundColor: cardBackground };
   const sectionCardAccent = { borderLeftWidth: 4, borderLeftColor: primaryColor };
@@ -1990,7 +2460,103 @@ export default function EditarPedidoScreen() {
 
   const flowEmpresaOk = !!empresaId && !!sedeId;
   const flowPacientesOk = empleadosPendientes.length > 0;
+  const flowExamenesOk =
+    flowPacientesOk &&
+    empleadosSinExamenesCount === 0 &&
+    itemsExamenesTotales.length > 0;
   const flowFinalizarOk = !crearPedidoDisabled;
+
+  /** Paso actual del wizard (1..4). En modo edición arranca en 2 (sin paso de empresa). */
+  const [pasoActual, setPasoActual] = useState<1 | 2 | 3 | 4>(isNuevo ? 1 : 2);
+  useLayoutEffect(() => {
+    const prev = prevPedidoIdParaWizardRef.current;
+    prevPedidoIdParaWizardRef.current = pedidoId;
+    if (!isNuevo || pedidoId != null) return;
+    if (prev !== undefined && prev !== null) {
+      setPasoActual(1);
+    }
+  }, [pedidoId, isNuevo]);
+  /** Definición de pasos del wizard. */
+  const wizardSteps = useMemo(
+    () => {
+      const steps: Array<{ n: 1 | 2 | 3 | 4; label: string; sub: string; ok: boolean; available: boolean }> = [];
+      if (isNuevo) {
+        steps.push({ n: 1, label: 'Empresa & sede', sub: 'Selecciona dónde', ok: flowEmpresaOk, available: true });
+      }
+      steps.push({
+        n: 2,
+        label: 'Pacientes',
+        sub: 'Agrega empleados',
+        ok: flowPacientesOk,
+        available: isNuevo ? flowEmpresaOk : true,
+      });
+      steps.push({
+        n: 3,
+        label: 'Perfil & Exámenes',
+        sub: 'Asigna EMO',
+        ok: flowExamenesOk,
+        available: flowPacientesOk,
+      });
+      steps.push({
+        n: 4,
+        label: 'Revisar & ' + (isNuevo ? 'Crear' : 'Guardar'),
+        sub: 'Confirma',
+        ok: flowFinalizarOk,
+        available: flowExamenesOk,
+      });
+      return steps;
+    },
+    [isNuevo, flowEmpresaOk, flowPacientesOk, flowExamenesOk, flowFinalizarOk]
+  );
+
+  const irAPaso = useCallback(
+    (n: 1 | 2 | 3 | 4) => {
+      const target = wizardSteps.find((s) => s.n === n);
+      if (!target) return;
+      if (!target.available) return;
+      setPasoActual(n);
+    },
+    [wizardSteps]
+  );
+  const pasoMin = isNuevo ? 1 : 2;
+  const pasoSiguiente = useCallback(() => {
+    setPasoActual((p) => (p < 4 ? ((p + 1) as 1 | 2 | 3 | 4) : p));
+  }, []);
+  const pasoAnterior = useCallback(() => {
+    setPasoActual((p) => (p > pasoMin ? ((p - 1) as 1 | 2 | 3 | 4) : p));
+  }, [pasoMin]);
+  const puedeAvanzar = (() => {
+    if (pasoActual === 1) return flowEmpresaOk;
+    if (pasoActual === 2) return flowPacientesOk;
+    if (pasoActual === 3) return flowExamenesOk;
+    return false;
+  })();
+
+  /** Texto bajo «Siguiente» en paso 3 (sin duplicar el aviso ámbar de pacientes sin examen). */
+  const mensajeAvancePaso3 = useMemo(() => {
+    if (pasoActual !== 3 || puedeAvanzar) return null;
+    if (!empresaId || !sedeId) {
+      return null;
+    }
+    if (empleadosPendientes.length === 0) {
+      return 'Agregue al menos un paciente en el paso 2.';
+    }
+    if (empleadosSinExamenesCount > 0) {
+      return null;
+    }
+    if (itemsExamenesTotales.length === 0) {
+      return 'Aún no hay líneas de examen en el pedido. Revise «Configurar pacientes» o importe de nuevo.';
+    }
+    return null;
+  }, [
+    pasoActual,
+    puedeAvanzar,
+    empresaId,
+    sedeId,
+    empleadosPendientes.length,
+    empleadosSinExamenesCount,
+    itemsExamenesTotales.length,
+  ]);
 
   const conteosDiagsImportacion = useMemo(() => {
     let advertencia = 0;
@@ -2424,65 +2990,79 @@ export default function EditarPedidoScreen() {
             ) : null}
           </View>
         ) : null}
-        {isNuevo && (
-          <View
-            style={[
-              styles.pedidoFlowStrip,
-              sectionCardSurface,
-              { borderColor: primaryColor + '22' },
-            ]}
-          >
-            {[
-              { key: 'e', n: 1, label: 'Empresa y sede', ok: flowEmpresaOk },
-              { key: 'p', n: 2, label: 'Pacientes', ok: flowPacientesOk },
-              { key: 'f', n: 3, label: 'Finalizar', ok: flowFinalizarOk },
-            ].map((step, i, arr) => (
-              <Fragment key={step.key}>
-                <View style={styles.pedidoFlowItem}>
+        {/* === WIZARD STEPPER === */}
+        <View
+          style={[
+            styles.wizardStripWrap,
+            sectionCardSurface,
+            { borderColor: primaryColor + '22' },
+          ]}
+        >
+          {wizardSteps.map((step, i, arr) => {
+            const activo = pasoActual === step.n;
+            const completo = step.ok;
+            const clickable = step.available;
+            return (
+              <Fragment key={`step-${step.n}`}>
+                <TouchableOpacity
+                  style={styles.wizardItem}
+                  onPress={() => irAPaso(step.n)}
+                  disabled={!clickable}
+                  activeOpacity={0.85}
+                >
                   <View
                     style={[
-                      styles.pedidoFlowDot,
-                      { borderColor: primaryColor },
-                      step.ok && { backgroundColor: primaryColor },
+                      styles.wizardDot,
+                      { borderColor: primaryColor + '50' },
+                      activo && { borderColor: primaryColor, backgroundColor: primaryColor + '14' },
+                      completo && !activo && { borderColor: primaryColor, backgroundColor: primaryColor },
                     ]}
                   >
-                    {step.ok ? (
-                      <Ionicons name="checkmark" size={15} color="#fff" />
+                    {completo && !activo ? (
+                      <Ionicons name="checkmark" size={16} color="#fff" />
                     ) : (
-                      <ThemedText style={[styles.pedidoFlowDotText, { color: primaryColor }]}>{step.n}</ThemedText>
+                      <ThemedText
+                        style={[
+                          styles.wizardDotText,
+                          { color: activo || completo ? primaryColor : mutedText },
+                          activo && { fontWeight: '800' },
+                        ]}
+                      >
+                        {step.n}
+                      </ThemedText>
                     )}
                   </View>
-                  <ThemedText
-                    style={[styles.pedidoFlowLabel, { opacity: step.ok ? 0.95 : 0.55 }]}
-                    numberOfLines={2}
-                  >
-                    {step.label}
-                  </ThemedText>
-                </View>
+                  <View style={styles.wizardItemLabels}>
+                    <ThemedText
+                      style={[
+                        styles.wizardItemLabel,
+                        { opacity: activo ? 1 : completo ? 0.9 : 0.55 },
+                        activo && { color: primaryColor, fontWeight: '700' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {step.label}
+                    </ThemedText>
+                    <ThemedText style={styles.wizardItemSub} numberOfLines={1}>
+                      {step.sub}
+                    </ThemedText>
+                  </View>
+                </TouchableOpacity>
                 {i < arr.length - 1 ? (
-                  <View style={[styles.pedidoFlowLine, { backgroundColor: primaryColor + (step.ok ? '50' : '22') }]} />
+                  <View
+                    style={[
+                      styles.wizardLine,
+                      { backgroundColor: primaryColor + (step.ok ? '60' : '20') },
+                    ]}
+                  />
                 ) : null}
               </Fragment>
-            ))}
-          </View>
-        )}
-        {!isNuevo && (
-          <View
-            style={[
-              styles.pedidoEditHint,
-              sectionCardSurface,
-              { borderColor: primaryColor + '22' },
-            ]}
-          >
-            <Ionicons name="information-circle-outline" size={22} color={primaryColor} />
-            <ThemedText style={styles.pedidoEditHintText}>
-              Revise pacientes y exámenes en «Ver pacientes». Luego guarde el pedido o genere la cotización.
-            </ThemedText>
-          </View>
-        )}
-        <View style={[styles.pedidoLayoutRow, isDesktop && styles.pedidoLayoutRowDesktop]}>
-          <View style={styles.pedidoMainColumn}>
-        {isNuevo && (
+            );
+          })}
+        </View>
+        <View style={styles.wizardBody}>
+        {/* === PASO 1: Empresa & sede === */}
+        {pasoActual === 1 && isNuevo && (
           <View
             style={[
               styles.sectionCard,
@@ -2492,7 +3072,7 @@ export default function EditarPedidoScreen() {
               { zIndex: sedeDropdownOpen ? 100 : 50 },
             ]}
           >
-            <ThemedText style={[styles.sectionCardTitle, { color: primaryColor }]}>1. Empresa y sede</ThemedText>
+            <ThemedText style={[styles.sectionCardTitle, { color: primaryColor }]}>Empresa y sede</ThemedText>
             <ThemedText style={styles.sectionCardSubtitle}>
               La empresa es la asociada a tu usuario. Elige la sede donde se realizarán los exámenes.
             </ThemedText>
@@ -2571,9 +3151,11 @@ export default function EditarPedidoScreen() {
           </View>
         )}
 
+        {/* === PASO 2: Empleados === */}
+        {pasoActual === 2 && (
         <View style={[styles.sectionCard, sectionCardSurface, sectionCardAccent, { borderColor: primaryColor + '25' }]}>
           <ThemedText style={[styles.sectionCardTitle, { color: primaryColor }]}>
-            {isNuevo ? '2. Pacientes' : '1. Pacientes'} ({empleadosPendientes.length})
+            Pacientes ({empleadosPendientes.length})
           </ThemedText>
           <ThemedText style={styles.sectionCardSubtitle}>
             Agregue personas con el formulario. Los exámenes y el tipo EMO se gestionan en «Ver pacientes»; abajo hay un resumen de los últimos agregados.
@@ -2589,53 +3171,13 @@ export default function EditarPedidoScreen() {
             <ThemedText style={[styles.pedidoSubsectionTitle, { color: primaryColor }]}>Vista rápida</ThemedText>
             <ThemedText style={styles.pedidoSubsectionMeta}>Últimos 5 en el pedido</ThemedText>
           </View>
-          {empleadosPendientes.length > 0 && (
-            <>
-              <TouchableOpacity
-                style={[
-                  styles.btnAplicarATodos,
-                  styles.btnAsignarExamenes,
-                  styles.pedidoVerPacientesCta,
-                  requiereSedeYEmpresaParaExamenes
-                    ? styles.btnAsignarExamenesDisabled
-                    : styles.btnOutlineRaised,
-                  !requiereSedeYEmpresaParaExamenes && {
-                    borderColor: primaryColor,
-                    backgroundColor: `${primaryColor}0D`,
-                  },
-                ]}
-                onPress={abrirPantallaAsignarExamenes}
-              >
-                <Ionicons
-                  name="create-outline"
-                  size={20}
-                  color={requiereSedeYEmpresaParaExamenes ? '#9ca3af' : primaryColor}
-                />
-                <ThemedText
-                  style={[
-                    styles.btnAplicarATodosText,
-                    { color: requiereSedeYEmpresaParaExamenes ? '#9ca3af' : primaryColor },
-                  ]}
-                >
-                  Ver pacientes
-                </ThemedText>
-              </TouchableOpacity>
-              {requiereSedeYEmpresaParaExamenes && (
-                <ThemedText style={styles.mensajeAsignarExamenesDisabled}>
-                  Seleccione empresa y sede arriba para poder asignar exámenes y abrir la lista completa.
-                </ThemedText>
-              )}
-            </>
-          )}
           <ScrollView style={styles.empleadosListScroll} showsVerticalScrollIndicator={false}>
             {empleadosPendientes.slice(-5).map((emp, idx) => {
               const startIndex = Math.max(0, empleadosPendientes.length - 5);
               const globalIndex = startIndex + idx;
-              // Solo contamos exámenes que existen en el catálogo (IDs resueltos)
-              const totalExamenes = emp.examenes_asignados.length;
               return (
                 <View
-                  key={`${emp.dni ?? globalIndex}-${globalIndex}-${totalExamenes}`}
+                  key={`${emp.dni ?? globalIndex}-${globalIndex}`}
                   style={[
                     styles.empleadoRow,
                     sectionCardSurface,
@@ -2651,40 +3193,8 @@ export default function EditarPedidoScreen() {
                         {[emp.cargo, emp.area].filter(Boolean).join(' • ')}
                       </ThemedText>
                     )}
-                    {/* No mostramos lista de exámenes en la tarjeta para reducir ruido visual */}
                   </View>
                   <View style={styles.empleadoRowActions}>
-                    <TouchableOpacity
-                      style={[
-                        styles.btnEmpleadoIcon,
-                        { borderColor: requiereSedeYEmpresaParaExamenes ? '#d1d5db' : primaryColor },
-                        requiereSedeYEmpresaParaExamenes && { backgroundColor: '#f9fafb' },
-                      ]}
-                      onPress={
-                        requiereSedeYEmpresaParaExamenes
-                          ? alertaSedeEmpresaParaExamenes
-                          : () => abrirModalExamenesDetalle(globalIndex)
-                      }
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    >
-                      <Ionicons
-                        name="list-outline"
-                        size={22}
-                        color={requiereSedeYEmpresaParaExamenes ? '#9ca3af' : primaryColor}
-                      />
-                      <View
-                        style={[
-                          styles.badgeCount,
-                          {
-                            backgroundColor: requiereSedeYEmpresaParaExamenes
-                              ? '#9ca3af'
-                              : primaryColor,
-                          },
-                        ]}
-                      >
-                        <ThemedText style={styles.badgeCountText}>{totalExamenes}</ThemedText>
-                      </View>
-                    </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.btnEmpleadoIcon, { borderColor: '#e74c3c' }]}
                       onPress={() => eliminarEmpleado(globalIndex)}
@@ -2711,41 +3221,333 @@ export default function EditarPedidoScreen() {
             )}
           </ScrollView>
         </View>
+        )}
 
-        {examenesNoEncontrados.length > 0 && (
-          <View style={[styles.bannerNoEncontrados, { borderColor: '#e74c3c', backgroundColor: '#fef2f2' }]}>
-            <Ionicons name="warning-outline" size={22} color="#b91c1c" />
-            <View style={styles.bannerNoEncontradosText}>
-              <ThemedText style={[styles.bannerNoEncontradosTitle, { color: '#b91c1c' }]}>
-                Exámenes del archivo no encontrados en la base de datos
-              </ThemedText>
-              <ThemedText style={styles.bannerNoEncontradosBody}>
-                Asigne manualmente desde Ver pacientes: {examenesNoEncontrados.slice(0, 5).join(', ')}
-                {examenesNoEncontrados.length > 5 ? ` (+${examenesNoEncontrados.length - 5} más)` : ''}
-              </ThemedText>
-              {examenesNoEncontrados.length > 0 && (
-                <TouchableOpacity
-                  style={styles.bannerNoEncontradosLink}
-                  onPress={() => router.push('/examenes-no-encontrados' as Href)}
+        {/* === PASO 3: Perfil EMO + Exámenes === */}
+        {pasoActual === 3 && (
+          <View
+            style={[
+              styles.sectionCard,
+              sectionCardSurface,
+              sectionCardAccent,
+              { borderColor: primaryColor + '25' },
+            ]}
+          >
+            <ThemedText style={[styles.sectionCardTitle, { color: primaryColor }]}>
+              Perfil EMO & Exámenes
+            </ThemedText>
+            <ThemedText style={[styles.sectionCardSubtitle, styles.paso3Subtitle]}>
+              Asigna a cada paciente su tipo EMO, perfil y exámenes adicionales. Puedes aplicar masivamente desde la
+              pantalla de pacientes.
+            </ThemedText>
+
+            <ThemedText style={[styles.paso3Eyebrow, { color: primaryColor }]}>Resumen del pedido</ThemedText>
+            <View
+              style={[
+                styles.paso3StatsWell,
+                {
+                  borderColor: primaryColor + '22',
+                  backgroundColor: colorScheme === 'dark' ? 'rgba(15,23,42,0.45)' : primaryColor + '0A',
+                },
+              ]}
+            >
+              <View style={styles.paso3StatsGrid}>
+                <View style={[styles.paso3StatCard, { borderColor: primaryColor + '28', backgroundColor: cardBackground }]}>
+                  <Ionicons name="people-outline" size={20} color={primaryColor} />
+                  <ThemedText style={[styles.paso3StatValue, { color: primaryColor }]}>
+                    {empleadosPendientes.length}
+                  </ThemedText>
+                  <ThemedText style={[styles.paso3StatLabel, { color: mutedText }]}>Pacientes</ThemedText>
+                </View>
+                <View
+                  style={[
+                    styles.paso3StatCard,
+                    {
+                      borderColor: empleadosSinExamenesCount === 0 ? '#10b98140' : '#f59e0b55',
+                      backgroundColor: cardBackground,
+                    },
+                  ]}
                 >
-                  <ThemedText style={styles.bannerNoEncontradosLinkText}>Ver más</ThemedText>
-                  <Ionicons name="chevron-forward" size={18} color="#b91c1c" />
+                  <Ionicons
+                    name={empleadosSinExamenesCount === 0 ? 'checkmark-done-outline' : 'alert-circle-outline'}
+                    size={20}
+                    color={empleadosSinExamenesCount === 0 ? '#059669' : '#b45309'}
+                  />
+                  <ThemedText
+                    style={[
+                      styles.paso3StatValue,
+                      { color: empleadosSinExamenesCount === 0 ? '#059669' : '#b45309' },
+                    ]}
+                  >
+                    {empleadosPendientes.length - empleadosSinExamenesCount}/{empleadosPendientes.length}
+                  </ThemedText>
+                  <ThemedText style={[styles.paso3StatLabel, { color: mutedText }]}>Con exámenes</ThemedText>
+                </View>
+                <View style={[styles.paso3StatCard, { borderColor: primaryColor + '28', backgroundColor: cardBackground }]}>
+                  <Ionicons name="medkit-outline" size={20} color={primaryColor} />
+                  <ThemedText style={[styles.paso3StatValue, { color: primaryColor }]}>
+                    {itemsExamenesTotales.length}
+                  </ThemedText>
+                  <ThemedText style={[styles.paso3StatLabel, { color: mutedText }]}>Exámenes totales</ThemedText>
+                </View>
+              </View>
+            </View>
+
+            <ThemedText style={[styles.paso3Eyebrow, { color: primaryColor, marginTop: 20 }]}>Acción</ThemedText>
+            <View style={styles.paso3ActionBlock}>
+              <TouchableOpacity
+                style={[
+                  styles.btnAplicarATodos,
+                  styles.btnAsignarExamenes,
+                  styles.pedidoVerPacientesCta,
+                  styles.btnPrimaryElevated,
+                  requiereSedeYEmpresaParaExamenes
+                    ? styles.btnAsignarExamenesDisabled
+                    : { borderColor: primaryColor, backgroundColor: primaryColor },
+                ]}
+                onPress={
+                  requiereSedeYEmpresaParaExamenes
+                    ? alertaSedeEmpresaParaExamenes
+                    : abrirPantallaAsignarExamenes
+                }
+              >
+                <Ionicons
+                  name="create-outline"
+                  size={22}
+                  color={requiereSedeYEmpresaParaExamenes ? '#9ca3af' : '#fff'}
+                />
+                <ThemedText
+                  style={[
+                    styles.btnAplicarATodosText,
+                    {
+                      color: requiereSedeYEmpresaParaExamenes ? '#9ca3af' : '#fff',
+                      fontWeight: '700',
+                    },
+                  ]}
+                >
+                  Configurar pacientes
+                </ThemedText>
+              </TouchableOpacity>
+
+              {requiereSedeYEmpresaParaExamenes ? (
+                <View style={[styles.paso3Callout, { borderColor: primaryColor + '35', backgroundColor: primaryColor + '0D' }]}>
+                  <Ionicons name="information-circle-outline" size={20} color={primaryColor} />
+                  <ThemedText style={[styles.paso3CalloutText, { color: textColor }]}>
+                    Elija empresa y sede en el paso 1 para abrir la pantalla de pacientes y asignar exámenes.
+                  </ThemedText>
+                </View>
+              ) : empleadosSinExamenesCount > 0 ? (
+                <View
+                  style={[
+                    styles.paso3Callout,
+                    {
+                      borderColor: colorScheme === 'dark' ? '#f59e0b66' : '#f59e0b55',
+                      backgroundColor: colorScheme === 'dark' ? 'rgba(251, 191, 36, 0.12)' : '#fffbeb',
+                    },
+                  ]}
+                >
+                  <Ionicons name="alert-circle-outline" size={20} color="#b45309" />
+                  <ThemedText
+                    style={[
+                      styles.paso3CalloutText,
+                      { color: colorScheme === 'dark' ? '#fde68a' : '#92400e' },
+                    ]}
+                  >
+                    Hay {empleadosSinExamenesCount} paciente
+                    {empleadosSinExamenesCount === 1 ? '' : 's'} sin exámenes. Pulse «Configurar pacientes», complete la
+                    lista y vuelva aquí para avanzar al paso 4.
+                  </ThemedText>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={[styles.pedidoSectionDivider, { backgroundColor: primaryColor + '18', marginTop: 4 }]} />
+            <View style={styles.pedidoSubsectionHeader}>
+              <ThemedText style={[styles.pedidoSubsectionTitle, { color: primaryColor }]}>Pacientes en el pedido</ThemedText>
+              <ThemedText style={styles.pedidoSubsectionMeta}>
+                {empleadosPendientes.length === 0
+                  ? 'Nadie en la lista'
+                  : `${empleadosPendientes.length} persona${empleadosPendientes.length === 1 ? '' : 's'}`}
+              </ThemedText>
+            </View>
+            <ScrollView style={styles.empleadosListScroll} showsVerticalScrollIndicator>
+              {empleadosPendientes.map((emp, globalIndex) => (
+                <View
+                  key={`paso3-${emp.dni ?? 'x'}-${globalIndex}`}
+                  style={[
+                    styles.empleadoRow,
+                    sectionCardSurface,
+                    styles.empleadoRowElevated,
+                    { borderColor: primaryColor + '22' },
+                  ]}
+                >
+                  <View style={styles.empleadoInfo}>
+                    <ThemedText style={styles.empleadoNombre}>{emp.nombre_completo || 'Sin nombre'}</ThemedText>
+                    <ThemedText style={styles.empleadoDni}>DNI: {emp.dni}</ThemedText>
+                    {(emp.cargo || emp.area) && (
+                      <ThemedText style={styles.empleadoCargoArea}>
+                        {[emp.cargo, emp.area].filter(Boolean).join(' • ')}
+                      </ThemedText>
+                    )}
+                  </View>
+                  <View style={styles.empleadoRowActions}>
+                    <TouchableOpacity
+                      style={[
+                        styles.btnEmpleadoIcon,
+                        {
+                          borderColor: requiereSedeYEmpresaParaExamenes ? '#e2e8f0' : primaryColor + '55',
+                          backgroundColor: requiereSedeYEmpresaParaExamenes ? '#f8fafc' : primaryColor + '12',
+                        },
+                      ]}
+                      onPress={
+                        requiereSedeYEmpresaParaExamenes
+                          ? alertaSedeEmpresaParaExamenes
+                          : () => abrirModalExamenesDetalle(globalIndex)
+                      }
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Ver exámenes de ${emp.nombre_completo || emp.dni}`}
+                    >
+                      <Ionicons
+                        name="list-outline"
+                        size={22}
+                        color={requiereSedeYEmpresaParaExamenes ? '#94a3b8' : primaryColor}
+                      />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.btnEmpleadoIcon, { borderColor: '#e74c3c' }]}
+                      onPress={() => eliminarEmpleado(globalIndex)}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Quitar a ${emp.nombre_completo || emp.dni} del pedido`}
+                    >
+                      <Ionicons name="trash-outline" size={22} color="#e74c3c" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))}
+              {empleadosPendientes.length === 0 ? (
+                <View style={styles.emptyList}>
+                  <ThemedText style={styles.emptyListText}>
+                    No hay pacientes. Vuelva al paso 2 o importe desde archivo.
+                  </ThemedText>
+                </View>
+              ) : null}
+            </ScrollView>
+
+            {examenesNoEncontrados.length > 0 && (
+              <View style={[styles.bannerNoEncontrados, { borderColor: '#e74c3c', backgroundColor: '#fef2f2' }]}>
+                <Ionicons name="warning-outline" size={22} color="#b91c1c" />
+                <View style={styles.bannerNoEncontradosText}>
+                  <ThemedText style={[styles.bannerNoEncontradosTitle, { color: '#b91c1c' }]}>
+                    Exámenes del archivo no encontrados en la base de datos
+                  </ThemedText>
+                  <ThemedText style={styles.bannerNoEncontradosBody}>
+                    Asigne manualmente: {examenesNoEncontrados.slice(0, 5).join(', ')}
+                    {examenesNoEncontrados.length > 5 ? ` (+${examenesNoEncontrados.length - 5} más)` : ''}
+                  </ThemedText>
+                  <TouchableOpacity
+                    style={styles.bannerNoEncontradosLink}
+                    onPress={() => router.push('/examenes-no-encontrados' as Href)}
+                  >
+                    <ThemedText style={styles.bannerNoEncontradosLinkText}>Ver más</ThemedText>
+                    <Ionicons name="chevron-forward" size={18} color="#b91c1c" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
+            <View style={[styles.paso3NavFooter, { borderTopColor: primaryColor + '18' }]}>
+              <View style={styles.wizardNavInline}>
+                <TouchableOpacity
+                  style={[
+                    styles.wizardNavBtn,
+                    styles.wizardNavBtnGhost,
+                    { borderColor: primaryColor + '40' },
+                    pasoActual <= pasoMin && styles.wizardNavBtnDisabled,
+                  ]}
+                  onPress={pasoAnterior}
+                  disabled={pasoActual <= pasoMin}
+                >
+                  <Ionicons
+                    name="chevron-back"
+                    size={20}
+                    color={pasoActual <= pasoMin ? '#9ca3af' : primaryColor}
+                  />
+                  <ThemedText
+                    style={[
+                      styles.wizardNavBtnText,
+                      { color: pasoActual <= pasoMin ? '#9ca3af' : primaryColor },
+                    ]}
+                  >
+                    Anterior
+                  </ThemedText>
                 </TouchableOpacity>
-              )}
+                <TouchableOpacity
+                  style={[
+                    styles.wizardNavBtn,
+                    { backgroundColor: puedeAvanzar ? primaryColor : primaryColor + '55' },
+                    puedeAvanzar && styles.btnPrimaryElevated,
+                  ]}
+                  onPress={pasoSiguiente}
+                  disabled={!puedeAvanzar}
+                >
+                  <ThemedText style={[styles.wizardNavBtnText, { color: '#fff' }]}>Siguiente</ThemedText>
+                  <Ionicons name="chevron-forward" size={20} color="#fff" />
+                </TouchableOpacity>
+              </View>
+              {mensajeAvancePaso3 ? (
+                <ThemedText style={[styles.paso3NavFootnote, { color: mutedText }]}>{mensajeAvancePaso3}</ThemedText>
+              ) : null}
             </View>
           </View>
         )}
 
-          </View>
-
-          <View style={[styles.pedidoSideColumn, isDesktop && styles.pedidoSideColumnDesktop]}>
-        <View style={[styles.sectionCard, sectionCardSurface, sectionCardAccent, styles.pedidoFinalizarCard, { borderColor: primaryColor + '25' }]}>
+        {/* === PASO 4: Revisar & confirmar === */}
+        {pasoActual === 4 && (
+          <View
+            style={[
+              styles.sectionCard,
+              sectionCardSurface,
+              sectionCardAccent,
+              styles.pedidoFinalizarCard,
+              { borderColor: primaryColor + '25' },
+            ]}
+          >
           <ThemedText style={[styles.sectionCardTitle, { color: primaryColor }]}>
-            {isNuevo ? '3. Finalizar' : '2. Finalizar'}
+            Revisar y {isNuevo ? 'crear' : 'guardar'}
           </ThemedText>
           <ThemedText style={styles.sectionCardSubtitle}>
-            Guarde el pedido cuando empresa, sede, pacientes y exámenes estén listos. La cotización es opcional.
+            Verifica los datos del pedido. La cotización es opcional y puede generarse luego.
           </ThemedText>
+
+          <View style={styles.resumenList}>
+            <View style={[styles.resumenRow, { borderBottomColor: primaryColor + '12' }]}>
+              <Ionicons name="business-outline" size={18} color={primaryColor} />
+              <ThemedText style={styles.resumenLabel}>Empresa</ThemedText>
+              <ThemedText style={styles.resumenValue} numberOfLines={1}>
+                {empresas.find((e) => e.id === empresaId)?.razon_social ?? '—'}
+              </ThemedText>
+            </View>
+            <View style={[styles.resumenRow, { borderBottomColor: primaryColor + '12' }]}>
+              <Ionicons name="location-outline" size={18} color={primaryColor} />
+              <ThemedText style={styles.resumenLabel}>Sede</ThemedText>
+              <ThemedText style={styles.resumenValue} numberOfLines={1}>
+                {sedes.find((s) => s.id === sedeId)?.nombre ?? '—'}
+              </ThemedText>
+            </View>
+            <View style={[styles.resumenRow, { borderBottomColor: primaryColor + '12' }]}>
+              <Ionicons name="people-outline" size={18} color={primaryColor} />
+              <ThemedText style={styles.resumenLabel}>Pacientes</ThemedText>
+              <ThemedText style={styles.resumenValue}>{empleadosPendientes.length}</ThemedText>
+            </View>
+            <View style={[styles.resumenRow, { borderBottomColor: primaryColor + '12' }]}>
+              <Ionicons name="medkit-outline" size={18} color={primaryColor} />
+              <ThemedText style={styles.resumenLabel}>Exámenes totales</ThemedText>
+              <ThemedText style={styles.resumenValue}>{itemsExamenesTotales.length}</ThemedText>
+            </View>
+          </View>
+
           {incluirCotizacionDelArchivo && cotizacionEnArchivoDisponible && (
             <ThemedText style={styles.etiquetaCotizacionAdjunta}>
               Cotización adjuntada desde el archivo importado.
@@ -2790,7 +3592,9 @@ export default function EditarPedidoScreen() {
             ) : (
               <>
                 <Ionicons name="checkmark-done-outline" size={22} color="#fff" />
-                <ThemedText style={styles.btnCrearPedidoText}>Crear pedido</ThemedText>
+                <ThemedText style={styles.btnCrearPedidoText}>
+                  {isNuevo ? 'Crear pedido' : 'Guardar cambios'}
+                </ThemedText>
               </>
             )}
           </TouchableOpacity>
@@ -2818,8 +3622,71 @@ export default function EditarPedidoScreen() {
               <ThemedText style={[styles.btnAnadirCotizacionText, { color: primaryColor }]}>Generar cotización</ThemedText>
             </TouchableOpacity>
           )}
-        </View>
           </View>
+        )}
+
+        {/* === BARRA DE NAVEGACIÓN DEL WIZARD (pasos 1 y 2; paso 3 lleva la barra dentro de la tarjeta) === */}
+        {pasoActual !== 4 && pasoActual !== 3 && (
+          <View style={styles.wizardNav}>
+            <TouchableOpacity
+              style={[
+                styles.wizardNavBtn,
+                styles.wizardNavBtnGhost,
+                { borderColor: primaryColor + '40' },
+                pasoActual <= pasoMin && styles.wizardNavBtnDisabled,
+              ]}
+              onPress={pasoAnterior}
+              disabled={pasoActual <= pasoMin}
+            >
+              <Ionicons
+                name="chevron-back"
+                size={20}
+                color={pasoActual <= pasoMin ? '#9ca3af' : primaryColor}
+              />
+              <ThemedText
+                style={[
+                  styles.wizardNavBtnText,
+                  { color: pasoActual <= pasoMin ? '#9ca3af' : primaryColor },
+                ]}
+              >
+                Anterior
+              </ThemedText>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.wizardNavBtn,
+                { backgroundColor: puedeAvanzar ? primaryColor : primaryColor + '55' },
+                puedeAvanzar && styles.btnPrimaryElevated,
+              ]}
+              onPress={pasoSiguiente}
+              disabled={!puedeAvanzar}
+            >
+              <ThemedText style={[styles.wizardNavBtnText, { color: '#fff' }]}>
+                Siguiente
+              </ThemedText>
+              <Ionicons name="chevron-forward" size={20} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {pasoActual === 4 && (
+          <View style={styles.wizardNav}>
+            <TouchableOpacity
+              style={[
+                styles.wizardNavBtn,
+                styles.wizardNavBtnGhost,
+                { borderColor: primaryColor + '40' },
+              ]}
+              onPress={pasoAnterior}
+            >
+              <Ionicons name="chevron-back" size={20} color={primaryColor} />
+              <ThemedText style={[styles.wizardNavBtnText, { color: primaryColor }]}>
+                Volver
+              </ThemedText>
+            </TouchableOpacity>
+          </View>
+        )}
         </View>
       </ScrollView>
         </View>
@@ -2864,89 +3731,252 @@ export default function EditarPedidoScreen() {
             Exámenes y tipo EMO por persona · {empleadosPendientes.length} en el pedido
           </ThemedText>
         }
+        footer={
+          <View
+            style={[
+              styles.vpFooterBar,
+              {
+                borderTopColor: primaryColor + '22',
+                backgroundColor: cardBackground,
+                paddingBottom: Math.max(insets.bottom, 14),
+              },
+            ]}
+          >
+            <TouchableOpacity
+              style={[styles.vpFooterPrimaryBtn, { backgroundColor: primaryColor }]}
+              onPress={cerrarVerPacientes}
+              activeOpacity={0.88}
+              accessibilityRole="button"
+              accessibilityLabel="Terminar asignación de exámenes y volver al paso 3 del pedido"
+            >
+              <Ionicons name="checkmark-done-outline" size={22} color="#fff" />
+              <ThemedText style={styles.vpFooterPrimaryBtnText}>Listo: volver al paso 3</ThemedText>
+            </TouchableOpacity>
+            <ThemedText style={[styles.vpFooterHint, { color: mutedText }]}>
+              Use el botón «Siguiente» del asistente en el paso 3 para ir a revisar y confirmar (paso 4).
+            </ThemedText>
+          </View>
+        }
       >
         <ThemedView
           style={[
             styles.asignarScreen,
+            {
+              borderTopLeftRadius: 12,
+              borderTopRightRadius: 12,
+            },
             colorScheme === 'light' && { backgroundColor: '#f1f5f9' },
           ]}
         >
           <View style={[styles.asignarInner, isDesktop && styles.asignarInnerDesktop]}>
             <View style={styles.asignarBody}>
-            <View
-              style={[
-                styles.asignarHintCard,
-                { borderColor: primaryColor + '28', backgroundColor: primaryColor + '0D' },
-              ]}
-            >
-              <Ionicons name="information-circle-outline" size={22} color={primaryColor} />
-              <ThemedText style={styles.asignarHintCardText}>
-                Elija PREOC, ANUAL, RETIRO o VISITA en cada fila antes de usar «Por perfil» al añadir exámenes.
-              </ThemedText>
-            </View>
-            <View
-              style={[
-                styles.asignarToolbarPanel,
-                colorScheme === 'light' && styles.asignarToolbarPanelLight,
-                {
-                  borderColor: primaryColor + '20',
-                  backgroundColor: colorScheme === 'light' ? '#ffffff' : cardBackground,
-                },
-              ]}
-            >
-              <View style={[styles.asignarToolbar, isDesktop && styles.asignarToolbarDesktop]}>
-                <View style={[styles.searchRow, isDesktop && styles.asignarSearchRowDesktop, styles.asignarSearchRowInPanel]}>
-                  <View
-                    style={[
-                      styles.searchContainer,
-                      styles.asignarSearchContainer,
-                      { borderColor: primaryColor + '35', flex: 1 },
-                    ]}
-                  >
-                    <Ionicons name="search" size={20} color={primaryColor} />
-                    <TextInput
-                      style={[styles.asignarSearchInput, { color: textColor }]}
-                      placeholder="Buscar por nombre o DNI"
-                      placeholderTextColor={colorScheme === 'dark' ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.38)'}
-                      value={filtroEmpleado}
-                      onChangeText={setFiltroEmpleado}
-                      autoCapitalize="none"
-                    />
-                  </View>
-                </View>
-                <TouchableOpacity
-                  style={[
-                    styles.btnAnadirTodosVerPacientes,
-                    { backgroundColor: primaryColor },
-                    isDesktop ? { marginBottom: 0 } : { alignSelf: 'stretch' },
-                    !isDesktop && styles.btnAnadirTodosVerPacientesMobile,
-                  ]}
-                  onPress={abrirModalExamenATodos}
-                  activeOpacity={0.88}
-                  accessibilityRole="button"
-                  accessibilityLabel="Añadir examen a todos los pacientes"
-                >
-                  <Ionicons name="people-outline" size={20} color="#fff" />
-                  <ThemedText style={styles.btnAnadirTodosVerPacientesText}>Añadir a todos</ThemedText>
-                </TouchableOpacity>
-              </View>
-            </View>
             <FlatList
               style={styles.asignarEmpleadosScroll}
-              contentContainerStyle={styles.asignarEmpleadosScrollContent}
-              showsVerticalScrollIndicator={false}
+              contentContainerStyle={[
+                styles.asignarEmpleadosScrollContent,
+                { paddingTop: 0, paddingBottom: 28 + Math.max(insets.bottom, 16) + 96 },
+              ]}
+              renderScrollComponent={renderVerPacientesScrollComponent}
               data={verPacientesMontarLista ? pacientesFiltradosVerPacientes : []}
-              extraData={{ empleadosPendientes, examenesConocidos, filtroEmpleado }}
+              extraData={{
+                empleadosPendientes,
+                examenesConocidos,
+                filtroEmpleado,
+                bannerPerfilExito,
+                emoTipoMenuOpenIdx,
+                vpExamenesExpandedIdx,
+              }}
               keyExtractor={(item) => `asignar-emp-${item.idx}`}
               keyboardShouldPersistTaps="handled"
+              onScrollBeginDrag={() => setEmoTipoMenuOpenIdx(null)}
               initialNumToRender={12}
               maxToRenderPerBatch={16}
               windowSize={8}
               removeClippedSubviews={Platform.OS === 'android'}
               ListHeaderComponent={
-                !verPacientesMontarLista && empleadosPendientes.length > 0 ? (
-                  <View style={{ minHeight: 160 }} />
-                ) : null
+                <View style={styles.vpListHeaderRoot}>
+                  {bannerPerfilExito ? (
+                    <View
+                      style={[
+                        styles.vpBannerExito,
+                        { borderColor: '#10b98155', backgroundColor: '#ecfdf5' },
+                      ]}
+                    >
+                      <Ionicons name="checkmark-circle" size={22} color="#059669" />
+                      <ThemedText style={styles.vpBannerExitoText}>{bannerPerfilExito}</ThemedText>
+                      <TouchableOpacity
+                        onPress={() => setBannerPerfilExito(null)}
+                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                        accessibilityLabel="Cerrar aviso"
+                      >
+                        <Ionicons name="close-circle" size={22} color="#047857" />
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                  {/**
+                   * Tarjeta principal:
+                   *   - Cabecera con eyebrow + título.
+                   *   - Tiles de métricas (icono en círculo + número grande + etiqueta).
+                   *   - Search + acciones masivas separadas por línea sutil.
+                   */}
+                  <View
+                    style={[
+                      styles.vpMainSheet,
+                      colorScheme === 'light' && styles.vpMainSheetLight,
+                      {
+                        borderColor: primaryColor + '20',
+                        backgroundColor: cardBackground,
+                      },
+                    ]}
+                  >
+                    <View style={styles.vpSheetHeader}>
+                      <View>
+                        <ThemedText style={[styles.vpSheetEyebrow, { color: primaryColor }]}>
+                          RESUMEN DEL PEDIDO
+                        </ThemedText>
+                        <ThemedText style={[styles.vpSheetTitle, { color: textColor }]}>
+                          Pacientes y exámenes
+                        </ThemedText>
+                      </View>
+                    </View>
+
+                    <View style={styles.vpStatsTilesRow}>
+                      {[
+                        {
+                          key: 'total',
+                          icon: 'people-outline' as const,
+                          value: String(verPacientesStats.total),
+                          label: 'Pacientes',
+                          color: primaryColor,
+                        },
+                        {
+                          key: 'conPerfil',
+                          icon: 'ribbon-outline' as const,
+                          value: `${verPacientesStats.conPerfil}/${verPacientesStats.total}`,
+                          label: 'Con perfil',
+                          color:
+                            verPacientesStats.total > 0 &&
+                            verPacientesStats.conPerfil === verPacientesStats.total
+                              ? '#059669'
+                              : primaryColor,
+                        },
+                        {
+                          key: 'sinEx',
+                          icon: (verPacientesStats.sinExamenes === 0
+                            ? 'checkmark-done-outline'
+                            : 'alert-circle-outline') as 'checkmark-done-outline' | 'alert-circle-outline',
+                          value: String(verPacientesStats.sinExamenes),
+                          label: 'Sin exámenes',
+                          color: verPacientesStats.sinExamenes === 0 ? '#059669' : '#b45309',
+                        },
+                        {
+                          key: 'totalEx',
+                          icon: 'medkit-outline' as const,
+                          value: String(verPacientesStats.totalExamenes),
+                          label: 'Exámenes',
+                          color: primaryColor,
+                        },
+                      ].map((stat) => (
+                        <View
+                          key={stat.key}
+                          style={[
+                            styles.vpStatTile,
+                            {
+                              borderColor: stat.color + '24',
+                              backgroundColor: stat.color + '0C',
+                            },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.vpStatTileIconWrap,
+                              { backgroundColor: stat.color + '1A' },
+                            ]}
+                          >
+                            <Ionicons name={stat.icon} size={18} color={stat.color} />
+                          </View>
+                          <ThemedText
+                            style={[styles.vpStatTileValue, { color: stat.color }]}
+                            numberOfLines={1}
+                          >
+                            {stat.value}
+                          </ThemedText>
+                          <ThemedText
+                            style={[styles.vpStatTileLabel, { color: mutedText }]}
+                            numberOfLines={1}
+                          >
+                            {stat.label}
+                          </ThemedText>
+                        </View>
+                      ))}
+                    </View>
+
+                    <View style={[styles.vpSheetToolbar, { borderTopColor: primaryColor + '14' }]}>
+                      <View
+                        style={[
+                          styles.searchContainer,
+                          styles.asignarSearchContainer,
+                          {
+                            borderColor: primaryColor + '28',
+                            backgroundColor: colorScheme === 'light' ? '#f8fafc' : undefined,
+                          },
+                        ]}
+                      >
+                        <Ionicons name="search" size={20} color={primaryColor} />
+                        <TextInput
+                          style={[styles.asignarSearchInput, { color: textColor }]}
+                          placeholder="Buscar por nombre o DNI"
+                          placeholderTextColor={colorScheme === 'dark' ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.38)'}
+                          value={filtroEmpleado}
+                          onChangeText={setFiltroEmpleado}
+                          autoCapitalize="none"
+                        />
+                        {filtroEmpleado.length > 0 ? (
+                          <TouchableOpacity
+                            onPress={() => setFiltroEmpleado('')}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          >
+                            <Ionicons name="close-circle" size={20} color={mutedText} />
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                      {empleadosPendientes.length > 0 && (
+                        <View style={[styles.vpMassActionsRow, isDesktop && styles.vpMassActionsRowDesktop]}>
+                          <TouchableOpacity
+                            style={[
+                              styles.vpMassActionBtn,
+                              {
+                                borderColor: primaryColor + '40',
+                                backgroundColor: primaryColor + '0C',
+                              },
+                            ]}
+                            onPress={abrirAsignarPerfilATodos}
+                            activeOpacity={0.85}
+                            accessibilityRole="button"
+                            accessibilityLabel="Asignar perfil EMO a los pacientes sin perfil"
+                          >
+                            <Ionicons name="ribbon-outline" size={18} color={primaryColor} />
+                            <ThemedText style={[styles.vpMassActionBtnText, { color: primaryColor }]}>
+                              Perfil a todos
+                            </ThemedText>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.vpMassActionBtn, { backgroundColor: primaryColor, borderColor: primaryColor }]}
+                            onPress={abrirModalExamenATodos}
+                            activeOpacity={0.88}
+                            accessibilityRole="button"
+                            accessibilityLabel="Añadir examen a todos los pacientes"
+                          >
+                            <Ionicons name="add-circle-outline" size={18} color="#fff" />
+                            <ThemedText style={[styles.vpMassActionBtnText, { color: '#fff' }]}>
+                              Examen a todos
+                            </ThemedText>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                </View>
               }
               ListEmptyComponent={
                 !verPacientesMontarLista
@@ -2959,13 +3989,30 @@ export default function EditarPedidoScreen() {
                       { borderColor: primaryColor + '22', backgroundColor: cardBackground },
                     ]}
                   >
-                    <View style={[styles.asignarEmptyIconWrap, { backgroundColor: primaryColor + '12' }]}>
-                      <Ionicons name="people-outline" size={36} color={primaryColor} />
+                    <View style={[styles.asignarEmptyIconWrap, { backgroundColor: primaryColor + '14' }]}>
+                      <Ionicons name="people-outline" size={28} color={primaryColor} />
                     </View>
-                    <ThemedText style={styles.asignarEmptyTitle}>No hay pacientes en el pedido</ThemedText>
-                    <ThemedText style={styles.asignarEmptySubtitle}>
+                    <ThemedText style={[styles.asignarEmptyTitle, { color: textColor }]}>
+                      No hay pacientes en el pedido
+                    </ThemedText>
+                    <ThemedText style={[styles.asignarEmptySubtitle, { color: mutedText }]}>
                       Agregue personas desde la pantalla anterior y vuelva a abrir «Ver pacientes».
                     </ThemedText>
+                    <TouchableOpacity
+                      style={[
+                        styles.asignarEmptyCta,
+                        { borderColor: primaryColor + '45', backgroundColor: primaryColor + '0E' },
+                      ]}
+                      onPress={cerrarVerPacientes}
+                      activeOpacity={0.85}
+                      accessibilityRole="button"
+                      accessibilityLabel="Volver al paso 3"
+                    >
+                      <Ionicons name="arrow-back" size={16} color={primaryColor} />
+                      <ThemedText style={[styles.asignarEmptyCtaText, { color: primaryColor }]}>
+                        Volver al paso 3
+                      </ThemedText>
+                    </TouchableOpacity>
                   </View>
                     )
                     : empleadosPendientes.length > 0 &&
@@ -3007,6 +4054,17 @@ export default function EditarPedidoScreen() {
                     .filter(Boolean);
                   const nombresVis = nombresEx.slice(0, maxNombres);
                   const nombresRest = Math.max(0, nombresEx.length - nombresVis.length);
+                  const perfilesCat = perfilesCatalogoDeEmpleado(emp);
+                  const soloTextoPerfil =
+                    perfilesCat.length === 0 && Boolean((emp.perfil_nombre || '').trim());
+                  const perfilAsignado = perfilesCat.length > 0 || soloTextoPerfil;
+                  const initials = (emp.nombre_completo || emp.dni || '?')
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((s) => s[0])
+                    .join('')
+                    .toUpperCase();
                   return (
                 <View
                   style={[
@@ -3014,141 +4072,366 @@ export default function EditarPedidoScreen() {
                     sectionCardSurface,
                     styles.empleadoCardAsignarShadow,
                     { borderColor: primaryColor + '20' },
+                    /**
+                     * Al desplegar el menú de tipo EMO, esta tarjeta debe quedar por encima de las
+                     * siguientes para que el panel flotante (posicionado absoluto) se superponga
+                     * en vez de quedar tapado.
+                     */
+                    emoTipoMenuOpenIdx === idx && styles.empleadoCardAsignarFloating,
                   ]}
                 >
                   <View style={[styles.asignarCardAccent, { backgroundColor: primaryColor }]} />
                   <View style={styles.asignarCardBody}>
-                  <View style={styles.empleadoRowTopAsignar}>
-                  <View style={styles.empleadoInfo}>
-                    <ThemedText style={styles.asignarPacienteNombre}>{emp.nombre_completo || 'Sin nombre'}</ThemedText>
-                    <View style={styles.asignarPacienteMetaRow}>
-                      <ThemedText style={styles.asignarPacienteDni}>DNI {emp.dni}</ThemedText>
-                      {emp.examenes_asignados.length > 0 ? (
-                        <View style={[styles.asignarExamenPill, { backgroundColor: primaryColor + '14' }]}>
-                          <ThemedText style={[styles.asignarExamenPillText, { color: primaryColor }]}>
-                            {emp.examenes_asignados.length} examen
-                            {emp.examenes_asignados.length !== 1 ? 'es' : ''}
-                          </ThemedText>
+                  <View style={styles.vpCardTopRow}>
+                    {/* Avatar con iniciales */}
+                    <View style={[styles.vpAvatar, { backgroundColor: primaryColor + '18', borderColor: primaryColor + '30' }]}>
+                      <ThemedText style={[styles.vpAvatarText, { color: primaryColor }]}>
+                        {initials}
+                      </ThemedText>
+                    </View>
+                    {/* Info principal */}
+                    <View style={styles.vpCardMainInfo}>
+                      <ThemedText style={styles.asignarPacienteNombre} numberOfLines={1}>
+                        {emp.nombre_completo || 'Sin nombre'}
+                      </ThemedText>
+                      <View style={styles.asignarPacienteMetaRow}>
+                        <View style={styles.vpDniChip}>
+                          <Ionicons name="card-outline" size={12} color={mutedText} />
+                          <ThemedText style={styles.asignarPacienteDni}>{emp.dni}</ThemedText>
                         </View>
-                      ) : (
-                        <View style={styles.asignarExamenPillMuted}>
-                          <ThemedText style={styles.asignarExamenPillMutedText}>Sin exámenes</ThemedText>
-                        </View>
+                        {emp.emo_tipo ? (
+                          <View style={[styles.vpEmoBadge, { backgroundColor: primaryColor + '18', borderColor: primaryColor + '40' }]}>
+                            <ThemedText style={[styles.vpEmoBadgeText, { color: primaryColor }]}>
+                              {emp.emo_tipo}
+                            </ThemedText>
+                          </View>
+                        ) : (
+                          <View style={[styles.vpEmoBadge, styles.vpEmoBadgeMissing]}>
+                            <Ionicons name="alert-circle-outline" size={12} color="#b45309" />
+                            <ThemedText style={[styles.vpEmoBadgeText, { color: '#b45309' }]}>
+                              Sin tipo EMO
+                            </ThemedText>
+                          </View>
+                        )}
+                        {idsEx.length > 0 ? (
+                          <View style={[styles.asignarExamenPill, { backgroundColor: primaryColor + '14' }]}>
+                            <ThemedText style={[styles.asignarExamenPillText, { color: primaryColor }]}>
+                              {idsEx.length} examen{idsEx.length !== 1 ? 'es' : ''}
+                            </ThemedText>
+                          </View>
+                        ) : null}
+                        {typeof emp.precio_total_sugerido === 'number' && emp.precio_total_sugerido > 0 ? (
+                          <View style={[styles.vpPrecioPill, { borderColor: '#10b98140', backgroundColor: '#10b98114' }]}>
+                            <Ionicons name="pricetag-outline" size={12} color="#059669" />
+                            <ThemedText style={[styles.vpPrecioPillText, { color: '#059669' }]}>
+                              S/ {emp.precio_total_sugerido.toFixed(2)}
+                            </ThemedText>
+                          </View>
+                        ) : null}
+                      </View>
+                      {(emp.cargo || emp.area) && (
+                        <ThemedText style={styles.empleadoCargoArea} numberOfLines={1}>
+                          {[emp.cargo, emp.area].filter(Boolean).join(' · ')}
+                        </ThemedText>
                       )}
                     </View>
-                    {(emp.cargo || emp.area) && (
-                      <ThemedText style={styles.empleadoCargoArea}>
-                        {[emp.cargo, emp.area].filter(Boolean).join(' · ')}
-                      </ThemedText>
-                    )}
-                  </View>
-                  <View style={styles.asignarAccionesGroup}>
+                    {/* Botón eliminar (con confirmación) */}
                     <TouchableOpacity
-                      style={[styles.btnEmpleadoIconAsignar, { borderColor: primaryColor + '50', backgroundColor: primaryColor + '0C' }]}
-                      onPress={() => abrirModalExamen(idx)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      accessibilityRole="button"
-                      accessibilityLabel="Añadir examen a este paciente"
-                    >
-                      <Ionicons name="add-circle-outline" size={22} color={primaryColor} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.btnEmpleadoIconAsignar,
-                        {
-                          borderColor: requiereSedeYEmpresaParaExamenes ? '#e2e8f0' : primaryColor + '50',
-                          backgroundColor: requiereSedeYEmpresaParaExamenes ? '#f8fafc' : primaryColor + '0C',
-                        },
-                      ]}
-                      onPress={
-                        requiereSedeYEmpresaParaExamenes
-                          ? alertaSedeEmpresaParaExamenes
-                          : () => abrirModalExamenesDetalle(idx)
-                      }
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      accessibilityRole="button"
-                      accessibilityLabel="Ver lista de exámenes"
-                    >
-                      <Ionicons
-                        name="list-outline"
-                        size={22}
-                        color={requiereSedeYEmpresaParaExamenes ? '#94a3b8' : primaryColor}
-                      />
-                      <View
-                        style={[
-                          styles.badgeCountAsignar,
-                          {
-                            backgroundColor: requiereSedeYEmpresaParaExamenes ? '#94a3b8' : primaryColor,
-                          },
-                        ]}
-                      >
-                        <ThemedText style={styles.badgeCountAsignarText}>
-                          {emp.examenes_asignados.length}
-                        </ThemedText>
-                      </View>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.btnEmpleadoIconAsignar, styles.btnEmpleadoIconPeligro]}
-                      onPress={() => eliminarEmpleado(idx)}
+                      style={[styles.vpRemoveBtn, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}
+                      onPress={() => eliminarEmpleadoConfirmacion(idx)}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       accessibilityRole="button"
                       accessibilityLabel="Quitar paciente del pedido"
                     >
-                      <Ionicons name="trash-outline" size={21} color="#dc2626" />
+                      <Ionicons name="trash-outline" size={18} color="#dc2626" />
                     </TouchableOpacity>
                   </View>
-                  </View>
-                  <View style={[styles.emoTipoRowPaciente, { borderTopColor: primaryColor + '14' }]}>
-                    <ThemedText style={[styles.emoTipoRowPacienteLabel, { color: primaryColor }]}>
-                      Tipo de EMO
-                    </ThemedText>
-                    <View style={styles.emoTipoRowPacienteChips}>
-                      {TIPOS_EMO.map((t) => {
-                        const active = emp.emo_tipo === t;
-                        return (
-                          <TouchableOpacity
-                            key={t}
-                            style={[
-                              styles.emoTipoChipPaciente,
-                              { borderColor: active ? primaryColor : '#e2e8f0' },
-                              active && { backgroundColor: primaryColor + '18' },
-                              perfilBloqueado && { opacity: 0.5 },
-                            ]}
-                            onPress={() => !perfilBloqueado && setEmoTipoEmpleado(idx, t)}
-                            disabled={perfilBloqueado}
-                            activeOpacity={0.85}
-                          >
-                            <ThemedText
-                              style={{
-                                fontWeight: '700',
-                                fontSize: 12,
-                                letterSpacing: 0.3,
-                                color: active ? primaryColor : '#64748b',
-                              }}
-                            >
-                              {t}
-                            </ThemedText>
-                          </TouchableOpacity>
-                        );
-                      })}
+
+                  {/**
+                   * Tipo de EMO: menú desplegable en la tarjeta (no modal).
+                   * El panel está posicionado de forma absoluta para flotar SOBRE la sección
+                   * de perfil/exámenes inferior, sin empujarlas hacia abajo cuando se abre.
+                   */}
+                  <View
+                    style={[
+                      styles.emoTipoRowPaciente,
+                      { borderTopColor: primaryColor + '14' },
+                      emoTipoMenuOpenIdx === idx && styles.emoTipoRowPacienteOpen,
+                    ]}
+                  >
+                    <View style={styles.vpPerfilHeader}>
+                      <Ionicons name="pulse-outline" size={16} color={primaryColor} />
+                      <ThemedText style={[styles.emoTipoRowPacienteLabel, { color: primaryColor, marginBottom: 0 }]}>
+                        Tipo de EMO
+                      </ThemedText>
+                    </View>
+                    <View style={styles.emoTipoDropdownAnchor}>
+                      <TouchableOpacity
+                        style={[
+                          styles.emoTipoDropdownTrigger,
+                          {
+                            borderColor: perfilBloqueado ? '#cbd5e1' : primaryColor + '38',
+                            backgroundColor: colorScheme === 'dark' ? cardBackground : '#ffffff',
+                            opacity: perfilBloqueado ? 0.55 : 1,
+                          },
+                        ]}
+                        onPress={() => {
+                          if (perfilBloqueado) return;
+                          setEmoTipoMenuOpenIdx((prev) => (prev === idx ? null : idx));
+                        }}
+                        disabled={perfilBloqueado}
+                        activeOpacity={0.82}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: emoTipoMenuOpenIdx === idx }}
+                        accessibilityLabel="Tipo de EMO"
+                      >
+                        <ThemedText
+                          style={[
+                            styles.emoTipoDropdownTriggerText,
+                            { color: emp.emo_tipo ? textColor : mutedText },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {emp.emo_tipo ?? 'Seleccionar tipo de EMO'}
+                        </ThemedText>
+                        <Ionicons
+                          name={emoTipoMenuOpenIdx === idx ? 'chevron-up' : 'chevron-down'}
+                          size={20}
+                          color={perfilBloqueado ? '#94a3b8' : primaryColor}
+                        />
+                      </TouchableOpacity>
+                      {emoTipoMenuOpenIdx === idx && !perfilBloqueado ? (
+                        <View
+                          style={[
+                            styles.emoTipoDropdownPanel,
+                            {
+                              borderColor: primaryColor + '35',
+                              backgroundColor: colorScheme === 'dark' ? cardBackground : '#ffffff',
+                            },
+                          ]}
+                          pointerEvents="auto"
+                        >
+                          {TIPOS_EMO.map((t, tipoIdx) => {
+                            const selected = emp.emo_tipo === t;
+                            return (
+                              <Pressable
+                                key={t}
+                                style={({ pressed }) => [
+                                  styles.emoTipoDropdownOption,
+                                  tipoIdx < TIPOS_EMO.length - 1 && {
+                                    borderBottomWidth: StyleSheet.hairlineWidth,
+                                    borderBottomColor: primaryColor + '18',
+                                  },
+                                  selected && { backgroundColor: primaryColor + '12' },
+                                  pressed && { backgroundColor: primaryColor + '08' },
+                                ]}
+                                onPress={() => {
+                                  setEmoTipoEmpleado(idx, t);
+                                  setEmoTipoMenuOpenIdx(null);
+                                }}
+                                accessibilityRole="menuitem"
+                                accessibilityState={{ selected }}
+                              >
+                                <ThemedText
+                                  style={[
+                                    styles.emoTipoDropdownOptionText,
+                                    { color: selected ? primaryColor : textColor },
+                                  ]}
+                                >
+                                  {t}
+                                </ThemedText>
+                                {selected ? (
+                                  <Ionicons name="checkmark-circle" size={18} color={primaryColor} />
+                                ) : (
+                                  <View style={{ width: 18 }} />
+                                )}
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
                     </View>
                     {perfilBloqueado ? (
                       <ThemedText style={styles.emoTipoRowPacienteHint}>
-                        Hay exámenes y perfil asociado: quite exámenes (o el enlace al perfil) para poder cambiar el tipo
-                        EMO.
+                        Para cambiar el tipo EMO, primero quite los exámenes o el perfil asociado.
                       </ThemedText>
                     ) : null}
                     {!perfilBloqueado && emp.emo_multiples_tipos_marcados ? (
                       <ThemedText style={[styles.emoTipoRowPacienteHint, { color: '#b45309' }]}>
-                        El archivo marcó más de un tipo EMO en esta fila; deje solo uno (el actual es el sugerido).
+                        El archivo marcó más de un tipo EMO. Confirme uno solo.
                       </ThemedText>
                     ) : null}
                   </View>
-                  {idsEx.length > 0 ? (
-                    <View style={[styles.asignarExamenesAsignadosBlock, { borderTopColor: primaryColor + '14' }]}>
-                      <ThemedText style={[styles.asignarExamenesAsignadosLabel, { color: primaryColor }]}>
-                        Exámenes asignados ({idsEx.length})
+
+                  {/* Perfil EMO: cabecera + Añadir pequeño (misma idea que Exámenes) */}
+                  <View style={[styles.vpPerfilRow, { borderTopColor: primaryColor + '14' }]}>
+                    <View style={styles.vpExamenesHeader}>
+                      <View style={styles.vpPerfilHeader}>
+                        <Ionicons name="ribbon-outline" size={16} color={primaryColor} />
+                        <ThemedText style={[styles.vpPerfilLabel, { color: primaryColor }]}>
+                          Perfil(es) EMO
+                        </ThemedText>
+                      </View>
+                      <TouchableOpacity
+                        style={[
+                          styles.vpPerfilAddBtn,
+                          { borderColor: primaryColor + '40', backgroundColor: primaryColor + '0C' },
+                        ]}
+                        onPress={() => abrirAsignarPerfilParaEmpleado(idx)}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Añadir perfil del catálogo"
+                        activeOpacity={0.85}
+                      >
+                        <Ionicons name="add" size={14} color={primaryColor} />
+                        <ThemedText style={[styles.vpPerfilAddBtnText, { color: primaryColor }]}>Añadir</ThemedText>
+                      </TouchableOpacity>
+                    </View>
+                    {perfilAsignado ? (
+                      <View style={styles.vpPerfilChipsWrap}>
+                        {perfilesCat.map((p) => (
+                          <View
+                            key={`${p.emo_perfil_id}-${p.emo_tipo}`}
+                            style={[
+                              styles.vpPerfilChip,
+                              {
+                                borderColor: '#10b98140',
+                                backgroundColor: '#10b98112',
+                              },
+                            ]}
+                          >
+                            <Ionicons name="checkmark-circle" size={14} color="#059669" />
+                            <ThemedText
+                              style={[styles.vpPerfilChipText, { color: '#059669' }]}
+                              numberOfLines={1}
+                            >
+                              {p.perfil_nombre}
+                            </ThemedText>
+                            <ThemedText style={[styles.vpPerfilChipText, { color: '#059669', fontSize: 11 }]}>
+                              ({shortTipoEmo(p.emo_tipo)})
+                            </ThemedText>
+                          </View>
+                        ))}
+                        {soloTextoPerfil ? (
+                          <View
+                            style={[
+                              styles.vpPerfilChip,
+                              {
+                                borderColor: '#f5970040',
+                                backgroundColor: '#f5970012',
+                              },
+                            ]}
+                          >
+                            <Ionicons name="document-text-outline" size={14} color="#b45309" />
+                            <ThemedText
+                              style={[styles.vpPerfilChipText, { color: '#b45309' }]}
+                              numberOfLines={1}
+                            >
+                              {emp.perfil_nombre}
+                            </ThemedText>
+                            <ThemedText style={[styles.vpPerfilChipText, { color: '#b45309', fontWeight: '500', fontSize: 11 }]}>
+                              (sin enlace catálogo)
+                            </ThemedText>
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : (
+                      <ThemedText style={[styles.vpPerfilEmptyHint, { color: mutedText }]}>
+                        Sin perfil del catálogo.
                       </ThemedText>
+                    )}
+                  </View>
+
+                  {/* Exámenes asignados */}
+                  <View style={[styles.asignarExamenesAsignadosBlock, { borderTopColor: primaryColor + '14' }]}>
+                    <View style={styles.vpExamenesHeader}>
+                      <TouchableOpacity
+                        style={[
+                          styles.vpExamenesTituloToggle,
+                          idsEx.length === 0 ? { opacity: 0.88 } : null,
+                        ]}
+                        onPress={() => idsEx.length > 0 && toggleVpExamenesLista(idx)}
+                        disabled={idsEx.length === 0}
+                        activeOpacity={idsEx.length > 0 ? 0.76 : 1}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Exámenes asignados, ${idsEx.length}`}
+                        accessibilityState={{ expanded: vpExamenesExpandedIdx.has(idx) }}
+                      >
+                        <View style={styles.vpPerfilHeader}>
+                          <Ionicons name="medkit-outline" size={16} color={primaryColor} />
+                          <ThemedText style={[styles.asignarExamenesAsignadosLabel, { color: primaryColor, marginBottom: 0 }]}>
+                            Exámenes ({idsEx.length})
+                          </ThemedText>
+                        </View>
+                        {idsEx.length > 0 ? (
+                          <Ionicons
+                            name={vpExamenesExpandedIdx.has(idx) ? 'chevron-up' : 'chevron-down'}
+                            size={18}
+                            color={primaryColor}
+                          />
+                        ) : (
+                          <View style={{ width: 18 }} />
+                        )}
+                      </TouchableOpacity>
+                      <View style={styles.vpExamenesActions}>
+                        <TouchableOpacity
+                          style={[styles.vpExamenActionBtn, { borderColor: primaryColor + '40', backgroundColor: primaryColor + '0C' }]}
+                          onPress={() => {
+                            if (requiereSedeYEmpresaParaExamenes) {
+                              alertaSedeEmpresaParaExamenes();
+                              return;
+                            }
+                            abrirModalExamenIndividual(idx);
+                          }}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                          accessibilityRole="button"
+                          accessibilityLabel="Añadir examen a este paciente"
+                        >
+                          <Ionicons name="add" size={16} color={primaryColor} />
+                          <ThemedText style={[styles.vpExamenActionBtnText, { color: primaryColor }]}>
+                            Añadir
+                          </ThemedText>
+                        </TouchableOpacity>
+                        {idsEx.length > 0 ? (
+                          <TouchableOpacity
+                            style={[
+                              styles.vpExamenActionBtn,
+                              {
+                                borderColor: requiereSedeYEmpresaParaExamenes ? '#e2e8f0' : primaryColor + '40',
+                                backgroundColor: requiereSedeYEmpresaParaExamenes ? '#f8fafc' : primaryColor + '0C',
+                              },
+                            ]}
+                            onPress={
+                              requiereSedeYEmpresaParaExamenes
+                                ? alertaSedeEmpresaParaExamenes
+                                : () => abrirModalExamenesDetalle(idx)
+                            }
+                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Ver lista de exámenes"
+                          >
+                            <Ionicons
+                              name="list-outline"
+                              size={16}
+                              color={requiereSedeYEmpresaParaExamenes ? '#94a3b8' : primaryColor}
+                            />
+                            <ThemedText
+                              style={[
+                                styles.vpExamenActionBtnText,
+                                { color: requiereSedeYEmpresaParaExamenes ? '#94a3b8' : primaryColor },
+                              ]}
+                            >
+                              Ver lista
+                            </ThemedText>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </View>
+                    {idsEx.length === 0 ? (
+                      <ThemedText style={[styles.vpPerfilEmptyHint, { color: mutedText }]}>
+                        Sin exámenes del catálogo.
+                      </ThemedText>
+                    ) : vpExamenesExpandedIdx.has(idx) ? (
                       <View style={styles.asignarExamenesAsignadosChips}>
                         {nombresVis.map((nombre, i) => (
                           <View
@@ -3168,8 +4451,12 @@ export default function EditarPedidoScreen() {
                           </View>
                         ) : null}
                       </View>
-                    </View>
-                  ) : null}
+                    ) : (
+                      <ThemedText style={[styles.vpPerfilEmptyHint, { color: mutedText }]}>
+                        Toque «Exámenes» para ver los nombres. «Añadir» y «Ver lista» siguen disponibles aquí mismo.
+                      </ThemedText>
+                    )}
+                  </View>
                   </View>
                 </View>
                   );
@@ -3204,128 +4491,6 @@ export default function EditarPedidoScreen() {
       </View>
       )}
 
-      {/* Modal: elegir modo de agregar exámenes */}
-      <Modal
-        visible={modalModoAgregarExamen !== null}
-        animationType="fade"
-        transparent
-        onRequestClose={cerrarModalModoAgregarExamen}
-      >
-        <Pressable style={styles.modalOverlayCentered} onPress={cerrarModalModoAgregarExamen}>
-          <Pressable
-            style={[
-              styles.modalContent,
-              styles.modalContentCentered,
-              isDesktop && styles.modalContentCenteredDesktop,
-              {
-                borderColor: primaryColor + '25',
-                backgroundColor: '#fff',
-                ...(Platform.OS === 'android' ? { elevation: 8 } : {}),
-                shadowColor: '#000',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.15,
-                shadowRadius: 12,
-              },
-            ]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            {modalModoAgregarExamen ? (
-              <>
-                <ThemedText style={[styles.modalTitle, { color: primaryColor, textAlign: 'center', marginBottom: 10 }]}>
-                  Agregar exámenes
-                </ThemedText>
-                <ThemedText style={{ fontSize: 15, opacity: 0.8, textAlign: 'center', marginBottom: 20, lineHeight: 22 }}>
-                  Elige cómo deseas agregar.
-                </ThemedText>
-
-                {modalModoAgregarExamen.scope === 'empleado' ? (
-                  (() => {
-                    const idx = modalModoAgregarExamen.index;
-                    const perfilCatalogoEnlazado = empleadosPendientes[idx]?.emo_perfil_id != null;
-                    const faltaEmo = !empleadosPendientes[idx]?.emo_tipo;
-                    const disabledPorPerfil = perfilCatalogoEnlazado || faltaEmo;
-                    const mensajeRojo = faltaEmo
-                      ? 'Selecciona el tipo de EMO del paciente en la lista antes de usar «Por perfil».'
-                      : perfilCatalogoEnlazado
-                        ? 'Este paciente ya está enlazado a un perfil del catálogo. Use «Individual» para sumar exámenes.'
-                        : null;
-                    return (
-                      <>
-                        {mensajeRojo ? (
-                          <ThemedText style={styles.modalAyudaRoja}>{mensajeRojo}</ThemedText>
-                        ) : null}
-                        <TouchableOpacity
-                          style={[
-                            styles.modalBtnOkWide,
-                            { backgroundColor: primaryColor + '10', borderColor: primaryColor + '40', marginBottom: 14 },
-                            disabledPorPerfil && styles.modalBtnDisabled,
-                          ]}
-                          disabled={disabledPorPerfil}
-                          onPress={seleccionarModoAgregarPorPerfil}
-                        >
-                          <Ionicons name="layers-outline" size={20} color={disabledPorPerfil ? '#9ca3af' : primaryColor} />
-                          <ThemedText style={{ color: disabledPorPerfil ? '#9ca3af' : primaryColor, fontWeight: '700', fontSize: 16 }}>
-                            Por perfil
-                          </ThemedText>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[styles.modalBtnOkWide, { backgroundColor: primaryColor, borderColor: primaryColor }]}
-                          onPress={seleccionarModoAgregarIndividual}
-                        >
-                          <Ionicons name="search-outline" size={20} color="#fff" />
-                          <ThemedText style={{ color: '#fff', fontWeight: '700', fontSize: 16 }}>Individual</ThemedText>
-                        </TouchableOpacity>
-                      </>
-                    );
-                  })()
-                ) : (
-                  (() => {
-                    const yaTodos = perfilYaDefinidoParaTodos();
-                    const faltaEmoAlguno = faltaEmoParaPerfilTodos();
-                    const disabledPorPerfil = yaTodos || faltaEmoAlguno;
-                    const mensajeRojo = faltaEmoAlguno
-                      ? 'Los pacientes pendientes de enlace al catálogo deben tener tipo EMO en la lista antes de usar «Por perfil».'
-                      : yaTodos
-                        ? 'Todos los pacientes ya están enlazados al catálogo.'
-                        : null;
-                    return (
-                      <>
-                        {mensajeRojo ? (
-                          <ThemedText style={styles.modalAyudaRoja}>{mensajeRojo}</ThemedText>
-                        ) : null}
-                        <TouchableOpacity
-                          style={[
-                            styles.modalBtnOkWide,
-                            { backgroundColor: primaryColor + '10', borderColor: primaryColor + '40', marginBottom: 14 },
-                            disabledPorPerfil && styles.modalBtnDisabled,
-                          ]}
-                          disabled={disabledPorPerfil}
-                          onPress={seleccionarModoAgregarPorPerfil}
-                        >
-                          <Ionicons name="layers-outline" size={20} color={disabledPorPerfil ? '#9ca3af' : primaryColor} />
-                          <ThemedText style={{ color: disabledPorPerfil ? '#9ca3af' : primaryColor, fontWeight: '700', fontSize: 16 }}>
-                            Por perfil (a los sin perfil)
-                          </ThemedText>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[styles.modalBtnOkWide, { backgroundColor: primaryColor, borderColor: primaryColor }]}
-                          onPress={seleccionarModoAgregarIndividual}
-                        >
-                          <Ionicons name="search-outline" size={20} color="#fff" />
-                          <ThemedText style={{ color: '#fff', fontWeight: '700', fontSize: 16 }}>Individual</ThemedText>
-                        </TouchableOpacity>
-                      </>
-                    );
-                  })()
-                )}
-              </>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
-
       {/* Modal: ingresar perfil EMO para agregar exámenes */}
       <Modal
         visible={modalAgregarPorPerfil !== null}
@@ -3333,38 +4498,81 @@ export default function EditarPedidoScreen() {
         transparent
         onRequestClose={cerrarModalPerfilEmo}
       >
-        <Pressable style={styles.modalOverlayCentered} onPress={cerrarModalPerfilEmo}>
+        <View style={styles.modalBackdropPremium}>
           <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={cerrarModalPerfilEmo}
+            accessibilityLabel="Cerrar"
+            accessibilityRole="button"
+          />
+          <View
             style={[
-              styles.modalContent,
-              styles.modalContentCentered,
-              isDesktop && styles.modalContentCenteredDesktop,
+              styles.modalSheetPremium,
               {
-                borderColor: primaryColor + '25',
-                backgroundColor: '#fff',
-                ...(Platform.OS === 'android' ? { elevation: 8 } : {}),
-                shadowColor: '#000',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.15,
-                shadowRadius: 12,
+                borderColor: colorScheme === 'dark' ? 'rgba(148,163,184,0.28)' : 'rgba(148,163,184,0.35)',
+                backgroundColor: cardBackground,
+                maxWidth: isDesktop ? 520 : 440,
+                maxHeight: Math.min(640, Dimensions.get('window').height * 0.9),
+                ...(Platform.OS === 'ios'
+                  ? { shadowColor: '#0f172a', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.2, shadowRadius: 28 }
+                  : {}),
+                ...(Platform.OS === 'android' ? { elevation: 14 } : {}),
               },
             ]}
-            onPress={(e) => e.stopPropagation()}
+            pointerEvents="box-none"
           >
-            <ThemedText style={[styles.modalTitle, { color: primaryColor, textAlign: 'center', marginBottom: 14 }]}>
-              Perfil EMO
+            <View style={[styles.modalSheetAccent, { backgroundColor: primaryColor }]} />
+            <TouchableOpacity
+              style={styles.modalSheetCloseFab}
+              onPress={cerrarModalPerfilEmo}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityLabel="Cerrar"
+              disabled={resolviendoEmoPorPerfil}
+            >
+              <Ionicons name="close" size={22} color={mutedText} />
+            </TouchableOpacity>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator
+              nestedScrollEnabled={Platform.OS === 'android'}
+              contentContainerStyle={{ paddingHorizontal: 22, paddingTop: 18, paddingBottom: 24 }}
+            >
+            <ThemedText style={[styles.modalSheetTitle, { color: primaryColor }]}>
+              Asignar perfil del catálogo
             </ThemedText>
+            {modalAgregarPorPerfil?.scope === 'empleado' && empleadosPendientes[modalAgregarPorPerfil.index] ? (
+              <ThemedText style={styles.modalSheetSubtitleCenter}>
+                {empleadosPendientes[modalAgregarPorPerfil.index].nombre_completo?.trim() ||
+                  `DNI ${empleadosPendientes[modalAgregarPorPerfil.index].dni}`}
+              </ThemedText>
+            ) : modalAgregarPorPerfil?.scope === 'todos' ? (
+              <ThemedText style={styles.modalSheetSubtitleCenter}>
+                Se aplica a todos los pacientes con tipo EMO en la lista; si alguno ya tenía este mismo perfil y tipo, no se duplica.
+              </ThemedText>
+            ) : null}
 
             <TextInput
-              style={styles.emoPerfilInput}
-              placeholder="Nombre exacto del perfil EMO"
+              style={[styles.emoPerfilInput, { backgroundColor: colorScheme === 'dark' ? '#1e293b' : '#f8fafc', color: textColor }]}
+              placeholder="Nombre del perfil (o use «Buscar en catálogo»)"
               placeholderTextColor="#94a3b8"
               value={perfilDraft}
-              onChangeText={setPerfilDraft}
+              onChangeText={onPerfilDraftChange}
               autoCapitalize="none"
               autoCorrect={false}
               editable={!resolviendoEmoPorPerfil}
             />
+
+            <TouchableOpacity
+              style={[styles.btnBuscarCatalogoPerfil, { borderColor: primaryColor + '50', backgroundColor: primaryColor + '0D' }]}
+              onPress={() => setPerfilPickerVisible(true)}
+              disabled={resolviendoEmoPorPerfil}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="library-outline" size={16} color={primaryColor} />
+              <ThemedText style={[styles.btnBuscarCatalogoPerfilText, { color: primaryColor }]}>
+                Buscar en el catálogo
+              </ThemedText>
+            </TouchableOpacity>
 
             {perfilDraft.trim().length > 0 && perfilDraft.trim().length < 2 ? (
               <ThemedText style={styles.emoPerfilFeedbackHint}>
@@ -3379,7 +4587,10 @@ export default function EditarPedidoScreen() {
               </View>
             ) : null}
 
-            {perfilDraft.trim().length >= 2 && !perfilModalBuscando && perfilModalSugerencias.length === 0 ? (
+            {perfilDraft.trim().length >= 2 &&
+            !perfilModalBuscando &&
+            perfilModalSugerencias.length === 0 &&
+            !perfilPickActivo ? (
               <ThemedText style={styles.emoPerfilFeedbackError}>
                 No existe ningún perfil que coincida con «{perfilDraft.trim()}». Revise el nombre o créelo en
                 administración (Perfiles EMO).
@@ -3399,7 +4610,19 @@ export default function EditarPedidoScreen() {
                     <TouchableOpacity
                       key={p.id}
                       style={[styles.emoPerfilSugerenciaChip, { borderColor: primaryColor + '40' }]}
-                      onPress={() => setPerfilDraft(p.nombre)}
+                      onPress={() => {
+                        setPerfilDraft(p.nombre);
+                        if (modalAgregarPorPerfil?.scope === 'empleado') {
+                          const tipo = empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo;
+                          if (tipo) {
+                            setPerfilCatalogoPick({ perfil_id: p.id, nombre: p.nombre, tipo_emo: tipo });
+                          } else {
+                            setPerfilCatalogoPick(null);
+                          }
+                        } else {
+                          setPerfilCatalogoPick(null);
+                        }
+                      }}
                       activeOpacity={0.85}
                     >
                       <ThemedText style={[styles.emoPerfilSugerenciaChipText, { color: primaryColor }]} numberOfLines={2}>
@@ -3411,47 +4634,79 @@ export default function EditarPedidoScreen() {
               </View>
             ) : null}
 
-            {perfilModalNombreExacto ? (
-              <View style={[styles.emoPerfilOkBox, { borderColor: primaryColor + '35', backgroundColor: primaryColor + '0D' }]}>
-                <Ionicons name="checkmark-circle" size={20} color={primaryColor} />
+            {perfilPickActivo && !perfilModalNombreExacto ? (
+              <View style={[styles.emoPerfilOkBox, { borderColor: '#10b98155', backgroundColor: '#10b98112' }]}>
+                <Ionicons name="checkmark-circle" size={20} color="#059669" />
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <ThemedText style={[styles.emoPerfilFeedbackOk, { color: primaryColor }]}>
-                    Perfil «{perfilModalNombreExacto.nombre}» encontrado.
+                  <ThemedText style={[styles.emoPerfilFeedbackOk, { color: '#047857' }]}>
+                    Perfil «{perfilCatalogoPick?.nombre}» (catálogo). Pulse el botón inferior para cargar los exámenes.
                   </ThemedText>
-                  {modalAgregarPorPerfil?.scope === 'empleado' ? (
-                    empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo ? (
-                      <ThemedText style={styles.emoPerfilOkExamenes}>
-                        Exámenes definidos para {empleadosPendientes[modalAgregarPorPerfil.index].emo_tipo}:{' '}
-                        {perfilModalNombreExacto.examenes_por_tipo?.[
-                          empleadosPendientes[modalAgregarPorPerfil.index].emo_tipo!
-                        ]?.length ?? 0}{' '}
-                        (los que tengan precio en la sede se aplicarán al guardar).
-                      </ThemedText>
-                    ) : (
-                      <ThemedText style={[styles.emoPerfilOkExamenes, { color: '#b45309' }]}>
-                        Elija el tipo EMO del paciente en la lista de Ver pacientes para poder aplicar.
-                      </ThemedText>
-                    )
-                  ) : (
-                    <ThemedText style={styles.emoPerfilOkExamenes}>
-                      Se usará el tipo EMO de cada fila para tomar los exámenes de este perfil.
-                    </ThemedText>
-                  )}
                 </View>
               </View>
             ) : null}
 
+            {perfilModalNombreExacto ? (() => {
+              const disp = perfilCatalogoDisponibleParaTipoEmo;
+              const ok = disp === true;
+              const warn = disp === false;
+              const borderColor = ok ? '#10b98155' : warn ? '#f59e0b55' : primaryColor + '35';
+              const bgColor = ok
+                ? '#10b98112'
+                : warn
+                  ? colorScheme === 'dark'
+                    ? 'rgba(245, 158, 11, 0.14)'
+                    : '#fef3c7'
+                  : primaryColor + '0D';
+              const iconColor = ok ? '#059669' : warn ? '#d97706' : primaryColor;
+              const titleColor = ok ? '#047857' : warn ? '#b45309' : primaryColor;
+              const iconName = warn ? 'alert-circle' : 'checkmark-circle';
+              const empIdx = modalAgregarPorPerfil?.scope === 'empleado' ? modalAgregarPorPerfil.index : null;
+              const tipoPaciente =
+                empIdx != null ? empleadosPendientes[empIdx]?.emo_tipo : undefined;
+              return (
+                <View style={[styles.emoPerfilOkBox, { borderColor, backgroundColor: bgColor }]}>
+                  <Ionicons name={iconName} size={20} color={iconColor} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <ThemedText style={[styles.emoPerfilFeedbackOk, { color: titleColor }]}>
+                      Perfil «{perfilModalNombreExacto.nombre}» encontrado.
+                    </ThemedText>
+                    {modalAgregarPorPerfil?.scope === 'empleado' && !tipoPaciente ? (
+                      <ThemedText style={[styles.emoPerfilOkExamenes, { color: '#b45309' }]}>
+                        Elija el tipo EMO en la lista del paciente o al abrir «Buscar en catálogo» (tipo del perfil).
+                      </ThemedText>
+                    ) : null}
+                    {modalAgregarPorPerfil?.scope === 'empleado' && tipoPaciente && warn ? (
+                      <ThemedText style={[styles.emoPerfilOkExamenes, { color: '#b45309' }]}>
+                        Sin exámenes en catálogo para {tipoPaciente} en este perfil.
+                      </ThemedText>
+                    ) : null}
+                    {modalAgregarPorPerfil?.scope === 'todos' && warn ? (
+                      <ThemedText style={[styles.emoPerfilOkExamenes, { color: '#b45309' }]}>
+                        Este perfil no tiene exámenes asociados por tipo EMO en el catálogo.
+                      </ThemedText>
+                    ) : null}
+                  </View>
+                </View>
+              );
+            })() : null}
+
             <ThemedText style={styles.emoPerfilDesdeLista}>
               {modalAgregarPorPerfil?.scope === 'empleado'
-                ? `Tipo de EMO usado: ${empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo ?? '—'} (elija en la lista de Ver pacientes).`
-                : 'Se usará el tipo EMO de cada fila en la lista de Ver pacientes.'}
+                ? `Tipo EMO para resolver exámenes: ${
+                    empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo
+                      ? labelTipoEmo(empleadosPendientes[modalAgregarPorPerfil.index]!.emo_tipo!)
+                      : '—'
+                  }.`
+                : 'Cada fila debe tener tipo EMO en la lista; con eso se cargan los exámenes del perfil.'}
             </ThemedText>
 
             <TouchableOpacity
               style={[
                 styles.emoApplyBtn,
-                { backgroundColor: primaryColor },
-                (!puedeAplicarPerfilEMO || resolviendoEmoPorPerfil) && styles.emoApplyBtnDisabled,
+                {
+                  backgroundColor:
+                    puedeAplicarPerfilEMO && !resolviendoEmoPorPerfil ? primaryColor : '#94a3b8',
+                },
               ]}
               disabled={!puedeAplicarPerfilEMO || resolviendoEmoPorPerfil}
               onPress={aplicarPerfilEmoAPacientes}
@@ -3459,201 +4714,451 @@ export default function EditarPedidoScreen() {
             >
               {resolviendoEmoPorPerfil ? <ActivityIndicator size="small" color="#fff" /> : null}
               <ThemedText style={{ color: '#fff', fontWeight: '700', marginLeft: 8 }}>
-                {modalAgregarPorPerfil?.scope === 'empleado' ? 'Agregar al paciente' : 'Agregar a los sin perfil'}
+                {modalAgregarPorPerfil?.scope === 'empleado'
+                  ? 'Aplicar perfil y exámenes'
+                  : 'Aplicar a todos'}
               </ThemedText>
             </TouchableOpacity>
 
+            {(() => {
+              if (puedeAplicarPerfilEMO || resolviendoEmoPorPerfil) return null;
+              let msg = '';
+              if (perfilDraft.trim().length < 2) {
+                msg = 'Escriba al menos 2 caracteres o use «Buscar en el catálogo».';
+              } else if (perfilModalBuscando && !perfilPickActivo) {
+                msg = 'Espere a que termine la búsqueda…';
+              } else if (
+                modalAgregarPorPerfil?.scope === 'empleado' &&
+                !empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo
+              ) {
+                msg =
+                  'Seleccione el tipo EMO del paciente en la lista (o elija el perfil en el catálogo para sincronizarlo).';
+              } else if (!perfilPickActivo && perfilModalNombreExacto == null) {
+                msg = 'Elija un nombre de la lista o un perfil exacto del buscador.';
+              }
+              if (!msg) return null;
+              return (
+                <ThemedText style={[styles.emoPerfilFeedbackHint, { textAlign: 'center', marginTop: 8 }]}>{msg}</ThemedText>
+              );
+            })()}
+
             <TouchableOpacity
-              style={[styles.emoCancelBtn, { borderColor: primaryColor + '40' }]}
+              style={[styles.emoCancelBtn, { borderColor: primaryColor + '40', backgroundColor: colorScheme === 'dark' ? '#33415530' : '#f8fafc' }]}
               onPress={cerrarModalPerfilEmo}
               disabled={resolviendoEmoPorPerfil}
             >
               <ThemedText style={{ color: primaryColor, fontWeight: '700' }}>Cancelar</ThemedText>
             </TouchableOpacity>
-          </Pressable>
-        </Pressable>
+            </ScrollView>
+          </View>
+        </View>
       </Modal>
 
+      <PerfilExamenPicker
+        visible={perfilPickerVisible}
+        onClose={() => setPerfilPickerVisible(false)}
+        empresaId={empresaId ?? null}
+        sedeId={sedeId ?? null}
+        soloTab="PERFIL"
+        titulo="Seleccionar perfil EMO"
+        /**
+         * Al abrir desde un paciente con tipo EMO ya asignado, el picker queda fijo en ese tipo
+         * para que no se elija un perfil incompatible (p. ej. ANUAL para un paciente PREOC).
+         */
+        tipoEmoFijo={
+          modalAgregarPorPerfil?.scope === 'empleado'
+            ? (empleadosPendientes[modalAgregarPorPerfil.index]?.emo_tipo as EmoTipo | undefined)
+            : undefined
+        }
+        onSelect={(sel: PickerSelection) => {
+          if (sel.tipo_item === 'PERFIL') {
+            const pickedTipo = sel.tipo_emo as EmoTipo;
+            setPerfilCatalogoPick({
+              perfil_id: sel.perfil_id,
+              nombre: sel.nombre,
+              tipo_emo: pickedTipo,
+            });
+            setPerfilDraft(sel.nombre);
+            /**
+             * Sincroniza el tipo EMO de los pacientes:
+             *   - scope='empleado': el paciente toma el tipo del perfil elegido.
+             *   - scope='todos': los pacientes que aún no tengan tipo EMO heredan el del
+             *     perfil para que «Aplicar a todos» pueda resolver exámenes sin error.
+             */
+            setEmpleadosPendientes((prev) => {
+              if (modalAgregarPorPerfil?.scope === 'empleado') {
+                const ix = modalAgregarPorPerfil.index;
+                return prev.map((e, i) =>
+                  i === ix ? { ...e, emo_tipo: pickedTipo, emo_multiples_tipos_marcados: false } : e
+                );
+              }
+              if (modalAgregarPorPerfil?.scope === 'todos') {
+                return prev.map((e) =>
+                  e.emo_tipo ? e : { ...e, emo_tipo: pickedTipo, emo_multiples_tipos_marcados: false }
+                );
+              }
+              return prev;
+            });
+            /**
+             * Auto-aplicación: en el siguiente render (con el estado actualizado) un useEffect
+             * dispara `aplicarPerfilEmoAPacientes`, evitando que el usuario tenga que pulsar
+             * dos veces para confirmar (picker → "Aplicar a todos").
+             */
+            setAutoAplicarPerfilTick((n) => n + 1);
+          }
+          setPerfilPickerVisible(false);
+        }}
+      />
+
       <Modal visible={modalExamenParaIndex !== null} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlayCentered} onPress={cerrarModalExamen}>
-          <Pressable style={[styles.modalContent, styles.modalContentCentered, isDesktop && styles.modalContentCenteredDesktop, { borderColor: primaryColor + '25', backgroundColor: '#fff', ...(Platform.OS === 'android' ? { elevation: 8 } : {}), shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12 }]} onPress={(e) => e.stopPropagation()}>
-            <View style={[styles.modalHeaderBar, { backgroundColor: primaryColor + '12', borderBottomColor: primaryColor + '25' }]}>
-              <View style={styles.modalHeader}>
-                <View style={styles.modalTitleWrap}>
-                  <ThemedText style={[styles.modalTitle, { color: primaryColor, textAlign: 'center' }]}>
-                    Añadir examen a {modalExamenParaIndex !== null ? empleadosPendientes[modalExamenParaIndex]?.nombre_completo : ''}
+        <View style={styles.modalBackdropPremium}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={cerrarModalExamen}
+            accessibilityLabel="Cerrar"
+            accessibilityRole="button"
+          />
+          <View
+            style={[
+              styles.modalSheetPremium,
+              {
+                backgroundColor: cardBackground,
+                borderColor: colorScheme === 'dark' ? 'rgba(148,163,184,0.28)' : 'rgba(148,163,184,0.35)',
+                maxWidth: isDesktop ? 560 : 440,
+                height: Math.min(580, Dimensions.get('window').height * 0.88),
+                maxHeight: Math.min(580, Dimensions.get('window').height * 0.88),
+                ...(Platform.OS === 'ios'
+                  ? {
+                      shadowColor: '#0f172a',
+                      shadowOffset: { width: 0, height: 12 },
+                      shadowOpacity: 0.2,
+                      shadowRadius: 24,
+                    }
+                  : {}),
+                ...(Platform.OS === 'android' ? { elevation: 14 } : {}),
+              },
+            ]}
+            pointerEvents="box-none"
+          >
+            <View style={[styles.modalSheetAccent, { backgroundColor: primaryColor }]} />
+            <TouchableOpacity
+              style={styles.modalSheetCloseFab}
+              onPress={cerrarModalExamen}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityLabel="Cerrar"
+            >
+              <Ionicons name="close" size={22} color={mutedText} />
+            </TouchableOpacity>
+            <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 14 }}>
+              <ThemedText style={[styles.modalSheetTitle, { color: primaryColor }]} numberOfLines={2}>
+                Añadir examen a{' '}
+                {modalExamenParaIndex !== null ? empleadosPendientes[modalExamenParaIndex]?.nombre_completo : ''}
+              </ThemedText>
+              <ThemedText style={[styles.modalSheetSubtitleCenter, { color: mutedText }]}>
+                Busque por nombre o código. Pulse buscar o Intro.
+              </ThemedText>
+              {!sedeId ? (
+                <View style={[styles.modalMessage, { backgroundColor: primaryColor + '12', borderRadius: 14, marginTop: 4 }]}>
+                  <ThemedText style={[styles.modalMessageText, { color: primaryColor }]}>
+                    Seleccione empresa y sede en el paso 1.
                   </ThemedText>
                 </View>
-                <TouchableOpacity style={styles.modalCloseBtn} onPress={cerrarModalExamen} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                  <Ionicons name="close" size={24} color="#6b7280" />
-                </TouchableOpacity>
-              </View>
-            </View>
-            {!sedeId ? (
-              <View style={[styles.modalMessage, { backgroundColor: primaryColor + '10', borderRadius: 12, marginTop: 8 }]}>
-                <ThemedText style={[styles.modalMessageText, { color: primaryColor }]}>Seleccione empresa y sede en el paso 1.</ThemedText>
-              </View>
-            ) : cargandoModalBuscarExamen ? (
-              <View style={{ paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', gap: 14 }}>
-                <ActivityIndicator size="large" color={primaryColor} />
-                <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center' }}>
-                  Cargando catálogo de exámenes…
-                </ThemedText>
-              </View>
-            ) : (
-              <>
-                <View style={styles.searchRow}>
-                  <View style={[styles.searchContainer, { borderColor: primaryColor + '40', flex: 1 }]}>
-                    <TextInput
-                      style={styles.searchInput}
-                      value={queryBusqueda}
-                      onChangeText={handleQueryChange}
-                      blurOnSubmit={false}
-                      onSubmitEditing={() => {}}
-                    />
-                  </View>
-                  <TouchableOpacity
-                    style={[styles.searchBtn, { backgroundColor: primaryColor }]}
-                    onPress={ejecutarBusqueda}
-                    disabled={loadingBusqueda || queryBusqueda.trim().length < 2}
-                  >
-                    {loadingBusqueda ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="search" size={22} color="#fff" />}
-                  </TouchableOpacity>
+              ) : cargandoModalBuscarExamen ? (
+                <View style={{ paddingVertical: 40, paddingHorizontal: 16, alignItems: 'center', gap: 14, flex: 1, justifyContent: 'center' }}>
+                  <ActivityIndicator size="large" color={primaryColor} />
+                  <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center', color: mutedText }}>
+                    Cargando catálogo de exámenes…
+                  </ThemedText>
                 </View>
-                <ScrollView style={[styles.modalExamenesScroll, isDesktop && styles.modalExamenesScrollDesktop]}>
-                  {resultadosBusqueda.map((examen) => (
-                    <TouchableOpacity
-                      key={examen.examen_id}
-                      style={[styles.examenRow, { borderColor: primaryColor + '40' }]}
-                      onPress={() => seleccionarExamenParaEmpleado(examen)}
+              ) : (
+                <>
+                  <View style={styles.searchRow}>
+                    <View
+                      style={[
+                        styles.searchContainer,
+                        {
+                          borderColor: colorScheme === 'dark' ? 'rgba(148,163,184,0.35)' : '#e2e8f0',
+                          flex: 1,
+                          backgroundColor: colorScheme === 'dark' ? '#1e293b' : '#f8fafc',
+                        },
+                      ]}
                     >
-                      <View style={styles.examenInfo}>
-                        <ThemedText style={styles.examenNombre}>{examen.nombre_examen}</ThemedText>
-                        <ThemedText style={styles.examenMeta}>{(examen.examen_principal || '')} • S/ {Number(examen.precio).toFixed(2)}</ThemedText>
-                      </View>
-                      <Ionicons name="add-circle-outline" size={24} color={primaryColor} />
-                    </TouchableOpacity>
-                  ))}
-                  {resultadosBusqueda.length === 0 && !loadingBusqueda && (
-                    <View style={styles.emptySearchBox}>
-                      <Ionicons name="search-outline" size={32} color="#94a3b8" style={{ marginBottom: 10 }} />
-                      <ThemedText style={styles.emptySearchText}>
-                        {busquedaRealizada && queryBusqueda.trim().length >= 2
-                          ? 'No se encontraron exámenes. Intente con otro término.'
-                          : 'Escribe al menos 2 letras y presiona el ícono de buscar.'}
-                      </ThemedText>
+                      <Ionicons name="search-outline" size={20} color={primaryColor} style={{ marginRight: 8 }} />
+                      <TextInput
+                        style={[styles.searchInput, { color: textColor }]}
+                        value={queryBusqueda}
+                        onChangeText={handleQueryChange}
+                        placeholder="Ej. hemograma, audiometría…"
+                        placeholderTextColor={mutedText}
+                        blurOnSubmit={false}
+                        returnKeyType="search"
+                        onSubmitEditing={() => ejecutarBusqueda()}
+                      />
                     </View>
-                  )}
-                </ScrollView>
-              </>
-            )}
-          </Pressable>
-        </Pressable>
+                    <TouchableOpacity
+                      style={[styles.searchBtn, { backgroundColor: primaryColor, borderRadius: 14 }]}
+                      onPress={ejecutarBusqueda}
+                      disabled={loadingBusqueda || queryBusqueda.trim().length < 2}
+                    >
+                      {loadingBusqueda ? (
+                        <ActivityIndicator size="small" color="#fff" />
+                      ) : (
+                        <Ionicons name="search" size={22} color="#fff" />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView
+                    style={{ flex: 1, minHeight: 120 }}
+                    contentContainerStyle={{ paddingBottom: 12 }}
+                    showsVerticalScrollIndicator
+                  >
+                    {resultadosBusqueda.map((examen) => (
+                      <TouchableOpacity
+                        key={examen.examen_id}
+                        style={[
+                          styles.examenRow,
+                          {
+                            borderColor: colorScheme === 'dark' ? 'rgba(51,65,85,0.65)' : '#e2e8f0',
+                            backgroundColor: colorScheme === 'dark' ? '#0f172a55' : '#fff',
+                          },
+                        ]}
+                        onPress={() => seleccionarExamenParaEmpleado(examen)}
+                        activeOpacity={0.72}
+                      >
+                        <View style={[styles.examenRowIconWrap, { backgroundColor: primaryColor + '14' }]}>
+                          <Ionicons name="flask-outline" size={22} color={primaryColor} />
+                        </View>
+                        <View style={styles.examenInfo}>
+                          <ThemedText style={styles.examenNombre}>{examen.nombre_examen}</ThemedText>
+                          <ThemedText style={[styles.examenMeta, { color: mutedText }]}>
+                            {(examen.examen_principal || '')} • S/ {Number(examen.precio).toFixed(2)}
+                          </ThemedText>
+                        </View>
+                        <Ionicons name="chevron-forward-circle" size={28} color={primaryColor} />
+                      </TouchableOpacity>
+                    ))}
+                    {resultadosBusqueda.length === 0 && !loadingBusqueda && (
+                      <View style={styles.emptySearchBox}>
+                        <Ionicons name="search-outline" size={36} color={mutedText} style={{ marginBottom: 12 }} />
+                        <ThemedText style={[styles.emptySearchText, { color: mutedText }]}>
+                          {busquedaRealizada && queryBusqueda.trim().length >= 2
+                            ? 'No se encontraron exámenes. Intente con otro término.'
+                            : 'Escriba al menos 2 letras y pulse el botón de buscar.'}
+                        </ThemedText>
+                      </View>
+                    )}
+                  </ScrollView>
+                </>
+              )}
+            </View>
+          </View>
+        </View>
       </Modal>
 
       <Modal visible={modalExamenATodos} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlayCentered} onPress={cerrarModalExamenATodos}>
-          <Pressable style={[styles.modalContent, styles.modalContentCentered, isDesktop && styles.modalContentCenteredDesktop, { borderColor: primaryColor + '25', backgroundColor: '#fff', ...(Platform.OS === 'android' ? { elevation: 8 } : {}), shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12 }]} onPress={(e) => e.stopPropagation()}>
-            <View style={[styles.modalHeaderBar, { backgroundColor: primaryColor + '12', borderBottomColor: primaryColor + '25' }]}>
-              <View style={styles.modalHeader}>
-                <View style={styles.modalTitleWrap}>
-                  <ThemedText style={[styles.modalTitle, { color: primaryColor, textAlign: 'center' }]}>Añadir examen a todos los empleados</ThemedText>
+        <View style={styles.modalBackdropPremium}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={cerrarModalExamenATodos}
+            accessibilityLabel="Cerrar"
+            accessibilityRole="button"
+          />
+          <View
+            style={[
+              styles.modalSheetPremium,
+              {
+                backgroundColor: cardBackground,
+                borderColor: colorScheme === 'dark' ? 'rgba(148,163,184,0.28)' : 'rgba(148,163,184,0.35)',
+                maxWidth: isDesktop ? 560 : 440,
+                height: Math.min(580, Dimensions.get('window').height * 0.88),
+                maxHeight: Math.min(580, Dimensions.get('window').height * 0.88),
+                ...(Platform.OS === 'ios'
+                  ? {
+                      shadowColor: '#0f172a',
+                      shadowOffset: { width: 0, height: 12 },
+                      shadowOpacity: 0.2,
+                      shadowRadius: 24,
+                    }
+                  : {}),
+                ...(Platform.OS === 'android' ? { elevation: 14 } : {}),
+              },
+            ]}
+            pointerEvents="box-none"
+          >
+            <View style={[styles.modalSheetAccent, { backgroundColor: primaryColor }]} />
+            <TouchableOpacity
+              style={styles.modalSheetCloseFab}
+              onPress={cerrarModalExamenATodos}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityLabel="Cerrar"
+            >
+              <Ionicons name="close" size={22} color={mutedText} />
+            </TouchableOpacity>
+            <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 14 }}>
+              <ThemedText style={[styles.modalSheetTitle, { color: primaryColor }]} numberOfLines={2}>
+                Añadir examen a todos los pacientes
+              </ThemedText>
+              <ThemedText style={[styles.modalSheetSubtitleCenter, { color: mutedText }]}>
+                Busque por nombre o código. El examen se añadirá a todos los pacientes del pedido.
+              </ThemedText>
+              {!sedeId ? (
+                <View style={[styles.modalMessage, { backgroundColor: primaryColor + '12', borderRadius: 14, marginTop: 4 }]}>
+                  <ThemedText style={[styles.modalMessageText, { color: primaryColor }]}>
+                    Seleccione empresa y sede en el paso 1.
+                  </ThemedText>
                 </View>
-                <TouchableOpacity style={styles.modalCloseBtn} onPress={cerrarModalExamenATodos} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                  <Ionicons name="close" size={24} color="#6b7280" />
-                </TouchableOpacity>
-              </View>
-            </View>
-            {!sedeId ? (
-              <View style={[styles.modalMessage, { backgroundColor: primaryColor + '10', borderRadius: 12, marginTop: 8 }]}>
-                <ThemedText style={[styles.modalMessageText, { color: primaryColor }]}>Seleccione empresa y sede en el paso 1.</ThemedText>
-              </View>
-            ) : cargandoModalBuscarExamen ? (
-              <View style={{ paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', gap: 14 }}>
-                <ActivityIndicator size="large" color={primaryColor} />
-                <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center' }}>
-                  Cargando catálogo de exámenes…
-                </ThemedText>
-              </View>
-            ) : (
-              <>
-                <View style={styles.searchRow}>
-                  <View style={[styles.searchContainer, { borderColor: primaryColor + '40', flex: 1 }]}>
-                    <TextInput
-                      style={styles.searchInput}
-                      value={queryBusqueda}
-                      onChangeText={handleQueryChange}
-                      blurOnSubmit={false}
-                      onSubmitEditing={() => {}}
-                    />
-                  </View>
-                  <TouchableOpacity
-                    style={[styles.searchBtn, { backgroundColor: primaryColor }]}
-                    onPress={ejecutarBusqueda}
-                    disabled={loadingBusqueda || queryBusqueda.trim().length < 2}
-                  >
-                    {loadingBusqueda ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="search" size={22} color="#fff" />}
-                  </TouchableOpacity>
+              ) : cargandoModalBuscarExamen ? (
+                <View style={{ paddingVertical: 40, paddingHorizontal: 16, alignItems: 'center', gap: 14, flex: 1, justifyContent: 'center' }}>
+                  <ActivityIndicator size="large" color={primaryColor} />
+                  <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center', color: mutedText }}>
+                    Cargando catálogo de exámenes…
+                  </ThemedText>
                 </View>
-                <ScrollView style={[styles.modalExamenesScroll, isDesktop && styles.modalExamenesScrollDesktop]}>
-                  {resultadosBusqueda.map((examen) => (
-                    <TouchableOpacity
-                      key={examen.examen_id}
-                      style={[styles.examenRow, { borderColor: primaryColor + '40' }]}
-                      onPress={() => seleccionarExamenParaTodos(examen)}
+              ) : (
+                <>
+                  <View style={styles.searchRow}>
+                    <View
+                      style={[
+                        styles.searchContainer,
+                        {
+                          borderColor: colorScheme === 'dark' ? 'rgba(148,163,184,0.35)' : '#e2e8f0',
+                          flex: 1,
+                          backgroundColor: colorScheme === 'dark' ? '#1e293b' : '#f8fafc',
+                        },
+                      ]}
                     >
-                      <View style={styles.examenInfo}>
-                        <ThemedText style={styles.examenNombre}>{examen.nombre_examen}</ThemedText>
-                        <ThemedText style={styles.examenMeta}>{(examen.examen_principal || '')} • S/ {Number(examen.precio).toFixed(2)}</ThemedText>
-                      </View>
-                      <Ionicons name="add-circle-outline" size={24} color={primaryColor} />
-                    </TouchableOpacity>
-                  ))}
-                  {resultadosBusqueda.length === 0 && !loadingBusqueda && (
-                    <View style={styles.emptySearchBox}>
-                      <Ionicons name="search-outline" size={32} color="#94a3b8" style={{ marginBottom: 10 }} />
-                      <ThemedText style={styles.emptySearchText}>
-                        {busquedaRealizada && queryBusqueda.trim().length >= 2
-                          ? 'No se encontraron exámenes. Intente con otro término.'
-                          : 'Escribe al menos 2 letras y presiona el ícono de buscar.'}
-                      </ThemedText>
+                      <Ionicons name="search-outline" size={20} color={primaryColor} style={{ marginRight: 8 }} />
+                      <TextInput
+                        style={[styles.searchInput, { color: textColor }]}
+                        value={queryBusqueda}
+                        onChangeText={handleQueryChange}
+                        placeholder="Ej. hemograma, audiometría…"
+                        placeholderTextColor={mutedText}
+                        blurOnSubmit={false}
+                        returnKeyType="search"
+                        onSubmitEditing={() => ejecutarBusqueda()}
+                      />
                     </View>
-                  )}
-                </ScrollView>
-              </>
-            )}
-          </Pressable>
-        </Pressable>
+                    <TouchableOpacity
+                      style={[styles.searchBtn, { backgroundColor: primaryColor, borderRadius: 14 }]}
+                      onPress={ejecutarBusqueda}
+                      disabled={loadingBusqueda || queryBusqueda.trim().length < 2}
+                    >
+                      {loadingBusqueda ? (
+                        <ActivityIndicator size="small" color="#fff" />
+                      ) : (
+                        <Ionicons name="search" size={22} color="#fff" />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView
+                    style={{ flex: 1, minHeight: 120 }}
+                    contentContainerStyle={{ paddingBottom: 12 }}
+                    showsVerticalScrollIndicator
+                  >
+                    {resultadosBusqueda.map((examen) => (
+                      <TouchableOpacity
+                        key={examen.examen_id}
+                        style={[
+                          styles.examenRow,
+                          {
+                            borderColor: colorScheme === 'dark' ? 'rgba(51,65,85,0.65)' : '#e2e8f0',
+                            backgroundColor: colorScheme === 'dark' ? '#0f172a55' : '#fff',
+                          },
+                        ]}
+                        onPress={() => seleccionarExamenParaTodos(examen)}
+                        activeOpacity={0.72}
+                      >
+                        <View style={[styles.examenRowIconWrap, { backgroundColor: primaryColor + '14' }]}>
+                          <Ionicons name="people-outline" size={22} color={primaryColor} />
+                        </View>
+                        <View style={styles.examenInfo}>
+                          <ThemedText style={styles.examenNombre}>{examen.nombre_examen}</ThemedText>
+                          <ThemedText style={[styles.examenMeta, { color: mutedText }]}>
+                            {(examen.examen_principal || '')} • S/ {Number(examen.precio).toFixed(2)}
+                          </ThemedText>
+                        </View>
+                        <Ionicons name="chevron-forward-circle" size={28} color={primaryColor} />
+                      </TouchableOpacity>
+                    ))}
+                    {resultadosBusqueda.length === 0 && !loadingBusqueda && (
+                      <View style={styles.emptySearchBox}>
+                        <Ionicons name="search-outline" size={36} color={mutedText} style={{ marginBottom: 12 }} />
+                        <ThemedText style={[styles.emptySearchText, { color: mutedText }]}>
+                          {busquedaRealizada && queryBusqueda.trim().length >= 2
+                            ? 'No se encontraron exámenes. Intente con otro término.'
+                            : 'Escriba al menos 2 letras y pulse el botón de buscar.'}
+                        </ThemedText>
+                      </View>
+                    )}
+                  </ScrollView>
+                </>
+              )}
+            </View>
+          </View>
+        </View>
       </Modal>
 
       {/* Modal: detalle de exámenes del empleado */}
       <Modal visible={modalExamenesEmpleadoIndex !== null} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlayCentered} onPress={cerrarModalExamenesEmpleado}>
-          <Pressable style={[styles.modalContent, styles.modalContentCentered, isDesktop && styles.modalContentCenteredDesktop, { borderColor: primaryColor + '25', backgroundColor: '#fff', ...(Platform.OS === 'android' ? { elevation: 8 } : {}), shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12 }]} onPress={(e) => e.stopPropagation()}>
+        <View style={styles.modalBackdropPremium}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={cerrarModalExamenesEmpleado}
+            accessibilityLabel="Cerrar"
+            accessibilityRole="button"
+          />
+          <View
+            style={[
+              styles.modalSheetPremium,
+              {
+                backgroundColor: cardBackground,
+                borderColor: colorScheme === 'dark' ? 'rgba(148,163,184,0.28)' : 'rgba(148,163,184,0.35)',
+                maxWidth: isDesktop ? 560 : 440,
+                height: Math.min(560, Dimensions.get('window').height * 0.85),
+                maxHeight: Math.min(560, Dimensions.get('window').height * 0.85),
+                ...(Platform.OS === 'ios'
+                  ? {
+                      shadowColor: '#0f172a',
+                      shadowOffset: { width: 0, height: 12 },
+                      shadowOpacity: 0.2,
+                      shadowRadius: 24,
+                    }
+                  : {}),
+                ...(Platform.OS === 'android' ? { elevation: 14 } : {}),
+              },
+            ]}
+            pointerEvents="box-none"
+          >
+            <View style={[styles.modalSheetAccent, { backgroundColor: primaryColor }]} />
+            <TouchableOpacity
+              style={styles.modalSheetCloseFab}
+              onPress={cerrarModalExamenesEmpleado}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityLabel="Cerrar"
+            >
+              <Ionicons name="close" size={22} color={mutedText} />
+            </TouchableOpacity>
             {modalExamenesEmpleadoIndex !== null && (() => {
               const emp = empleadosPendientes[modalExamenesEmpleadoIndex];
               if (!emp) return null;
               return (
-                <>
-                  <View style={[styles.modalHeaderBar, { backgroundColor: primaryColor + '12', borderBottomColor: primaryColor + '25' }]}>
-                    <View style={styles.modalHeader}>
-                      <View style={styles.modalTitleWrap}>
-                        <ThemedText style={[styles.modalTitle, { color: primaryColor, textAlign: 'center' }]}>Exámenes de {emp.nombre_completo || 'Sin nombre'}</ThemedText>
-                      </View>
-                      <TouchableOpacity style={styles.modalCloseBtn} onPress={cerrarModalExamenesEmpleado} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                        <Ionicons name="close" size={24} color="#6b7280" />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
+                <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 14 }}>
+                  <ThemedText style={[styles.modalSheetTitle, { color: primaryColor }]} numberOfLines={2}>
+                    Exámenes de {emp.nombre_completo || 'Sin nombre'}
+                  </ThemedText>
+                  <ThemedText style={[styles.modalSheetSubtitleCenter, { color: mutedText }]}>
+                    Lista asignada a este paciente. Puede quitar exámenes con la papelera.
+                  </ThemedText>
                   {cargandoModalListaExamenes ? (
-                    <View style={{ paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', gap: 14 }}>
+                    <View style={{ paddingVertical: 40, paddingHorizontal: 16, alignItems: 'center', gap: 14, flex: 1, justifyContent: 'center' }}>
                       <ActivityIndicator size="large" color={primaryColor} />
-                      <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center' }}>
+                      <ThemedText style={{ fontSize: 15, opacity: 0.88, textAlign: 'center', color: mutedText }}>
                         Cargando catálogo de exámenes…
                       </ThemedText>
                     </View>
                   ) : (
-                  <ScrollView style={[styles.modalExamenesScroll, isDesktop && styles.modalExamenesScrollDesktop]}>
+                  <ScrollView style={{ flex: 1, minHeight: 120 }} contentContainerStyle={{ paddingBottom: 12 }} showsVerticalScrollIndicator>
                     {(() => {
                       const nombresArchivo =
                         (emp as { nombres_examenes?: string[] }).nombres_examenes ?? [];
@@ -3663,7 +5168,8 @@ export default function EditarPedidoScreen() {
                       if (total === 0) {
                         return (
                           <View style={styles.emptySearchBox}>
-                            <ThemedText style={styles.emptySearchText}>
+                            <Ionicons name="document-text-outline" size={36} color={mutedText} style={{ marginBottom: 12 }} />
+                            <ThemedText style={[styles.emptySearchText, { color: mutedText }]}>
                               Sin exámenes asignados.
                             </ThemedText>
                           </View>
@@ -3677,8 +5183,17 @@ export default function EditarPedidoScreen() {
                           return (
                             <View
                               key={exId}
-                              style={[styles.examenRow, { borderColor: primaryColor + '40' }]}
+                              style={[
+                                styles.examenRow,
+                                {
+                                  borderColor: colorScheme === 'dark' ? 'rgba(51,65,85,0.65)' : '#e2e8f0',
+                                  backgroundColor: colorScheme === 'dark' ? '#0f172a55' : '#fff',
+                                },
+                              ]}
                             >
+                              <View style={[styles.examenRowIconWrap, { backgroundColor: primaryColor + '14' }]}>
+                                <Ionicons name="clipboard-outline" size={22} color={primaryColor} />
+                              </View>
                               <View style={styles.examenInfo}>
                                 <ThemedText style={styles.examenNombre}>
                                   {info?.nombre ?? `Examen ${exId}`}
@@ -3696,13 +5211,16 @@ export default function EditarPedidoScreen() {
                                       styles.badgeParaTodos,
                                       esParaTodos
                                         ? { backgroundColor: primaryColor + '25' }
-                                        : { backgroundColor: 'rgba(0,0,0,0.06)' },
+                                        : {
+                                            backgroundColor:
+                                              colorScheme === 'dark' ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.06)',
+                                          },
                                     ]}
                                   >
                                     <ThemedText
                                       style={[
                                         styles.badgeParaTodosText,
-                                        { color: esParaTodos ? primaryColor : '#666' },
+                                        { color: esParaTodos ? primaryColor : mutedText },
                                       ]}
                                     >
                                       {esParaTodos ? 'Para todos' : 'Solo para este'}
@@ -3711,13 +5229,13 @@ export default function EditarPedidoScreen() {
                                 </View>
                               </View>
                               <TouchableOpacity
-                                style={[styles.btnEmpleadoIcon, { borderColor: '#e74c3c' }]}
+                                style={[styles.btnEmpleadoIcon, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}
                                 onPress={() =>
                                   eliminarExamenDeEmpleado(modalExamenesEmpleadoIndex, exId)
                                 }
                                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                               >
-                                <Ionicons name="trash-outline" size={20} color="#e74c3c" />
+                                <Ionicons name="trash-outline" size={20} color="#dc2626" />
                               </TouchableOpacity>
                             </View>
                           );
@@ -3728,7 +5246,8 @@ export default function EditarPedidoScreen() {
                       // no se muestran como exámenes asignados; se considera que no tiene exámenes del catálogo.
                       return (
                         <View style={styles.emptySearchBox}>
-                          <ThemedText style={styles.emptySearchText}>
+                          <Ionicons name="alert-circle-outline" size={36} color={mutedText} style={{ marginBottom: 12 }} />
+                          <ThemedText style={[styles.emptySearchText, { color: mutedText }]}>
                             Sin exámenes asignados del catálogo. Revise “Exámenes no encontrados”.
                           </ThemedText>
                         </View>
@@ -3736,11 +5255,11 @@ export default function EditarPedidoScreen() {
                     })()}
                   </ScrollView>
                   )}
-                </>
+                </View>
               );
             })()}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {resolviendoExamenesArchivo && (
@@ -3874,6 +5393,183 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   pedidoEditHintText: { flex: 1, fontSize: 14, lineHeight: 21, opacity: 0.88 },
+
+  // ===== Wizard =====
+  wizardStripWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    marginBottom: 20,
+  },
+  wizardItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    flexShrink: 1,
+  },
+  wizardDot: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  wizardDotText: { fontSize: 14, fontWeight: '700' },
+  wizardItemLabels: { flexShrink: 1 },
+  wizardItemLabel: { fontSize: 13, fontWeight: '600', lineHeight: 16 },
+  wizardItemSub: { fontSize: 11, opacity: 0.55, marginTop: 1 },
+  wizardLine: {
+    flexGrow: 1,
+    minWidth: 16,
+    height: 2,
+    borderRadius: 1,
+    marginHorizontal: 4,
+    alignSelf: 'center',
+  },
+  wizardBody: { width: '100%' },
+  wizardNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 18,
+    marginBottom: 8,
+  },
+  wizardNavBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 14,
+    paddingHorizontal: 22,
+    borderRadius: 12,
+    minWidth: 140,
+    flex: 1,
+    maxWidth: 240,
+  },
+  wizardNavBtnGhost: {
+    backgroundColor: 'transparent',
+    borderWidth: 1.5,
+  },
+  wizardNavBtnDisabled: { opacity: 0.5 },
+  wizardNavBtnText: { fontSize: 15, fontWeight: '700' },
+  /** Navegación Anterior / Siguiente dentro del bloque del paso 3 (no duplicar con la barra global). */
+  wizardNavInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 0,
+    marginBottom: 0,
+  },
+
+  /** Paso 3 wizard: jerarquía visual (resumen → acción → navegación). */
+  paso3Subtitle: { marginBottom: 14 },
+  paso3Eyebrow: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+    marginBottom: 8,
+  },
+  paso3StatsWell: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+  },
+  paso3StatsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  paso3StatCard: {
+    flexGrow: 1,
+    flexBasis: '28%',
+    minWidth: 104,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  paso3StatValue: { fontSize: 20, fontWeight: '800', letterSpacing: -0.3 },
+  paso3StatLabel: { fontSize: 11, fontWeight: '700', textAlign: 'center', lineHeight: 14 },
+  paso3ActionBlock: { gap: 12, marginBottom: 4 },
+  paso3Callout: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  paso3CalloutText: { flex: 1, fontSize: 13, lineHeight: 19, fontWeight: '600' },
+  paso3NavFooter: {
+    marginTop: 18,
+    paddingTop: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  paso3NavFootnote: {
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
+    marginTop: 12,
+    paddingHorizontal: 6,
+  },
+  wizardHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 12,
+  },
+  wizardHintText: { flex: 1, fontSize: 13, fontWeight: '600' },
+
+  // ===== Stats grid (legacy name; paso 3 usa paso3Stats*) =====
+  statsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginVertical: 14,
+  },
+  statCard: {
+    flexGrow: 1,
+    minWidth: 110,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 4,
+  },
+  statValue: { fontSize: 20, fontWeight: '800' },
+  statLabel: { fontSize: 12, opacity: 0.7, fontWeight: '600' },
+
+  // ===== Resumen list (paso 4) =====
+  resumenList: { marginTop: 12, marginBottom: 4 },
+  resumenRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+  },
+  resumenLabel: { flex: 1, fontSize: 14, fontWeight: '600', opacity: 0.7 },
+  resumenValue: { fontSize: 14, fontWeight: '700', maxWidth: '55%', textAlign: 'right' },
+
   pedidoLayoutRow: { width: '100%' },
   pedidoLayoutRowDesktop: {
     flexDirection: 'row',
@@ -3894,7 +5590,7 @@ const styles = StyleSheet.create({
   pedidoFinalizarCard: { marginBottom: 0 },
   pedidoVerPacientesCta: { alignSelf: 'stretch', width: '100%', justifyContent: 'center' },
   empleadosListScroll: { maxHeight: 320 },
-  asignarEmpleadosScroll: { flexGrow: 1, marginTop: 4 },
+  asignarEmpleadosScroll: { flexGrow: 1, marginTop: 0, backgroundColor: 'transparent' },
   asignarEmpleadosScrollContent: { paddingBottom: 40, flexGrow: 1 },
   empleadosMasRow: {
     paddingVertical: 10,
@@ -3937,6 +5633,16 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     elevation: 4,
   },
+  /**
+   * Estado «dropdown EMO abierto»: la tarjeta deja de clipear el contenido (para que el
+   * panel flotante pueda dibujarse fuera de sus límites) y se eleva sobre las tarjetas
+   * siguientes para no quedar tapada visualmente.
+   */
+  empleadoCardAsignarFloating: {
+    overflow: 'visible',
+    zIndex: 50,
+    ...(Platform.OS === 'android' ? { elevation: 20 } : {}),
+  },
   asignarCardAccent: { height: 4, width: '100%' },
   asignarCardBody: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16 },
   empleadoRowTopAsignar: {
@@ -3960,13 +5666,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   asignarExamenPillText: { fontSize: 12, fontWeight: '700' },
-  asignarExamenPillMuted: {
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    backgroundColor: '#f1f5f9',
-  },
-  asignarExamenPillMutedText: { fontSize: 12, fontWeight: '600', color: '#64748b' },
   asignarAccionesGroup: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   btnEmpleadoIconAsignar: {
     width: 46,
@@ -3996,49 +5695,110 @@ const styles = StyleSheet.create({
   },
   badgeCountAsignarText: { fontSize: 10, fontWeight: '800', color: '#fff' },
   emoTipoRowPaciente: {
-    marginTop: 4,
+    marginTop: 14,
     paddingTop: 14,
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
+    gap: 8,
+  },
+  /**
+   * Cuando se abre el dropdown, esta fila se eleva sobre el contenido inferior dentro
+   * de la propia tarjeta (gracias a zIndex en web; en RN nativo elevation lo refuerza).
+   */
+  emoTipoRowPacienteOpen: {
+    zIndex: 50,
+    ...(Platform.OS === 'android' ? { elevation: 24 } : {}),
   },
   emoTipoRowPacienteLabel: { fontSize: 12, fontWeight: '700', marginBottom: 10, letterSpacing: 0.2 },
-  emoTipoRowPacienteChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  emoTipoChipPaciente: {
-    minHeight: 40,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    borderWidth: 1.5,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#fff',
+  /** Ancla del menú: position:'relative' permite que el panel se posicione absolutamente. */
+  emoTipoDropdownAnchor: {
+    position: 'relative',
+    zIndex: 50,
   },
+  emoTipoDropdownTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    gap: 10,
+  },
+  emoTipoDropdownTriggerText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  /**
+   * Panel posicionado de forma absoluta: flota inmediatamente debajo del trigger sin
+   * ocupar espacio en el flujo del layout. zIndex/elevation altos para superponerse
+   * a hermanos posteriores (tanto en web como en Android).
+   */
+  emoTipoDropdownPanel: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    marginTop: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    overflow: 'hidden',
+    zIndex: 100,
+    elevation: 16,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+  },
+  emoTipoDropdownOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  emoTipoDropdownOptionText: { fontSize: 14, fontWeight: '600', flex: 1 },
   emoTipoRowPacienteHint: { fontSize: 12, opacity: 0.68, marginTop: 10, lineHeight: 17 },
   asignarEmptyState: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 40,
-    paddingHorizontal: 28,
-    marginTop: 8,
-    borderRadius: 18,
+    paddingVertical: 32,
+    paddingHorizontal: 22,
+    marginTop: 6,
+    borderRadius: 12,
     borderWidth: 1,
+    alignSelf: 'stretch',
   },
   asignarEmptyIconWrap: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
+    width: 56,
+    height: 56,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 12,
+  },
+  asignarEmptyTitle: { fontSize: 16, fontWeight: '800', marginBottom: 6, textAlign: 'center', letterSpacing: -0.2 },
+  asignarEmptySubtitle: {
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
+    maxWidth: 320,
     marginBottom: 16,
   },
-  asignarEmptyTitle: { fontSize: 17, fontWeight: '700', marginBottom: 8, textAlign: 'center' },
-  asignarEmptySubtitle: {
-    fontSize: 14,
-    opacity: 0.68,
-    textAlign: 'center',
-    lineHeight: 21,
-    maxWidth: 300,
+  asignarEmptyCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    borderWidth: 1,
   },
+  asignarEmptyCtaText: { fontSize: 13, fontWeight: '700' },
   asignarBusquedaVacia: {
     borderWidth: 1,
     borderRadius: 16,
@@ -4126,7 +5886,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   badgeCountText: { fontSize: 10, fontWeight: '700', color: '#fff' },
-  asignarScreen: { flex: 1 },
+  /**
+   * Contenedor del cuerpo en «Ver pacientes»: `marginTop` deja ver el fondo de la página
+   * entre el header del shell (gradiente) y el bloque gris de la lista.
+   */
+  asignarScreen: { flex: 1, marginTop: 32 },
   asignarInner: {
     flex: 1,
   },
@@ -4155,7 +5919,7 @@ const styles = StyleSheet.create({
   asignarHeaderTitles: { flex: 1, minWidth: 0 },
   asignarTitleMain: { fontSize: 22, fontWeight: '800', letterSpacing: -0.35 },
   asignarTitleSub: { fontSize: 13, opacity: 0.62, marginTop: 4, lineHeight: 18 },
-  asignarBody: { flex: 1, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 32 },
+  asignarBody: { flex: 1, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 32 },
   asignarHintCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -4167,19 +5931,282 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   asignarHintCardText: { flex: 1, fontSize: 13, lineHeight: 20, opacity: 0.88 },
-  asignarToolbarPanel: {
-    padding: 14,
-    borderRadius: 18,
-    borderWidth: 1,
-    marginBottom: 18,
+
+  /** Cabecera de la lista: ocupa el ancho útil dentro del cuerpo (sin negativos que se recorten en web). */
+  vpListHeaderRoot: {
+    alignSelf: 'stretch',
+    paddingTop: 0,
+    paddingBottom: 4,
   },
-  asignarToolbarPanelLight: {
+
+  // ===== Ver pacientes: tarjeta única (cabecera + tiles + búsqueda + acciones) =====
+  vpMainSheet: {
+    alignSelf: 'stretch',
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: 'hidden',
+    marginBottom: 14,
+  },
+  vpMainSheetLight: {
     shadowColor: '#0f172a',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 14,
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
     elevation: 2,
   },
+  /** Cabecera de la hoja (eyebrow + título). */
+  vpSheetHeader: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 12,
+  },
+  vpSheetEyebrow: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  vpSheetTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
+  /** Tiles individuales con icono en círculo + valor grande + etiqueta. */
+  vpStatsTilesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingBottom: 14,
+  },
+  vpStatTile: {
+    flexGrow: 1,
+    flexBasis: 110,
+    minWidth: 110,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 4,
+  },
+  vpStatTileIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  vpStatTileValue: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4 },
+  vpStatTileLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  vpSheetToolbar: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 14,
+    gap: 10,
+  },
+
+  vpBannerExito: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  vpBannerExitoText: { flex: 1, fontSize: 14, lineHeight: 20, color: '#065f46', fontWeight: '600' },
+
+  // ===== Ver pacientes: toolbar =====
+  vpMassActionsRow: {
+    flexDirection: 'column',
+    gap: 8,
+    marginTop: 4,
+  },
+  vpMassActionsRowDesktop: { flexDirection: 'row' },
+  vpMassActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    flex: 1,
+  },
+  vpMassActionBtnText: { fontSize: 14, fontWeight: '700' },
+
+  /** Barra fija inferior en «Ver pacientes» (TuSaludScreenShell footer). */
+  vpFooterBar: {
+    width: '100%',
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  vpFooterPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: 14,
+  },
+  vpFooterPrimaryBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  vpFooterHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
+    marginTop: 10,
+    paddingHorizontal: 8,
+    opacity: 0.88,
+  },
+
+  // ===== Ver pacientes: card =====
+  vpCardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  vpAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vpAvatarText: { fontSize: 16, fontWeight: '800', letterSpacing: 0.3 },
+  vpCardMainInfo: { flex: 1, minWidth: 0 },
+  vpDniChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(100, 116, 139, 0.10)',
+  },
+  vpEmoBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  vpEmoBadgeText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
+  vpEmoBadgeMissing: {
+    borderColor: '#f5970040',
+    backgroundColor: '#f5970012',
+    borderWidth: 1,
+  },
+  vpPrecioPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  vpPrecioPillText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.2 },
+  vpRemoveBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vpPerfilRow: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    gap: 8,
+  },
+  vpPerfilHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  vpPerfilLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 0.3 },
+  vpPerfilAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  vpPerfilAddBtnText: { fontSize: 11, fontWeight: '700' },
+  vpPerfilEmptyHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontStyle: 'italic',
+    opacity: 0.75,
+  },
+  vpPerfilChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    width: '100%',
+  },
+  vpPerfilChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignSelf: 'flex-start',
+    flexShrink: 1,
+    maxWidth: '100%',
+  },
+  vpPerfilChipText: { fontSize: 13, fontWeight: '700' },
+  vpExamenesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  vpExamenesTituloToggle: {
+    flex: 1,
+    minWidth: 140,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 2,
+    paddingRight: 4,
+  },
+  vpExamenesActions: {
+    flexDirection: 'row',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  vpExamenActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  vpExamenActionBtnText: { fontSize: 12, fontWeight: '700' },
+
   asignarToolbar: { width: '100%', gap: 12 },
   asignarToolbarDesktop: {
     flexDirection: 'row',
@@ -4190,9 +6217,9 @@ const styles = StyleSheet.create({
   asignarSearchRowDesktop: { flex: 1, marginBottom: 0, minWidth: 220 },
   asignarSearchRowInPanel: { marginBottom: 0 },
   asignarSearchContainer: {
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 8,
   },
   asignarSearchInput: {
     flex: 1,
@@ -4720,18 +6747,23 @@ const styles = StyleSheet.create({
   examenRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 18,
-    paddingHorizontal: 18,
-    borderRadius: 12,
+    gap: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#e8e8e8',
-    marginBottom: 12,
-    backgroundColor: '#fafafa',
+    marginBottom: 10,
+  },
+  examenRowIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   examenInfo: { flex: 1, minWidth: 0 },
-  examenNombre: { fontSize: 15, fontWeight: '600', marginBottom: 4 },
-  examenMeta: { fontSize: 13, opacity: 0.75 },
+  examenNombre: { fontSize: 15, fontWeight: '700', marginBottom: 4, letterSpacing: -0.2 },
+  examenMeta: { fontSize: 13, fontWeight: '500' },
   checkbox: {
     width: 24,
     height: 24,
@@ -4798,6 +6830,57 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 20,
+  },
+  /** Fondo modal (tocar fuera cierra sin interferir con botones internos). */
+  modalBackdropPremium: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingVertical: 24,
+  },
+  modalSheetPremium: {
+    width: '100%',
+    borderRadius: 22,
+    overflow: 'hidden',
+    borderWidth: 1,
+  },
+  modalSheetAccent: {
+    height: 4,
+    width: '100%',
+  },
+  modalSheetCloseFab: {
+    position: 'absolute',
+    right: 10,
+    top: 10,
+    zIndex: 4,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSheetTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  modalSheetSubtitle: {
+    fontSize: 15,
+    opacity: 0.82,
+    lineHeight: 22,
+    marginBottom: 18,
+    textAlign: 'left',
+  },
+  modalSheetSubtitleCenter: {
+    fontSize: 14,
+    opacity: 0.82,
+    lineHeight: 21,
+    marginBottom: 16,
+    textAlign: 'center',
   },
   confirmSalirOverlay: {
     flex: 1,
@@ -5068,6 +7151,18 @@ const styles = StyleSheet.create({
     color: '#1e293b',
     fontSize: 16,
   },
+  btnBuscarCatalogoPerfil: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderRadius: 10,
+    marginBottom: 12,
+  },
+  btnBuscarCatalogoPerfilText: { fontSize: 13, fontWeight: '600' },
   emoPerfilFeedbackRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5125,14 +7220,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   emoApplyBtn: {
-    borderRadius: 12,
-    paddingVertical: 15,
+    marginTop: 6,
+    borderRadius: 14,
+    paddingVertical: 16,
     paddingHorizontal: 18,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emoApplyBtnDisabled: { opacity: 0.6 },
   emoCancelBtn: {
     borderRadius: 12,
     paddingVertical: 15,

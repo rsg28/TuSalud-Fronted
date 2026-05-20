@@ -1,7 +1,37 @@
-import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo, ReactNode } from 'react';
 import { useVentas } from '@/hooks/useVentas';
 import type { ResultadoParseoEmpleados } from '@/utils/parseEmpleadosFile';
 import type { DiagnosticoImportacion } from '@/utils/diagnosticosImportacion';
+import type { ExcelSheetLog } from '@/components/ventas/VentasPedidos';
+import type { PdfPerfilTabla } from '@/services/api';
+import type { PerfilProtocoloPropuesto } from '@/lib/extraerPerfilesProtocoloCotizacion';
+
+/** Vista previa del archivo subido en Cotizaciones (Excel o PDF) antes de siguientes pasos. */
+export type CotizacionArchivoPreviewState =
+  | { kind: 'excel'; fileName: string; sheets: ExcelSheetLog[] }
+  | { kind: 'pdf'; fileName: string; numpages: number; tables: PdfPerfilTabla[] };
+
+/** Misma estructura que cotizaciones: vista previa tras subir archivo en Perfiles EMO. */
+export type EmoPerfilArchivoPreviewState = CotizacionArchivoPreviewState;
+
+/**
+ * Una línea de cotización en vista previa.
+ * Por defecto es EXAMEN; los campos PERFIL/EMO son opcionales para no romper
+ * los flujos existentes que construyen ítems sin esa info (p. ej. archivo cliente).
+ */
+export interface PreviewCotizacionItem {
+  examen_id: number;
+  nombre: string;
+  cantidad: number;
+  precio_base: number;
+  precio_final: number;
+  /** Modelo híbrido: si está presente y es 'PERFIL' la línea representa un perfil EMO. */
+  tipo_item?: 'PERFIL' | 'EXAMEN';
+  perfil_id?: number | null;
+  tipo_emo?: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null;
+  examen_nombre?: string | null;
+  perfil_nombre?: string | null;
+}
 
 type VentasContextType = ReturnType<typeof useVentas> & {
   pedidoIdParaCotizar: number | null;
@@ -27,9 +57,15 @@ type VentasContextType = ReturnType<typeof useVentas> & {
   /** Si el archivo importado contenía cotización y el usuario eligió agregarla al pedido */
   incluirCotizacionDelArchivo: boolean;
   setIncluirCotizacionDelArchivo: (v: boolean) => void;
-  /** Ítems de la cotización del archivo para la pantalla "Revisar cotización" (vista previa) */
-  previewCotizacionItems: Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }> | null;
-  setPreviewCotizacionItems: (v: Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }> | null) => void;
+  /**
+   * Ítems de la cotización para la pantalla "Revisar cotización" (vista previa).
+   *
+   * Modelo HÍBRIDO: cada línea puede ser EXAMEN suelto o PERFIL EMO.
+   * Para compatibilidad con flujos legacy (cliente / archivo importado) los campos
+   * de PERFIL son opcionales: si no vienen, se trata la línea como EXAMEN.
+   */
+  previewCotizacionItems: Array<PreviewCotizacionItem> | null;
+  setPreviewCotizacionItems: (v: Array<PreviewCotizacionItem> | null) => void;
   /** Exámenes del archivo que no se encontraron (para pantalla "Ver más") */
   examenesNoEncontrados: string[] | null;
   setExamenesNoEncontrados: (v: string[] | null) => void;
@@ -64,6 +100,37 @@ type VentasContextType = ReturnType<typeof useVentas> & {
   activarBloqueoValidarReniecImportacion: () => void;
   /** Al cargar un archivo nuevo en Revisar importación: apaga el bloqueo y el flag de aplicar RENIEC. */
   reiniciarReniecImportacionParaNuevoArchivo: () => void;
+  /** Tras subir archivo en la tab Cotizaciones (vendedor): datos parseados para pantalla de revisión. */
+  cotizacionArchivoPreview: CotizacionArchivoPreviewState | null;
+  setCotizacionArchivoPreview: (v: CotizacionArchivoPreviewState | null) => void;
+  /** Tras subir archivo en Perfiles EMO: datos parseados para pantalla de revisión. */
+  emoPerfilArchivoPreview: EmoPerfilArchivoPreviewState | null;
+  setEmoPerfilArchivoPreview: (v: EmoPerfilArchivoPreviewState | null) => void;
+  /**
+   * Perfiles detectados en import EMO (sin cotización). Se editan en revisar-perfiles-emo
+   * y se persisten en asignar-perfiles-emo.
+   */
+  emoPerfilPerfilesPropuestos: Array<PerfilProtocoloPropuesto> | null;
+  setEmoPerfilPerfilesPropuestos: (
+    v:
+      | Array<PerfilProtocoloPropuesto>
+      | null
+      | ((prev: Array<PerfilProtocoloPropuesto> | null) => Array<PerfilProtocoloPropuesto> | null)
+  ) => void;
+  /**
+   * Perfiles propuestos extraídos del Excel de protocolo (paso 1 del flujo cotización).
+   * Los precios se guardan a nivel examen (`examen.precio_propuesto`, default 0).
+   * Se consume en el paso de asignar empresa/pedido.
+   */
+  cotizacionPerfilesPropuestos: Array<PerfilProtocoloPropuesto> | null;
+  setCotizacionPerfilesPropuestos: (
+    v:
+      | Array<PerfilProtocoloPropuesto>
+      | null
+      | ((prev: Array<PerfilProtocoloPropuesto> | null) =>
+          | Array<PerfilProtocoloPropuesto>
+          | null)
+  ) => void;
 };
 
 const VentasContext = createContext<VentasContextType | undefined>(undefined);
@@ -83,7 +150,7 @@ export function VentasProvider({ children }: { children: ReactNode }) {
     useState<ResultadoParseoEmpleados | null>(null);
   const [incluirCotizacionDelArchivo, setIncluirCotizacionDelArchivo] = useState(false);
   const [previewCotizacionItems, setPreviewCotizacionItems] = useState<
-    Array<{ examen_id: number; nombre: string; cantidad: number; precio_base: number; precio_final: number }> | null
+    Array<PreviewCotizacionItem> | null
   >(null);
   const [examenesNoEncontrados, setExamenesNoEncontrados] = useState<string[] | null>(null);
   const [pedidosClienteListaVersion, setPedidosClienteListaVersion] = useState(0);
@@ -102,6 +169,15 @@ export function VentasProvider({ children }: { children: ReactNode }) {
     setValidarReniecAlAplicarImportacion(false);
   }, []);
 
+  const [cotizacionArchivoPreview, setCotizacionArchivoPreview] = useState<CotizacionArchivoPreviewState | null>(null);
+  const [emoPerfilArchivoPreview, setEmoPerfilArchivoPreview] = useState<EmoPerfilArchivoPreviewState | null>(null);
+  const [emoPerfilPerfilesPropuestos, setEmoPerfilPerfilesPropuestos] = useState<
+    Array<PerfilProtocoloPropuesto> | null
+  >(null);
+  const [cotizacionPerfilesPropuestos, setCotizacionPerfilesPropuestos] = useState<
+    Array<PerfilProtocoloPropuesto> | null
+  >(null);
+
   const agregarDiagnosticosImportacion = useCallback((items: DiagnosticoImportacion[]) => {
     if (items.length === 0) return;
     setDiagnosticosImportacion((prev) => [...prev, ...items]);
@@ -115,77 +191,119 @@ export function VentasProvider({ children }: { children: ReactNode }) {
     setPedidosClienteListaVersion((n) => n + 1);
   }, []);
 
-  const mostrarNotificacionAprobacion = (pedidoNumero: string) => {
+  const mostrarNotificacionAprobacion = useCallback((pedidoNumero: string) => {
     setNotificacionCotizacionAprobada({ pedidoNumero });
-  };
+  }, []);
 
-  const cerrarNotificacionAprobacion = () => {
+  const cerrarNotificacionAprobacion = useCallback(() => {
     setNotificacionCotizacionAprobada(null);
-  };
+  }, []);
 
-  const mostrarNotificacionFacturaCreada = () => {
+  const mostrarNotificacionFacturaCreada = useCallback(() => {
     setNotificacionFacturaCreada(true);
-  };
+  }, []);
 
-  const cerrarNotificacionFacturaCreada = () => {
+  const cerrarNotificacionFacturaCreada = useCallback(() => {
     setNotificacionFacturaCreada(false);
-  };
+  }, []);
 
-  const aprobarCotizacionClienteConNotif = (cotizacionId: number) => {
-    const cot = ventas.cotizaciones.find((c) => c.id === cotizacionId);
-    ventas.aprobarCotizacionCliente(cotizacionId);
-    if (cot) {
-      mostrarNotificacionAprobacion(cot.pedido_numero);
-    }
-  };
-
-  return (
-    <VentasContext.Provider
-      value={{
-        ...ventas,
-        aprobarCotizacionCliente: aprobarCotizacionClienteConNotif,
-        pedidoIdParaCotizar,
-        setPedidoIdParaCotizar,
-        pedidoIdParaFacturar,
-        setPedidoIdParaFacturar,
-        pedidoIdParaVer,
-        setPedidoIdParaVer,
-        cotizacionesFiltroDesdePedido,
-        setCotizacionesFiltroDesdePedido,
-        notificacionCotizacionAprobada,
-        mostrarNotificacionAprobacion,
-        cerrarNotificacionAprobacion,
-        notificacionFacturaCreada,
-        mostrarNotificacionFacturaCreada,
-        cerrarNotificacionFacturaCreada,
-        datosImportadosPendientes,
-        setDatosImportadosPendientes,
-        resultadoImportacionPendiente,
-        setResultadoImportacionPendiente,
-        incluirCotizacionDelArchivo,
-        setIncluirCotizacionDelArchivo,
-        previewCotizacionItems,
-        setPreviewCotizacionItems,
-        examenesNoEncontrados,
-        setExamenesNoEncontrados,
-        pedidosClienteListaVersion,
-        solicitarRefetchListaPedidosCliente,
-        diagnosticosImportacion,
-        setDiagnosticosImportacion,
-        agregarDiagnosticosImportacion,
-        limpiarDiagnosticosImportacion,
-        ignorarErroresImportacion,
-        setIgnorarErroresImportacion,
-        validarReniecAlAplicarImportacion,
-        setValidarReniecAlAplicarImportacion,
-        validarReniecImportacionBloqueado,
-        activarBloqueoValidarReniecImportacion,
-        reiniciarReniecImportacionParaNuevoArchivo,
-      }}
-    >
-      {children}
-    </VentasContext.Provider>
+  const aprobarCotizacionClienteConNotif = useCallback(
+    (cotizacionId: number) => {
+      const cot = ventas.cotizaciones.find((c) => c.id === cotizacionId);
+      ventas.aprobarCotizacionCliente(cotizacionId);
+      if (cot) {
+        mostrarNotificacionAprobacion(cot.pedido_numero);
+      }
+    },
+    [ventas, mostrarNotificacionAprobacion]
   );
+
+  const value = useMemo(
+    () => ({
+      ...ventas,
+      aprobarCotizacionCliente: aprobarCotizacionClienteConNotif,
+      pedidoIdParaCotizar,
+      setPedidoIdParaCotizar,
+      pedidoIdParaFacturar,
+      setPedidoIdParaFacturar,
+      pedidoIdParaVer,
+      setPedidoIdParaVer,
+      cotizacionesFiltroDesdePedido,
+      setCotizacionesFiltroDesdePedido,
+      notificacionCotizacionAprobada,
+      mostrarNotificacionAprobacion,
+      cerrarNotificacionAprobacion,
+      notificacionFacturaCreada,
+      mostrarNotificacionFacturaCreada,
+      cerrarNotificacionFacturaCreada,
+      datosImportadosPendientes,
+      setDatosImportadosPendientes,
+      resultadoImportacionPendiente,
+      setResultadoImportacionPendiente,
+      incluirCotizacionDelArchivo,
+      setIncluirCotizacionDelArchivo,
+      previewCotizacionItems,
+      setPreviewCotizacionItems,
+      examenesNoEncontrados,
+      setExamenesNoEncontrados,
+      pedidosClienteListaVersion,
+      solicitarRefetchListaPedidosCliente,
+      diagnosticosImportacion,
+      setDiagnosticosImportacion,
+      agregarDiagnosticosImportacion,
+      limpiarDiagnosticosImportacion,
+      ignorarErroresImportacion,
+      setIgnorarErroresImportacion,
+      validarReniecAlAplicarImportacion,
+      setValidarReniecAlAplicarImportacion,
+      validarReniecImportacionBloqueado,
+      activarBloqueoValidarReniecImportacion,
+      reiniciarReniecImportacionParaNuevoArchivo,
+      cotizacionArchivoPreview,
+      setCotizacionArchivoPreview,
+      emoPerfilArchivoPreview,
+      setEmoPerfilArchivoPreview,
+      emoPerfilPerfilesPropuestos,
+      setEmoPerfilPerfilesPropuestos,
+      cotizacionPerfilesPropuestos,
+      setCotizacionPerfilesPropuestos,
+    }),
+    [
+      ventas,
+      aprobarCotizacionClienteConNotif,
+      pedidoIdParaCotizar,
+      pedidoIdParaFacturar,
+      pedidoIdParaVer,
+      cotizacionesFiltroDesdePedido,
+      notificacionCotizacionAprobada,
+      mostrarNotificacionAprobacion,
+      cerrarNotificacionAprobacion,
+      notificacionFacturaCreada,
+      mostrarNotificacionFacturaCreada,
+      cerrarNotificacionFacturaCreada,
+      datosImportadosPendientes,
+      resultadoImportacionPendiente,
+      incluirCotizacionDelArchivo,
+      previewCotizacionItems,
+      examenesNoEncontrados,
+      pedidosClienteListaVersion,
+      diagnosticosImportacion,
+      ignorarErroresImportacion,
+      validarReniecAlAplicarImportacion,
+      validarReniecImportacionBloqueado,
+      cotizacionArchivoPreview,
+      emoPerfilArchivoPreview,
+      emoPerfilPerfilesPropuestos,
+      cotizacionPerfilesPropuestos,
+      agregarDiagnosticosImportacion,
+      limpiarDiagnosticosImportacion,
+      solicitarRefetchListaPedidosCliente,
+      activarBloqueoValidarReniecImportacion,
+      reiniciarReniecImportacionParaNuevoArchivo,
+    ]
+  );
+
+  return <VentasContext.Provider value={value}>{children}</VentasContext.Provider>;
 }
 
 export function useVentasContext() {

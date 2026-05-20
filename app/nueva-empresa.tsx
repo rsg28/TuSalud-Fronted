@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -12,13 +12,16 @@ import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import { useEmpresas } from '@/hooks/useEmpresas';
+import { useGruposEmpresariales, type GrupoEmpresarial } from '@/hooks/useGruposEmpresariales';
 import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 
 export default function NuevaEmpresaScreen() {
   const primaryColor = useThemeColor({}, 'primary');
   const cardBackground = useThemeColor({}, 'cardBackground');
   const inputSurface = useThemeColor({ light: '#ffffff' }, 'cardBackground');
+  const borderColor = useThemeColor({}, 'border');
   const { createEmpresa } = useEmpresas();
+  const { listarGrupos, crearGrupo } = useGruposEmpresariales();
 
   const [razon_social, setRazonSocial] = useState('');
   const [ruc, setRuc] = useState('');
@@ -26,6 +29,45 @@ export default function NuevaEmpresaScreen() {
   const [contacto, setContacto] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [grupos, setGrupos] = useState<GrupoEmpresarial[]>([]);
+  const [grupoSeleccionado, setGrupoSeleccionado] = useState<Set<number>>(new Set());
+  const [nuevoGrupoNombre, setNuevoGrupoNombre] = useState('');
+  const [creandoGrupo, setCreandoGrupo] = useState(false);
+
+  useEffect(() => {
+    listarGrupos()
+      .then(setGrupos)
+      .catch(() => setGrupos([]));
+  }, [listarGrupos]);
+
+  const toggleGrupo = useCallback((id: number) => {
+    setGrupoSeleccionado((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleCrearGrupoInline = useCallback(async () => {
+    const nombre = nuevoGrupoNombre.trim();
+    if (!nombre) return;
+    setCreandoGrupo(true);
+    try {
+      const grupo = await crearGrupo({ nombre });
+      setGrupos((prev) => [...prev, grupo].sort((a, b) => a.nombre.localeCompare(b.nombre)));
+      setGrupoSeleccionado((prev) => new Set(prev).add(grupo.id));
+      setNuevoGrupoNombre('');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'No se pudo crear el grupo';
+      if (typeof Alert !== 'undefined' && Alert.alert) {
+        Alert.alert('Error', msg);
+      }
+    } finally {
+      setCreandoGrupo(false);
+    }
+  }, [nuevoGrupoNombre, crearGrupo]);
 
   const handleCrear = useCallback(async () => {
     setErrorMsg(null);
@@ -51,7 +93,11 @@ export default function NuevaEmpresaScreen() {
         ruc: ruc.trim() || undefined,
         direccion: direccion.trim() || undefined,
         contacto: contacto.trim() || undefined,
-      });
+        // grupo_ids no está en el tipo Partial<Empresa>, pero el backend lo acepta.
+        ...(grupoSeleccionado.size > 0
+          ? { grupo_ids: Array.from(grupoSeleccionado) }
+          : {}),
+      } as Record<string, unknown>);
       if (typeof Alert !== 'undefined' && Alert.alert) {
         Alert.alert('Listo', 'Empresa registrada. Ya puedes usarla en tus pedidos.');
       }
@@ -65,7 +111,7 @@ export default function NuevaEmpresaScreen() {
     } finally {
       setLoading(false);
     }
-  }, [razon_social, ruc, direccion, contacto, createEmpresa]);
+  }, [razon_social, ruc, direccion, contacto, grupoSeleccionado, createEmpresa]);
 
   const sectionSurface = {
     borderColor: primaryColor + '25',
@@ -100,6 +146,69 @@ export default function NuevaEmpresaScreen() {
             placeholderTextColor="rgba(0,0,0,0.4)"
             autoCapitalize="words"
           />
+        </View>
+
+        <View style={styles.field}>
+          <ThemedText style={styles.label}>Grupos empresariales (opcional)</ThemedText>
+          <ThemedText style={styles.fieldHint}>
+            Una empresa puede pertenecer a varios grupos. El grupo define qué perfiles tienen acceso sus empresas.
+          </ThemedText>
+          {grupos.length > 0 ? (
+            <View style={styles.chipsRow}>
+              {grupos.map((g) => {
+                const on = grupoSeleccionado.has(g.id);
+                return (
+                  <Pressable
+                    key={g.id}
+                    onPress={() => toggleGrupo(g.id)}
+                    style={({ pressed }) => [
+                      styles.chip,
+                      {
+                        backgroundColor: on ? primaryColor : inputSurface,
+                        borderColor: on ? primaryColor : borderColor,
+                      },
+                      pressed && { opacity: 0.85 },
+                    ]}
+                  >
+                    {on && <Ionicons name="checkmark" size={13} color="#fff" />}
+                    <ThemedText style={[styles.chipText, on && { color: '#fff' }]}>
+                      {g.nombre}
+                    </ThemedText>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <ThemedText style={styles.emptyChips}>Aún no hay grupos. Crea uno abajo.</ThemedText>
+          )}
+
+          <View style={[styles.inlineCreateRow, { borderColor }]}>
+            <TextInput
+              style={[styles.inlineCreateInput, { color: '#000' }]}
+              value={nuevoGrupoNombre}
+              onChangeText={setNuevoGrupoNombre}
+              placeholder="Nombre de grupo nuevo"
+              placeholderTextColor="rgba(0,0,0,0.4)"
+            />
+            <Pressable
+              onPress={handleCrearGrupoInline}
+              disabled={!nuevoGrupoNombre.trim() || creandoGrupo}
+              style={({ pressed }) => [
+                styles.inlineCreateBtn,
+                {
+                  backgroundColor:
+                    !nuevoGrupoNombre.trim() || creandoGrupo ? primaryColor + '55' : primaryColor,
+                },
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              {creandoGrupo ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Ionicons name="add" size={18} color="#fff" />
+              )}
+            </Pressable>
+          </View>
         </View>
 
         <View style={styles.field}>
@@ -203,6 +312,7 @@ const styles = StyleSheet.create({
   },
   field: { marginBottom: 16 },
   label: { fontSize: 14, fontWeight: '600', marginBottom: 8 },
+  fieldHint: { fontSize: 12, opacity: 0.6, marginBottom: 10, lineHeight: 17 },
   input: {
     borderWidth: 1.5,
     borderRadius: 12,
@@ -216,6 +326,41 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 3,
     elevation: 1,
+  },
+  chipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  chipText: { fontSize: 13, fontWeight: '600' },
+  emptyChips: { fontSize: 12, opacity: 0.55, marginBottom: 10, fontStyle: 'italic' },
+  inlineCreateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginTop: 4,
+  },
+  inlineCreateInput: { flex: 1, fontSize: 14, paddingVertical: 4 },
+  inlineCreateBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   errorBox: {
     flexDirection: 'row',

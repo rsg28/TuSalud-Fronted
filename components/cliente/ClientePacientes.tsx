@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, type ReactNode } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   StyleSheet,
@@ -18,9 +18,9 @@ import { Notification } from '@/components/notification';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import { useVentasContext } from '@/contexts/VentasContext';
-import { useUser } from '@/contexts/UserContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import type { Pedido } from '@/hooks/usePedidos';
+import { getLabelEstadoPedido } from '@/utils/estadoPedido';
 import { excelToCsv } from '@/utils/excelToCsv';
 import { pdfTextoEmbebidoEsProbablementeVacio } from '@/utils/pdfTextoEmbebido';
 import { api } from '@/services/api';
@@ -29,6 +29,10 @@ import { setImportacionHandoffContenido } from '@/utils/importacionHandoff';
 
 type ClientePacientesProps = {
   onImportError?: (message: string) => void;
+  /** Cabecera de pantalla (ej. bloque de título); va dentro del scroll para que no quede fija */
+  screenHeader?: ReactNode;
+  /** true dentro del tab «Mi empresa»: el padre ya aplica padding horizontal */
+  embedded?: boolean;
 };
 
 function showImportError(
@@ -41,10 +45,9 @@ function showImportError(
   setTimeout(() => setLocal(message), 0);
 }
 
-export function ClientePacientes({ onImportError }: ClientePacientesProps) {
+export function ClientePacientes({ onImportError, screenHeader, embedded }: ClientePacientesProps) {
   const primaryColor = useThemeColor({}, 'primary');
   const { setDatosImportadosPendientes, pedidosClienteListaVersion } = useVentasContext();
-  const { user, isCliente, userType } = useUser();
   const { listarMisPedidos } = usePedidos();
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,31 +57,11 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
   const [docServidorSubiendo, setDocServidorSubiendo] = useState(false);
 
   const cargar = useCallback(async () => {
-    console.log('[TuSalud:pedidos] LISTAR → GET /api/pedidos/mios', {
-      userIdSesion: user?.id ?? null,
-      userRol: user?.rol ?? userType ?? null,
-      isCliente,
-      limite: 100,
-    });
     try {
       const res = await listarMisPedidos({ limit: 100 });
       const lista = res.pedidos ?? [];
       setPedidos(lista);
       setNotification(null);
-      const resumen = lista.map((p) => ({
-        id: p.id,
-        numero_pedido: p.numero_pedido,
-        estado: p.estado,
-        cliente_usuario_id: p.cliente_usuario_id ?? null,
-        empresa_id: p.empresa_id,
-        sede_id: p.sede_id,
-      }));
-      console.log('[TuSalud:pedidos] LISTAR ← OK', {
-        total: lista.length,
-        page: res.page,
-        limit: res.limit,
-        pedidos: resumen,
-      });
     } catch (e) {
       setPedidos([]);
       const msg = e instanceof Error ? e.message : 'No se pudieron cargar los pedidos';
@@ -88,7 +71,7 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [listarMisPedidos, user?.id, user?.rol, userType, isCliente]);
+  }, [listarMisPedidos]);
 
   /** Al volver desde «Nuevo pedido» el tab puede seguir montado sin remount: recargar al enfocar (sin spinner si ya había datos). */
   useFocusEffect(
@@ -172,12 +155,14 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
             token
           );
           if (pdfTextoEmbebidoEsProbablementeVacio(res.text)) {
-            console.log('[Import · sin texto útil tras leer en servidor]', {
-              archivo: asset.name ?? null,
-              numpages: res.numpages,
-              modo: res.mode,
-              longitudTexto: (res.text || '').length,
-            });
+            if (__DEV__) {
+              console.log('[Import · sin texto útil tras leer en servidor]', {
+                archivo: asset.name ?? null,
+                numpages: res.numpages,
+                modo: res.mode,
+                longitudTexto: (res.text || '').length,
+              });
+            }
             if (res.mode === 'image-ocr') {
               Alert.alert(
                 'Imagen sin texto reconocible',
@@ -322,30 +307,7 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
           />
         </View>
       )}
-      <TouchableOpacity
-        style={[styles.btnNuevo, { backgroundColor: primaryColor }]}
-        onPress={handleNuevoPedido}
-      >
-        <Ionicons name="add" size={22} color="#fff" />
-        <ThemedText style={styles.btnNuevoText}>Nuevo pedido</ThemedText>
-      </TouchableOpacity>
 
-      <TouchableOpacity
-        style={[styles.btnImportar, styles.btnImportarMain, { borderColor: primaryColor }]}
-        onPress={handleImportarYAbrir}
-        disabled={docServidorSubiendo}
-      >
-        {docServidorSubiendo ? (
-          <ActivityIndicator size="small" color={primaryColor} />
-        ) : (
-          <Ionicons name="document-attach-outline" size={22} color={primaryColor} />
-        )}
-        <ThemedText style={[styles.btnImportarText, { color: primaryColor }]}>
-          {docServidorSubiendo
-            ? 'Leyendo en servidor…'
-            : 'Subir archivo (.csv, .txt, .xlsx, .pdf, .jpg, …)'}
-        </ThemedText>
-      </TouchableOpacity>
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
@@ -354,42 +316,100 @@ export function ClientePacientes({ onImportError }: ClientePacientesProps) {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[primaryColor]} />
         }
       >
-        {loading ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="large" color={primaryColor} />
-            <ThemedText style={styles.loadingText}>Cargando pedidos...</ThemedText>
+        {screenHeader}
+        <View
+          style={[
+            styles.scrollInner,
+            !embedded && styles.scrollInnerPadH,
+            !!screenHeader && styles.scrollInnerBelowHeader,
+          ]}
+        >
+          {/* Acciones principales */}
+          <View style={styles.actionsBar}>
+            <TouchableOpacity
+              style={[styles.heroBtnPrimary, { backgroundColor: primaryColor }]}
+              onPress={handleNuevoPedido}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="add-circle-outline" size={20} color="#fff" />
+              <ThemedText style={styles.heroBtnPrimaryText}>Nuevo pedido</ThemedText>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.heroBtnSecondary, { borderColor: primaryColor + '60', backgroundColor: primaryColor + '0c' }]}
+              onPress={handleImportarYAbrir}
+              disabled={docServidorSubiendo}
+              activeOpacity={0.85}
+            >
+              {docServidorSubiendo ? (
+                <ActivityIndicator size="small" color={primaryColor} />
+              ) : (
+                <Ionicons name="document-attach-outline" size={20} color={primaryColor} />
+              )}
+              <ThemedText style={[styles.heroBtnSecondaryText, { color: primaryColor }]} numberOfLines={1}>
+                {docServidorSubiendo ? 'Leyendo…' : 'Subir archivo'}
+              </ThemedText>
+            </TouchableOpacity>
           </View>
-        ) : misPedidos.length === 0 ? (
-          <View style={[styles.emptyCard, { borderColor: primaryColor + '30' }]}>
-            <Ionicons name="document-text-outline" size={48} color={primaryColor} />
-            <ThemedText style={styles.emptyTitle}>No hay pedidos activos</ThemedText>
-            <ThemedText style={styles.emptySubtitle}>
-              Crea un nuevo pedido o importa empleados desde un archivo
-            </ThemedText>
-          </View>
-        ) : (
-          misPedidos.map((p) => (
-            <View key={p.id} style={[styles.card, { borderColor: primaryColor + '30' }]}>
-              <View style={styles.cardMain}>
-                <View style={styles.cardBody}>
-                  <ThemedText style={[styles.numero, { color: primaryColor }]}>{p.numero_pedido}</ThemedText>
-                  <ThemedText style={styles.meta}>
-                    {(p.total_empleados ?? 0)} empleados
-                  </ThemedText>
-                </View>
-                <View style={styles.cardActions}>
-                  <TouchableOpacity
-                    style={[styles.cardBtn, { borderColor: primaryColor, backgroundColor: primaryColor + '12' }]}
-                    onPress={() => handleVerPedido(p.id)}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="open-outline" size={24} color={primaryColor} />
-                  </TouchableOpacity>
-                </View>
-              </View>
+
+          {loading ? (
+            <View style={styles.loadingWrap}>
+              <ActivityIndicator size="large" color={primaryColor} />
+              <ThemedText style={styles.loadingText}>Cargando pedidos...</ThemedText>
             </View>
-          ))
-        )}
+          ) : misPedidos.length === 0 ? (
+            <View style={[styles.emptyCard, { borderColor: primaryColor + '22' }]}>
+              <View style={[styles.emptyIconCircle, { backgroundColor: primaryColor + '15' }]}>
+                <Ionicons name="document-text-outline" size={40} color={primaryColor} />
+              </View>
+              <ThemedText style={styles.emptyTitle}>No hay pedidos activos</ThemedText>
+              <ThemedText style={styles.emptySubtitle}>
+                Crea un nuevo pedido o importa empleados desde un archivo para comenzar.
+              </ThemedText>
+              <TouchableOpacity
+                style={[styles.emptyBtn, { backgroundColor: primaryColor }]}
+                onPress={handleNuevoPedido}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="add" size={18} color="#fff" />
+                <ThemedText style={styles.emptyBtnText}>Crear primer pedido</ThemedText>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            misPedidos.map((p) => {
+              const estadoLabel = getLabelEstadoPedido(p);
+              return (
+                <TouchableOpacity
+                  key={p.id}
+                  style={[styles.card, { borderColor: primaryColor + '28', borderLeftColor: primaryColor }]}
+                  onPress={() => handleVerPedido(p.id)}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.cardMain}>
+                    <View style={styles.cardBody}>
+                      <ThemedText style={[styles.numero, { color: primaryColor }]}>{p.numero_pedido}</ThemedText>
+                      <View style={styles.cardMeta}>
+                        <Ionicons name="people-outline" size={14} color="#888" />
+                        <ThemedText style={styles.meta}>
+                          {(p.total_empleados ?? 0)} empleados
+                        </ThemedText>
+                      </View>
+                    </View>
+                    <View style={styles.cardRight}>
+                      <View style={[styles.estadoBadge, { backgroundColor: primaryColor + '18' }]}>
+                        <ThemedText style={[styles.estadoBadgeText, { color: primaryColor }]} numberOfLines={1}>
+                          {estadoLabel}
+                        </ThemedText>
+                      </View>
+                      <View style={[styles.cardBtn, { borderColor: primaryColor + '40', backgroundColor: primaryColor + '10' }]}>
+                        <Ionicons name="chevron-forward" size={20} color={primaryColor} />
+                      </View>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+              );
+            })
+          )}
+        </View>
       </ScrollView>
     </View>
   );
@@ -407,47 +427,87 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
   },
-  btnNuevo: {
+  /* Acciones */
+  actionsBar: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 4,
+  },
+  heroBtnPrimary: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
+    gap: 7,
+    paddingVertical: 13,
     borderRadius: 12,
-    marginBottom: 16,
   },
-  btnNuevoText: { color: '#fff', fontWeight: '600', fontSize: 15 },
-  btnImportar: {
+  heroBtnPrimaryText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  heroBtnSecondary: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    marginBottom: 12,
+    gap: 7,
+    paddingVertical: 13,
+    borderRadius: 12,
+    borderWidth: 1.5,
   },
-  btnImportarMain: { marginBottom: 8 },
-  btnImportarText: { fontWeight: '600', fontSize: 14 },
+  heroBtnSecondaryText: {
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  /* List */
   scroll: { flex: 1 },
-  content: { paddingBottom: 24, gap: 12 },
+  content: { paddingBottom: 24, gap: 0 },
+  scrollInner: {
+    gap: 12,
+  },
+  scrollInnerPadH: {
+    paddingHorizontal: 20,
+  },
+  scrollInnerBelowHeader: {
+    paddingTop: 16,
+  },
   loadingWrap: { paddingVertical: 48, alignItems: 'center', gap: 12 },
   loadingText: { fontSize: 14, opacity: 0.8 },
   emptyCard: {
     padding: 32,
     alignItems: 'center',
-    borderRadius: 16,
+    borderRadius: 20,
     borderWidth: 1,
-    gap: 12,
+    gap: 14,
   },
-  emptyTitle: { fontSize: 18, fontWeight: '700' },
-  emptySubtitle: { fontSize: 14, opacity: 0.7, textAlign: 'center' },
+  emptyIconCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  emptyTitle: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  emptySubtitle: { fontSize: 14, opacity: 0.65, textAlign: 'center', lineHeight: 20 },
+  emptyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 22,
+    borderRadius: 12,
+    marginTop: 4,
+  },
+  emptyBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 16,
     borderWidth: 1,
+    borderLeftWidth: 4,
   },
   cardMain: {
     flexDirection: 'row',
@@ -456,20 +516,35 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   cardBody: { flex: 1, minWidth: 0 },
-  cardActions: {
+  cardMeta: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
+    marginTop: 4,
+  },
+  cardRight: {
+    alignItems: 'flex-end',
     gap: 8,
     flexShrink: 0,
   },
+  estadoBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    maxWidth: 160,
+  },
+  estadoBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
   cardBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1.5,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  numero: { fontSize: 16, fontWeight: '700', marginBottom: 4 },
-  meta: { fontSize: 13, opacity: 0.7 },
+  numero: { fontSize: 16, fontWeight: '700' },
+  meta: { fontSize: 13, opacity: 0.65 },
 });

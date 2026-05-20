@@ -132,7 +132,6 @@ export default function GestionUsuariosScreen() {
     ));
     setMenuAbierto(null);
     // TODO: Llamar al backend para actualizar el rol
-    console.log(`Cambiando rol de usuario ${usuarioId} a ${nuevoRol}`);
   };
 
   // Obtener icono y color según rol

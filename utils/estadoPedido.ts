@@ -1,4 +1,14 @@
-/** Etiquetas por estado del pedido (valores de la base de datos). */
+/**
+ * Etiquetas por estado del pedido (valores de la base de datos).
+ *
+ * Flujo activo:
+ *   ESPERA_COTIZACION → FALTA_APROBAR_COTIZACION → COTIZACION_APROBADA
+ *     → FALTA_PAGO_FACTURA → FACTURADO → COMPLETADO
+ *   También: COTIZACION_RECHAZADA, CANCELADO.
+ *
+ * Estados legacy (en el enum por compatibilidad histórica, pero no se asignan
+ * por el flujo real del backend): `PENDIENTE`, `LISTO_PARA_COTIZACION`.
+ */
 export const ESTADO_PEDIDO_LABEL: Record<string, string> = {
   PENDIENTE: 'Pendiente',
   ESPERA_COTIZACION: 'A la espera de cotización',
@@ -6,7 +16,7 @@ export const ESTADO_PEDIDO_LABEL: Record<string, string> = {
   FALTA_APROBAR_COTIZACION: 'Enviada al manager',
   COTIZACION_APROBADA: 'Cotización aprobada',
   COTIZACION_RECHAZADA: 'Cotización rechazada',
-  FALTA_PAGO_FACTURA: 'Falta pago factura',
+  FALTA_PAGO_FACTURA: 'Factura por cobrar',
   FACTURADO: 'Facturado',
   COMPLETADO: 'Completado',
   CANCELADO: 'Cancelado',
