@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { api } from '@/services/api';
 import { storage } from '@/services/storage';
+import { filtrarNotificacionesVigentes } from '@/lib/notificacionesRetencion';
 
 export type NotificacionTipo =
   | 'COTIZACION_CREADA'
@@ -53,7 +54,7 @@ export function useNotificaciones() {
             },
           }
         );
-        return res.notificaciones ?? [];
+        return filtrarNotificacionesVigentes(res.notificaciones ?? []);
       } catch (err: any) {
         const msg = err?.message || 'Error al listar notificaciones';
         setError(msg);

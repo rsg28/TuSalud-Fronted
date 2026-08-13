@@ -1,4 +1,4 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -10,6 +10,7 @@ import {
   Pressable,
   TextInput,
   Alert,
+  Platform,
 } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -18,14 +19,32 @@ import { Ionicons } from '@expo/vector-icons';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { useUser } from '@/contexts/UserContext';
 import { usePedidos } from '@/hooks/usePedidos';
+import { useCotizaciones } from '@/hooks/useCotizaciones';
+import { useFacturas } from '@/hooks/useFacturas';
 import { useSolicitudesAgregar, type SolicitudAgregar } from '@/hooks/useSolicitudesAgregar';
+import {
+  useSolicitudesVerPreciosDetalle,
+  type SolicitudVerPreciosDetalle,
+} from '@/hooks/useSolicitudesVerPreciosDetalle';
+import {
+  resolverCotizacionComplementariaSolicitud,
+  type CotizacionPedidoRef,
+} from '@/lib/resolverCotizacionComplementariaSolicitud';
 import {
   useSolicitudesCancelacion,
   type SolicitudCancelacion,
 } from '@/hooks/useSolicitudesCancelacion';
 import type { PedidoDetail, HistorialItem } from '@/hooks/usePedidos';
-import { getLabelEstadoPedido } from '@/utils/estadoPedido';
+import { getEstadoVisualPedido, getLabelEstadoPedido } from '@/utils/estadoPedido';
 import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
+import { useIsDesktop } from '@/hooks/use-is-web';
+import { WhatsappEstadoCard } from '@/components/whatsapp/WhatsappEstadoCard';
+import { debeMostrarWhatsappEnRevisionVendedor } from '@/lib/whatsappCotizacionVisibilidad';
+import {
+  tieneCotizacionPrincipalAprobada,
+  todasCotizacionesActivasAprobadas,
+  MSG_SIN_PRINCIPAL_APROBADA,
+} from '@/lib/cotizacionPrincipal';
 
 function formatFecha(iso?: string | null): string {
   if (!iso) return '—';
@@ -45,7 +64,7 @@ function formatFecha(iso?: string | null): string {
 
 /** Texto corto por `tipo_evento` de `historial_pedido` (API). */
 const ETIQUETAS_TIPO_HISTORIAL: Record<string, string> = {
-  CREACION: 'Alta del pedido',
+  CREACION: 'Pedido creado',
   COTIZACION_ENVIADA: 'Cotización enviada',
   COTIZACION_APROBADA: 'Cotización aprobada',
   COTIZACION_RECHAZADA: 'Cotización rechazada',
@@ -57,7 +76,52 @@ const ETIQUETAS_TIPO_HISTORIAL: Record<string, string> = {
   PAGO_RECIBIDO: 'Pago recibido',
   COTIZACION_ELIMINADA: 'Cotización eliminada',
   PEDIDO_COMPLETADO: 'Pedido completado',
+  WHATSAPP_COTIZACION_ENVIADA: 'WhatsApp enviado',
+  COTIZACION_COMPLEMENTARIA: 'Cotización complementaria',
 };
+
+type HistorialVista = {
+  reactKey: string;
+  tipo_evento?: string;
+  etiquetaTipo: string;
+  descripcion: string;
+  usuario?: string | null;
+  lineaValor: string | null;
+  atendidos?: number | null;
+  no_atendidos?: number | null;
+  fecha: string;
+  sortAt: number;
+  esComplementariaAusente?: boolean;
+};
+
+function descripcionComplementariaDesdeCot(cot: {
+  numero_cotizacion?: string | null;
+  total?: number | string | null;
+  estado?: string | null;
+}): { descripcion: string; porAusencia: boolean } {
+  const numero = String(cot.numero_cotizacion ?? '').trim() || 'complementaria';
+  const total = Number(cot.total);
+  const porAusencia = Number.isFinite(total) && total < 0;
+  if (porAusencia) {
+    return {
+      porAusencia: true,
+      descripcion: `Se generó la cotización ${numero} para descontar exámenes de trabajador(es) ausente(s) o no realizados (monto sugerido S/ ${Math.abs(total).toFixed(2)}).`,
+    };
+  }
+  return {
+    porAusencia: false,
+    descripcion: `Se creó la cotización complementaria ${numero}${cot.estado ? ` (${String(cot.estado).replace(/_/g, ' ').toLowerCase()})` : ''}.`,
+  };
+}
+
+function historialYaMencionaComplementaria(
+  items: HistorialItem[],
+  numeroCotizacion: string
+): boolean {
+  const needle = numeroCotizacion.trim().toLowerCase();
+  if (!needle) return false;
+  return items.some((h) => String(h.descripcion ?? '').toLowerCase().includes(needle));
+}
 
 function etiquetaTipoHistorial(tipo: string | undefined): string {
   if (!tipo) return 'Evento';
@@ -125,23 +189,45 @@ export default function DetallePedidoScreen() {
   const borderSoft = useThemeColor({ light: '#e5e7eb', dark: '#27313b' }, 'border');
   const textMuted = useThemeColor({ light: '#64748b', dark: '#94a3b8' }, 'text');
   const surfaceSubtle = useThemeColor({ light: '#f8fafc', dark: '#101820' }, 'cardBackground');
+  const compact = !useIsDesktop();
   const { obtenerPedido, marcarCompletado } = usePedidos();
-  const { setPedidoIdParaFacturar } = useVentasContext();
+  const { eliminarCotizacion } = useCotizaciones();
+  const { sincronizarFacturaCotizaciones } = useFacturas();
+  const { setPedidoIdParaFacturar, setCotizacionesFiltroDesdePedido } = useVentasContext();
   const { isCliente, isManager, isVendedor } = useUser();
   const [completandoPedido, setCompletandoPedido] = useState(false);
+  const [sincronizandoFactura, setSincronizandoFactura] = useState(false);
 
   const pedidoId = id ? parseInt(id, 10) : null;
   const [pedidoDetail, setPedidoDetail] = useState<PedidoDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { listarPorPedido, actualizarEstado } = useSolicitudesAgregar();
+  const { listarPorPedido } = useSolicitudesAgregar();
   const {
     listar: listarCancelaciones,
     crear: crearCancelacion,
     responder: responderCancelacion,
   } = useSolicitudesCancelacion();
+  const {
+    listar: listarVerPrecios,
+    responder: responderVerPrecios,
+  } = useSolicitudesVerPreciosDetalle();
   const [solicitudes, setSolicitudes] = useState<SolicitudAgregar[]>([]);
   const [cancelaciones, setCancelaciones] = useState<SolicitudCancelacion[]>([]);
+  const [solicitudesVerPrecios, setSolicitudesVerPrecios] = useState<SolicitudVerPreciosDetalle[]>(
+    []
+  );
+  const [rechazarVerPreciosState, setRechazarVerPreciosState] =
+    useState<SolicitudVerPreciosDetalle | null>(null);
+  const [mensajeRechazoVerPrecios, setMensajeRechazoVerPrecios] = useState('');
+  const [procesandoVerPrecios, setProcesandoVerPrecios] = useState(false);
+  const [cotizacionAEliminar, setCotizacionAEliminar] = useState<{
+    id: number;
+    numero_cotizacion?: string;
+    es_complementaria?: boolean;
+  } | null>(null);
+  const [eliminandoCotizacion, setEliminandoCotizacion] = useState(false);
+  const [errorEliminarCotizacion, setErrorEliminarCotizacion] = useState<string | null>(null);
   const [mostrarModalCancelar, setMostrarModalCancelar] = useState(false);
   const [mensajeCancelar, setMensajeCancelar] = useState('');
   const [procesandoCancelacion, setProcesandoCancelacion] = useState(false);
@@ -149,13 +235,6 @@ export default function DetallePedidoScreen() {
     null
   );
   const [mensajeRechazoCancel, setMensajeRechazoCancel] = useState('');
-  const [modalSolicitudMsg, setModalSolicitudMsg] = useState<{
-    solicitud: SolicitudAgregar;
-    texto: string;
-  } | null>(null);
-  const [rechazarSolicitud, setRechazarSolicitud] = useState<SolicitudAgregar | null>(null);
-  const [mensajeRechazo, setMensajeRechazo] = useState('');
-  const [actualizandoEstado, setActualizandoEstado] = useState(false);
 
   const recargarSolicitudes = useCallback(() => {
     if (pedidoId) {
@@ -173,13 +252,37 @@ export default function DetallePedidoScreen() {
     }
   }, [pedidoId, listarCancelaciones]);
 
-  /** Recarga el pedido sin pantalla de carga completa (p. ej. al volver de aprobar cotización). */
+  const recargarSolicitudesVerPrecios = useCallback(() => {
+    if (pedidoId) {
+      listarVerPrecios({ pedidoId })
+        .then((r) => setSolicitudesVerPrecios(r.solicitudes ?? []))
+        .catch(() => setSolicitudesVerPrecios([]));
+    }
+  }, [pedidoId, listarVerPrecios]);
+
   const recargarPedido = useCallback(() => {
     if (!pedidoId) return;
     obtenerPedido(pedidoId)
       .then(setPedidoDetail)
       .catch(() => {});
   }, [pedidoId, obtenerPedido]);
+
+  const confirmarEliminarCotizacion = useCallback(async () => {
+    if (!cotizacionAEliminar) return;
+    setEliminandoCotizacion(true);
+    setErrorEliminarCotizacion(null);
+    try {
+      await eliminarCotizacion(cotizacionAEliminar.id);
+      setCotizacionAEliminar(null);
+      recargarPedido();
+    } catch (err) {
+      setErrorEliminarCotizacion(
+        err instanceof Error ? err.message : 'No se pudo eliminar la cotización'
+      );
+    } finally {
+      setEliminandoCotizacion(false);
+    }
+  }, [cotizacionAEliminar, eliminarCotizacion, recargarPedido]);
 
   useEffect(() => {
     if (!pedidoId) {
@@ -209,8 +312,15 @@ export default function DetallePedidoScreen() {
     if (pedidoId && pedidoDetail) {
       recargarSolicitudes();
       recargarCancelaciones();
+      recargarSolicitudesVerPrecios();
     }
-  }, [pedidoId, pedidoDetail, recargarSolicitudes, recargarCancelaciones]);
+  }, [
+    pedidoId,
+    pedidoDetail,
+    recargarSolicitudes,
+    recargarCancelaciones,
+    recargarSolicitudesVerPrecios,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -218,8 +328,15 @@ export default function DetallePedidoScreen() {
         recargarPedido();
         recargarSolicitudes();
         recargarCancelaciones();
+        recargarSolicitudesVerPrecios();
       }
-    }, [pedidoId, recargarPedido, recargarSolicitudes, recargarCancelaciones])
+    }, [
+      pedidoId,
+      recargarPedido,
+      recargarSolicitudes,
+      recargarCancelaciones,
+      recargarSolicitudesVerPrecios,
+    ])
   );
 
   const pedido = useMemo(() => {
@@ -255,50 +372,76 @@ export default function DetallePedidoScreen() {
     };
   }, [pedidoDetail]);
 
-  const historial = useMemo(() => {
+  const historial = useMemo((): HistorialVista[] => {
     const raw = (pedidoDetail?.historial ?? []) as HistorialItem[];
-    const sorted = [...raw].sort((a, b) => {
-      const ta = new Date(a.created_at ?? 0).getTime();
-      const tb = new Date(b.created_at ?? 0).getTime();
-      if (ta !== tb) return ta - tb;
-      return (Number(a.id) || 0) - (Number(b.id) || 0);
-    });
-    return sorted.map((h, idx) => ({
-      reactKey:
-        h.id != null ? `historial-${h.id}` : `historial-i${idx}-${h.created_at ?? 'na'}`,
-      tipo_evento: h.tipo_evento,
-      etiquetaTipo: etiquetaTipoHistorial(h.tipo_evento),
-      descripcion: h.descripcion,
-      usuario: h.usuario_nombre ?? (h as any).usuario,
-      lineaValor: formatoCambioValorHistorial(h.valor_anterior, h.valor_nuevo),
-      atendidos: h.atendidos,
-      no_atendidos: h.no_atendidos,
-      fecha: formatFecha(h.created_at),
-    }));
-  }, [pedidoDetail?.historial]);
+    const cots = Array.isArray((pedidoDetail as any)?.cotizaciones)
+      ? ((pedidoDetail as any).cotizaciones as Array<Record<string, unknown>>)
+      : [];
 
-  const cotizacionBase = useMemo(() => {
-    const cots = (pedidoDetail as any)?.cotizaciones ?? [];
-    return Array.isArray(cots) ? (cots.find((c: any) => !c.es_complementaria) ?? null) : null;
-  }, [pedidoDetail]);
+    const sinteticos: HistorialVista[] = [];
+    for (const cot of cots) {
+      if (!cot.es_complementaria) continue;
+      const numero = String(cot.numero_cotizacion ?? '').trim();
+      if (numero && historialYaMencionaComplementaria(raw, numero)) continue;
+      const { descripcion, porAusencia } = descripcionComplementariaDesdeCot({
+        numero_cotizacion: numero,
+        total: cot.total as number | string | null | undefined,
+        estado: cot.estado as string | null | undefined,
+      });
+      const createdAt = String(cot.fecha ?? cot.created_at ?? '');
+      const sortAt = new Date(createdAt || 0).getTime();
+      sinteticos.push({
+        reactKey: `hist-comp-${cot.id ?? numero}`,
+        tipo_evento: 'COTIZACION_COMPLEMENTARIA',
+        etiquetaTipo: porAusencia
+          ? 'Complementaria · trabajador ausente'
+          : 'Cotización complementaria',
+        descripcion,
+        usuario: null,
+        lineaValor: null,
+        fecha: formatFecha(createdAt || undefined),
+        sortAt: Number.isFinite(sortAt) ? sortAt : 0,
+        esComplementariaAusente: porAusencia,
+      });
+    }
+
+    const merged: HistorialVista[] = [
+      ...raw.map((h, idx) => {
+        const tipo = h.tipo_evento;
+        const desc = String(h.descripcion ?? '');
+        const porAusenciaComp =
+          tipo === 'COTIZACION_COMPLEMENTARIA' ||
+          (/complementaria/i.test(desc) &&
+            /(ausente|no realizad|no se present|descontar)/i.test(desc));
+        const sortAt = new Date(h.created_at ?? 0).getTime();
+        return {
+          reactKey:
+            h.id != null ? `historial-${h.id}` : `historial-i${idx}-${h.created_at ?? 'na'}`,
+          tipo_evento: tipo,
+          etiquetaTipo: etiquetaTipoHistorial(tipo),
+          descripcion: desc,
+          usuario: h.usuario_nombre ?? (h as any).usuario,
+          lineaValor: formatoCambioValorHistorial(h.valor_anterior, h.valor_nuevo),
+          atendidos: h.atendidos,
+          no_atendidos: h.no_atendidos,
+          fecha: formatFecha(h.created_at),
+          sortAt: Number.isFinite(sortAt) ? sortAt : idx,
+          esComplementariaAusente: porAusenciaComp,
+        };
+      }),
+      ...sinteticos,
+    ];
+
+    return merged.sort((a, b) => {
+      if (a.sortAt !== b.sortAt) return a.sortAt - b.sortAt;
+      return a.reactKey.localeCompare(b.reactKey);
+    });
+  }, [pedidoDetail?.historial, pedidoDetail]);
 
   const cotizacionesDelPedido = useMemo(() => {
     const cots = (pedidoDetail as any)?.cotizaciones ?? [];
     return Array.isArray(cots) ? cots : [];
   }, [pedidoDetail]);
-
-  const tieneSolicitudesAprobadasNoCubiertas = useMemo(() => {
-    if (!cotizacionBase) return false;
-    const fechaBase = (cotizacionBase as any).fecha;
-    if (!fechaBase) return false;
-    const baseMs = new Date(fechaBase as string).getTime();
-    return solicitudes.some(
-      (s) =>
-        s.estado === 'APROBADA' &&
-        s.fecha_revision &&
-        new Date(s.fecha_revision as string).getTime() > baseMs
-    );
-  }, [cotizacionBase, solicitudes]);
 
   const solicitudesOrdenadas = useMemo(
     () =>
@@ -309,6 +452,23 @@ export default function DetallePedidoScreen() {
         return a.id - b.id;
       }),
     [solicitudes]
+  );
+
+  const solicitudesResumen = useMemo(() => {
+    let pendientes = 0;
+    let aprobadas = 0;
+    let rechazadas = 0;
+    for (const s of solicitudes) {
+      if (s.estado === 'PENDIENTE') pendientes += 1;
+      else if (s.estado === 'APROBADA') aprobadas += 1;
+      else if (s.estado === 'RECHAZADA') rechazadas += 1;
+    }
+    return { pendientes, aprobadas, rechazadas };
+  }, [solicitudes]);
+
+  const cotizacionesPedidoRefs = useMemo(
+    () => (cotizacionesDelPedido as CotizacionPedidoRef[]) ?? [],
+    [cotizacionesDelPedido]
   );
 
   // -------------------------------------------------------------------------
@@ -367,22 +527,41 @@ export default function DetallePedidoScreen() {
         setProcesandoCancelacion(true);
         try {
           await responderCancelacion(solicitud.id, 'APROBADA');
-          Alert.alert('Pedido cancelado', 'El pedido fue cancelado y eliminado.', [
-            { text: 'OK', onPress: () => router.back() },
-          ]);
+          if (Platform.OS === 'web') {
+            // eslint-disable-next-line no-alert
+            if (typeof window !== 'undefined') window.alert('Pedido cancelado: el pedido fue cancelado y eliminado.');
+            router.back();
+          } else {
+            Alert.alert('Pedido cancelado', 'El pedido fue cancelado y eliminado.', [
+              { text: 'OK', onPress: () => router.back() },
+            ]);
+          }
         } catch (err: any) {
-          Alert.alert('No se pudo aprobar', err?.message ?? 'Error desconocido');
+          const msg = err?.message ?? 'Error desconocido';
+          if (Platform.OS === 'web') {
+            // eslint-disable-next-line no-alert
+            if (typeof window !== 'undefined') window.alert(`No se pudo aprobar: ${msg}`);
+          } else {
+            Alert.alert('No se pudo aprobar', msg);
+          }
           setProcesandoCancelacion(false);
         }
       };
-      Alert.alert(
-        'Aprobar cancelación',
-        'Esto cancelará y ELIMINARÁ el pedido junto con sus cotizaciones, facturas e historial. ¿Confirmar?',
-        [
-          { text: 'No', style: 'cancel' },
-          { text: 'Sí, cancelar pedido', style: 'destructive', onPress: ejecutar },
-        ]
-      );
+      const titulo = 'Aprobar cancelación';
+      const mensaje =
+        'Esto cancelará y ELIMINARÁ el pedido junto con sus cotizaciones, facturas e historial. ¿Confirmar?';
+      if (Platform.OS === 'web') {
+        // eslint-disable-next-line no-alert
+        const ok = typeof window !== 'undefined' && window.confirm(`${titulo}\n\n${mensaje}`);
+        if (ok) {
+          void ejecutar();
+        }
+        return;
+      }
+      Alert.alert(titulo, mensaje, [
+        { text: 'No', style: 'cancel' },
+        { text: 'Sí, cancelar pedido', style: 'destructive', onPress: ejecutar },
+      ]);
     },
     [responderCancelacion, router]
   );
@@ -405,6 +584,93 @@ export default function DetallePedidoScreen() {
       setProcesandoCancelacion(false);
     }
   }, [rechazarCancelacion, mensajeRechazoCancel, responderCancelacion, recargarCancelaciones]);
+
+  // ---------------------------------------------------------------------------
+  // Solicitudes «ver detalle de precios» (regla nueva: cliente NO ve precios
+  // individuales de exámenes; puede pedir que el vendedor los desbloquee).
+  // ---------------------------------------------------------------------------
+  const verPreciosPendiente = useMemo(
+    () => solicitudesVerPrecios.find((s) => s.estado === 'PENDIENTE') ?? null,
+    [solicitudesVerPrecios]
+  );
+  const ultimaVerPreciosRechazada = useMemo(() => {
+    const rechazadas = solicitudesVerPrecios.filter((s) => s.estado === 'RECHAZADA');
+    if (rechazadas.length === 0) return null;
+    return rechazadas.reduce((a, b) =>
+      new Date(a.fecha_solicitud).getTime() > new Date(b.fecha_solicitud).getTime() ? a : b
+    );
+  }, [solicitudesVerPrecios]);
+  const clienteVeDetallePrecios = Boolean(
+    (pedidoDetail as any)?.cliente_ve_precios_individuales
+  );
+
+  const handleAprobarVerPrecios = useCallback(
+    (solicitud: SolicitudVerPreciosDetalle) => {
+      const ejecutar = async () => {
+        setProcesandoVerPrecios(true);
+        try {
+          await responderVerPrecios(solicitud.id, 'APROBADA');
+          recargarSolicitudesVerPrecios();
+          recargarPedido();
+          if (Platform.OS === 'web') {
+            if (typeof window !== 'undefined')
+              window.alert('Solicitud aprobada: el cliente ya puede ver el detalle de precios.');
+          } else {
+            Alert.alert(
+              'Solicitud aprobada',
+              'El cliente ya puede ver el detalle de precios en cotización y factura.'
+            );
+          }
+        } catch (err: any) {
+          const msg = err?.message ?? 'Error desconocido';
+          if (Platform.OS === 'web') {
+            if (typeof window !== 'undefined') window.alert(`No se pudo aprobar: ${msg}`);
+          } else {
+            Alert.alert('No se pudo aprobar', msg);
+          }
+        } finally {
+          setProcesandoVerPrecios(false);
+        }
+      };
+      const titulo = 'Aprobar ver detalle de precios';
+      const mensaje =
+        'Al aprobar, el cliente verá el precio individual de cada examen en cotizaciones y factura del pedido. ¿Confirmar?';
+      if (Platform.OS === 'web') {
+        const ok = typeof window !== 'undefined' && window.confirm(`${titulo}\n\n${mensaje}`);
+        if (ok) void ejecutar();
+        return;
+      }
+      Alert.alert(titulo, mensaje, [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Aprobar', onPress: ejecutar },
+      ]);
+    },
+    [responderVerPrecios, recargarSolicitudesVerPrecios, recargarPedido]
+  );
+
+  const handleRechazarVerPrecios = useCallback(async () => {
+    if (!rechazarVerPreciosState || !mensajeRechazoVerPrecios.trim()) return;
+    setProcesandoVerPrecios(true);
+    try {
+      await responderVerPrecios(
+        rechazarVerPreciosState.id,
+        'RECHAZADA',
+        mensajeRechazoVerPrecios.trim()
+      );
+      setRechazarVerPreciosState(null);
+      setMensajeRechazoVerPrecios('');
+      recargarSolicitudesVerPrecios();
+    } catch (err: any) {
+      Alert.alert('No se pudo rechazar', err?.message ?? 'Error desconocido');
+    } finally {
+      setProcesandoVerPrecios(false);
+    }
+  }, [
+    rechazarVerPreciosState,
+    mensajeRechazoVerPrecios,
+    responderVerPrecios,
+    recargarSolicitudesVerPrecios,
+  ]);
 
   const handleMarcarCompletado = useCallback(() => {
     if (!pedidoId) return;
@@ -430,20 +696,68 @@ export default function DetallePedidoScreen() {
     );
   }, [pedidoId, marcarCompletado, obtenerPedido]);
 
-  const handleCrearComplementariaDesdePedido = () => {
-    if (!pedido || !cotizacionBase) return;
-    router.push({
-      pathname: '/nueva-cotizacion',
-      params: {
-        pedidoId: String(pedido.id),
-        cotizacionBaseId: String(cotizacionBase.id),
-      },
-    });
-  };
+  const abrirSolicitud = useCallback(
+    (sol: SolicitudAgregar) => {
+      if (!pedidoId) return;
+      const cotizacionIdLocal = resolverCotizacionComplementariaSolicitud(
+        sol,
+        cotizacionesPedidoRefs
+      );
+      if (cotizacionIdLocal) {
+        router.push({
+          pathname: isCliente ? '/ver-cotizacion-cliente' : '/ver-cotizacion',
+          params: {
+            cotizacionId: String(cotizacionIdLocal),
+            solicitudId: String(sol.id),
+          },
+        });
+        return;
+      }
+      router.push({
+        pathname: '/revisar-solicitud-complementaria',
+        params: { solicitudId: String(sol.id), pedidoId: String(pedidoId) },
+      });
+    },
+    [pedidoId, isCliente, router, cotizacionesPedidoRefs]
+  );
+
+  const handleVerCotizacionesEnListado = useCallback(() => {
+    if (!pedido?.numero_pedido) return;
+    setCotizacionesFiltroDesdePedido({ buscar: pedido.numero_pedido });
+    router.push(isCliente ? '/(tabs)/cliente-cotizaciones' : '/(tabs)/ventas-cotizaciones');
+  }, [pedido?.numero_pedido, isCliente, setCotizacionesFiltroDesdePedido]);
+
+  const volverDesdeDetalle = useCallback(() => {
+    if (isCliente) {
+      router.replace('/(tabs)/cliente-pacientes' as Href);
+      return;
+    }
+    router.back();
+  }, [isCliente, router]);
+
+  const handleRegistrarPagoFactura = useCallback(async () => {
+    const facturaId = pedido?.factura_id ?? (pedidoDetail as { factura_id?: number } | null)?.factura_id;
+    if (facturaId == null || sincronizandoFactura) return;
+    setSincronizandoFactura(true);
+    try {
+      await sincronizarFacturaCotizaciones(facturaId);
+    } catch {
+      /* Si falla la sync, igual abrimos la factura existente */
+    } finally {
+      setSincronizandoFactura(false);
+      router.push({ pathname: '/ver-factura', params: { facturaId: String(facturaId) } });
+    }
+  }, [
+    pedido?.factura_id,
+    pedidoDetail,
+    sincronizandoFactura,
+    sincronizarFacturaCotizaciones,
+    router,
+  ]);
 
   if (loading && !pedidoDetail) {
     return (
-      <TuSaludScreenShell title="Cargando pedido" onBack={() => router.back()}>
+      <TuSaludScreenShell title="Cargando pedido" onBack={volverDesdeDetalle}>
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="large" color={primaryColor} />
           <ThemedText style={styles.loadingText}>Cargando información del pedido…</ThemedText>
@@ -454,7 +768,7 @@ export default function DetallePedidoScreen() {
 
   if (error && !pedidoDetail) {
     return (
-      <TuSaludScreenShell title="Pedido" onBack={() => router.back()}>
+      <TuSaludScreenShell title="Pedido" onBack={volverDesdeDetalle}>
         <View style={styles.loadingWrap}>
           <Ionicons name="alert-circle-outline" size={48} color="#dc2626" />
           <ThemedText style={styles.errorText}>{error}</ThemedText>
@@ -465,7 +779,7 @@ export default function DetallePedidoScreen() {
 
   if (!pedido) {
     return (
-      <TuSaludScreenShell title="Pedido" onBack={() => router.back()}>
+      <TuSaludScreenShell title="Pedido" onBack={volverDesdeDetalle}>
         <View style={styles.loadingWrap}>
           <Ionicons name="document-text-outline" size={48} color={textMuted} />
           <ThemedText style={styles.errorText}>Pedido no encontrado</ThemedText>
@@ -474,8 +788,9 @@ export default function DetallePedidoScreen() {
     );
   }
 
-  const estadoColors = getEstadoColors(pedido.estado as string, primaryColor, colorScheme);
-  const estadoLabel = getLabelEstadoPedido(pedido as any);
+  const estadoVisual = getEstadoVisualPedido(pedido as any);
+  const estadoColors = getEstadoColors(estadoVisual, primaryColor, colorScheme);
+  const estadoLabel = getLabelEstadoPedido(pedido as any, { paraCliente: isCliente });
 
   const necesitaCotizacion =
     !pedido.cotizacion_id ||
@@ -500,7 +815,6 @@ export default function DetallePedidoScreen() {
     setPedidoIdParaFacturar(pedido.id);
     router.push('/nueva-factura');
   };
-
   const totalEmpleados = pedido.total_empleados ?? (pedido as any).pacientes?.length ?? 0;
   const totalExamenes = (pedido.examenes ?? []).reduce(
     (sum: number, e: any) => sum + (Number(e.cantidad) || 0),
@@ -511,8 +825,10 @@ export default function DetallePedidoScreen() {
     necesitaCotizacion &&
     (cotizacionesDelPedido.length === 0 || pedido.estado === 'COTIZACION_RECHAZADA');
   const showAccionFactura = necesitaFactura;
-  const showAccionPago = facturaPendientePago && isVendedor;
+  const todasCotsAprobadas = todasCotizacionesActivasAprobadas(cotizacionesDelPedido);
+  const showAccionPago = facturaPendientePago && isVendedor && todasCotsAprobadas;
   const showAccionCompletar = puedeCompletar;
+  // Acciones del vendedor/manager en el detalle del pedido
   const showActionCard =
     pedido.estado !== 'CANCELADO' &&
     !isCliente &&
@@ -521,7 +837,7 @@ export default function DetallePedidoScreen() {
   return (
     <TuSaludScreenShell
       title={pedido.numero_pedido}
-      onBack={() => router.back()}
+      onBack={volverDesdeDetalle}
       headerRight={
         <View style={[styles.estadoPill, { backgroundColor: estadoColors.bg }]}>
           <View style={[styles.estadoDot, { backgroundColor: estadoColors.dot }]} />
@@ -580,10 +896,10 @@ export default function DetallePedidoScreen() {
         ]}
       >
         <SectionTitle icon="layers-outline" color={primaryColor} text="Composición" />
-        <View style={styles.statsRow}>
+        <View style={[styles.statsRow, compact && styles.statsRowCompact]}>
           <StatTile
             value={String(totalEmpleados)}
-            label="Pacientes"
+            label="Trabajadores"
             icon="people-outline"
             color={primaryColor}
             surface={surfaceSubtle}
@@ -612,7 +928,7 @@ export default function DetallePedidoScreen() {
         >
           <Ionicons name="people" size={18} color={primaryColor} />
           <ThemedText style={[styles.btnLinkText, { color: primaryColor }]}>
-            Ver pacientes y exámenes
+            Ver trabajadores y exámenes
           </ThemedText>
           <Ionicons name="chevron-forward" size={18} color={primaryColor} />
         </TouchableOpacity>
@@ -655,12 +971,23 @@ export default function DetallePedidoScreen() {
             )}
             {showAccionPago && (
               <TouchableOpacity
-                style={[styles.btnPrimary, { backgroundColor: '#b45309' }]}
-                onPress={handleIrAFacturas}
+                style={[
+                  styles.btnPrimary,
+                  { backgroundColor: '#b45309' },
+                  sincronizandoFactura && { opacity: 0.7 },
+                ]}
+                onPress={handleRegistrarPagoFactura}
                 activeOpacity={0.85}
+                disabled={sincronizandoFactura}
               >
-                <Ionicons name="cash-outline" size={20} color="#fff" />
-                <ThemedText style={styles.btnPrimaryText}>Registrar pago de factura</ThemedText>
+                {sincronizandoFactura ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Ionicons name="cash-outline" size={20} color="#fff" />
+                )}
+                <ThemedText style={styles.btnPrimaryText}>
+                  {sincronizandoFactura ? 'Actualizando factura…' : 'Registrar pago de factura'}
+                </ThemedText>
               </TouchableOpacity>
             )}
             {showAccionCompletar && (
@@ -688,6 +1015,106 @@ export default function DetallePedidoScreen() {
         </View>
       ) : null}
 
+      {/* Solicitud «ver detalle de precios» — una sola línea */}
+      {(verPreciosPendiente || clienteVeDetallePrecios || ultimaVerPreciosRechazada) &&
+      pedido.estado !== 'CANCELADO' ? (
+        <View
+          style={[
+            styles.verPreciosCompact,
+            {
+              backgroundColor: verPreciosPendiente
+                ? colorScheme === 'dark'
+                  ? 'rgba(30, 58, 138, 0.28)'
+                  : '#eff6ff'
+                : cardBackground,
+              borderColor: verPreciosPendiente
+                ? 'rgba(29, 78, 216, 0.4)'
+                : clienteVeDetallePrecios
+                  ? 'rgba(22, 163, 74, 0.35)'
+                  : borderSoft,
+            },
+          ]}
+        >
+          <Ionicons
+            name={
+              verPreciosPendiente
+                ? 'eye-outline'
+                : clienteVeDetallePrecios
+                  ? 'lock-open-outline'
+                  : 'close-circle-outline'
+            }
+            size={15}
+            color={
+              verPreciosPendiente
+                ? '#1d4ed8'
+                : clienteVeDetallePrecios
+                  ? '#16a34a'
+                  : '#dc2626'
+            }
+          />
+          <ThemedText
+            style={[styles.verPreciosCompactTitle, { color: textColor as string }]}
+            numberOfLines={1}
+          >
+            {verPreciosPendiente
+              ? isCliente
+                ? `Desglose pendiente · ${formatFecha(verPreciosPendiente.fecha_solicitud)}`
+                : `${verPreciosPendiente.cliente_nombre ?? 'Cliente'} · desglose · ${formatFecha(verPreciosPendiente.fecha_solicitud)}`
+              : clienteVeDetallePrecios
+                ? 'Desglose de precios habilitado'
+                : `Desglose rechazado${
+                    ultimaVerPreciosRechazada?.mensaje_rechazo
+                      ? ` · ${ultimaVerPreciosRechazada.mensaje_rechazo}`
+                      : ''
+                  }`}
+          </ThemedText>
+
+          {verPreciosPendiente && (isVendedor || isManager) ? (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.verPreciosCompactBtnGhost,
+                  {
+                    borderColor: 'rgba(29, 78, 216, 0.4)',
+                    opacity: procesandoVerPrecios ? 0.55 : 1,
+                  },
+                ]}
+                disabled={procesandoVerPrecios}
+                onPress={() => {
+                  setRechazarVerPreciosState(verPreciosPendiente);
+                  setMensajeRechazoVerPrecios('');
+                }}
+                activeOpacity={0.85}
+                hitSlop={6}
+              >
+                <ThemedText style={[styles.verPreciosCompactBtnGhostText, { color: '#1d4ed8' }]}>
+                  Rechazar
+                </ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.verPreciosCompactBtnPrimary,
+                  {
+                    backgroundColor: '#1d4ed8',
+                    opacity: procesandoVerPrecios ? 0.55 : 1,
+                  },
+                ]}
+                disabled={procesandoVerPrecios}
+                onPress={() => handleAprobarVerPrecios(verPreciosPendiente)}
+                activeOpacity={0.85}
+                hitSlop={6}
+              >
+                {procesandoVerPrecios ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <ThemedText style={styles.verPreciosCompactBtnPrimaryText}>Aprobar</ThemedText>
+                )}
+              </TouchableOpacity>
+            </>
+          ) : null}
+        </View>
+      ) : null}
+
       {/* COTIZACIONES */}
       {(() => {
         // Para el cliente: solo mostrar cotizaciones en estados que le conciernen.
@@ -699,115 +1126,242 @@ export default function DetallePedidoScreen() {
 
         if (cotizacionesVisibles.length === 0) return null;
 
-        const getEstadoCotLabel = (estado: string): { label: string; color: string } => {
+        const getEstadoCotLabel = (
+          estado: string,
+          creadorTipo?: string | null
+        ): { label: string; color: string } => {
+          const esDelCliente = creadorTipo === 'CLIENTE';
           switch (estado) {
-            case 'BORRADOR':             return { label: 'Borrador',             color: '#6b7280' };
-            case 'ENVIADA':              return { label: 'Enviada',              color: '#6366f1' };
-            case 'ENVIADA_AL_MANAGER':   return { label: 'En revisión manager',  color: '#6366f1' };
-            case 'APROBADA_POR_MANAGER': return { label: 'Aprobada por manager', color: '#16a34a' };
-            case 'ENVIADA_AL_CLIENTE':   return { label: 'Pendiente aprobación', color: '#ea580c' };
-            case 'APROBADA':             return { label: 'Aprobada',             color: '#16a34a' };
-            case 'RECHAZADA':            return { label: 'Rechazada',            color: '#dc2626' };
-            default:                     return { label: estado,                 color: '#6b7280' };
+            case 'BORRADOR':
+              return { label: 'Borrador', color: '#6b7280' };
+            case 'ENVIADA':
+              if (esDelCliente) {
+                return isCliente
+                  ? { label: 'Enviada al vendedor', color: '#6366f1' }
+                  : { label: 'Recibida del cliente', color: '#6366f1' };
+              }
+              return isCliente
+                ? { label: 'Enviada', color: '#6366f1' }
+                : { label: 'Enviada', color: '#6366f1' };
+            case 'ENVIADA_AL_MANAGER':
+              return { label: 'En revisión manager', color: '#6366f1' };
+            case 'APROBADA_POR_MANAGER':
+              return { label: 'Aprobada por manager', color: '#16a34a' };
+            case 'ENVIADA_AL_CLIENTE':
+              return { label: 'Pendiente aprobación', color: '#ea580c' };
+            case 'APROBADA':
+              if (esDelCliente && !isCliente) {
+                return { label: 'Aceptada por vendedor', color: '#16a34a' };
+              }
+              if (!esDelCliente && isCliente) {
+                return { label: 'Aceptada por cliente', color: '#16a34a' };
+              }
+              return { label: 'Aprobada', color: '#16a34a' };
+            case 'RECHAZADA':
+              if (esDelCliente && !isCliente) {
+                return { label: 'Rechazada por vendedor', color: '#dc2626' };
+              }
+              if (!esDelCliente && isCliente) {
+                return { label: 'Rechazada por cliente', color: '#dc2626' };
+              }
+              return { label: 'Rechazada', color: '#dc2626' };
+            default:
+              return { label: estado, color: '#6b7280' };
           }
         };
 
         return (
           <View style={[styles.card, { backgroundColor: cardBackground, borderColor: borderSoft }]}>
-            <SectionTitle icon="documents-outline" color={primaryColor} text="Cotizaciones" />
-
-            {/* Alerta de complementaria (solo para vendedor/manager) */}
-            {!isCliente && tieneSolicitudesAprobadasNoCubiertas && cotizacionBase ? (
-              <View
-                style={[
-                  styles.alertBox,
-                  {
-                    borderColor: '#f59e0b80',
-                    backgroundColor: colorScheme === 'dark' ? '#3b2a0c' : '#fef3c7',
-                  },
-                ]}
-              >
-                <Ionicons name="information-circle" size={18} color="#b45309" />
-                <ThemedText style={[styles.alertText, { color: '#92400e' }]}>
-                  Hay solicitudes de exámenes aprobadas posteriores a la cotización base.
-                </ThemedText>
+            <SectionTitle
+              icon="documents-outline"
+              color={primaryColor}
+              text="Cotizaciones"
+              right={
                 <TouchableOpacity
-                  style={[styles.alertBtn, { borderColor: primaryColor, backgroundColor: primaryColor }]}
-                  onPress={handleCrearComplementariaDesdePedido}
+                  onPress={handleVerCotizacionesEnListado}
                   activeOpacity={0.85}
+                  style={[styles.cotizacionListadoBtn, { borderColor: primaryColor + '45' }]}
                 >
-                  <Ionicons name="add" size={16} color="#fff" />
-                  <ThemedText style={styles.alertBtnText}>Cotización complementaria</ThemedText>
+                  <Ionicons name="list-outline" size={14} color={primaryColor} />
+                  <ThemedText style={[styles.cotizacionListadoBtnText, { color: primaryColor }]}>
+                    Ver en listado
+                  </ThemedText>
                 </TouchableOpacity>
-              </View>
-            ) : null}
+              }
+            />
 
             <View style={styles.cotizacionList}>
               {cotizacionesVisibles.map((c: any, idx: number) => {
-                const estadoCot = getEstadoCotLabel(c.estado);
-                const esPendiente = c.estado === 'ENVIADA_AL_CLIENTE';
-                return (
-                  <TouchableOpacity
-                    key={c.id}
-                    style={[
-                      styles.cotizacionRow,
-                      {
-                        borderColor: esPendiente ? '#ea580c30' : borderSoft,
-                        backgroundColor: esPendiente
-                          ? (colorScheme === 'dark' ? '#431407' : '#fff7ed')
-                          : surfaceSubtle,
+                const estadoCot = getEstadoCotLabel(c.estado, c.creador_tipo);
+                const esPendiente =
+                  c.estado === 'ENVIADA_AL_CLIENTE' ||
+                  (!isCliente && c.estado === 'ENVIADA' && c.creador_tipo === 'CLIENTE');
+                const esBorrador = c.estado === 'BORRADOR';
+                const totalCot = Number(c.total);
+                const esComplementariaNegativa =
+                  !!c.es_complementaria && Number.isFinite(totalCot) && totalCot < 0;
+                const puedeEliminarBorrador = !isCliente && esBorrador;
+                const esUltimo = idx === cotizacionesVisibles.length - 1;
+                const abrirCotizacion = () => {
+                  if (
+                    !isCliente &&
+                    c.estado === 'ENVIADA' &&
+                    c.creador_tipo === 'CLIENTE' &&
+                    c.pedido_id
+                  ) {
+                    router.push({
+                      pathname: '/nueva-cotizacion',
+                      params: {
+                        pedidoId: String(c.pedido_id),
+                        cotizacionId: String(c.id),
                       },
-                      idx === cotizacionesVisibles.length - 1 && { marginBottom: 0 },
-                    ]}
-                    onPress={() =>
-                      router.push({
-                        pathname: isCliente ? '/ver-cotizacion-cliente' : '/ver-cotizacion',
-                        params: { cotizacionId: String(c.id) },
-                      })
-                    }
-                    activeOpacity={0.7}
-                  >
+                    });
+                    return;
+                  }
+                  router.push({
+                    pathname: isCliente ? '/ver-cotizacion-cliente' : '/ver-cotizacion',
+                    params: { cotizacionId: String(c.id) },
+                  });
+                };
+                return (
+                  <View key={c.id} style={esUltimo ? undefined : { marginBottom: 10 }}>
                     <View
                       style={[
-                        styles.cotizacionIcon,
-                        { backgroundColor: esPendiente ? '#ea580c20' : primaryColor + '15' },
+                        styles.cotizacionRow,
+                        {
+                          borderColor: esComplementariaNegativa
+                            ? '#fecaca'
+                            : esPendiente
+                              ? '#ea580c30'
+                              : borderSoft,
+                          backgroundColor: esComplementariaNegativa
+                            ? colorScheme === 'dark'
+                              ? '#450a0a'
+                              : '#fef2f2'
+                            : esPendiente
+                              ? colorScheme === 'dark'
+                                ? '#431407'
+                                : '#fff7ed'
+                              : surfaceSubtle,
+                          marginBottom: 0,
+                        },
                       ]}
                     >
-                      <Ionicons
-                        name={esPendiente ? 'alert-circle-outline' : 'document-text'}
-                        size={18}
-                        color={esPendiente ? '#ea580c' : primaryColor}
-                      />
-                    </View>
-                    <View style={styles.cotizacionInfo}>
-                      <ThemedText
-                        style={[styles.cotizacionNumero, { color: esPendiente ? '#ea580c' : primaryColor }]}
-                        numberOfLines={1}
+                    <TouchableOpacity
+                      style={styles.cotizacionRowMain}
+                      onPress={abrirCotizacion}
+                      activeOpacity={0.7}
+                    >
+                      <View
+                        style={[
+                          styles.cotizacionIcon,
+                          { backgroundColor: esPendiente ? '#ea580c20' : primaryColor + '15' },
+                        ]}
                       >
-                        {c.numero_cotizacion}
-                      </ThemedText>
-                      <View style={styles.cotizacionBadgeRow}>
-                        <View
-                          style={[
-                            styles.cotizacionEstadoPill,
-                            { backgroundColor: estadoCot.color + '18' },
-                          ]}
+                        <Ionicons
+                          name={esPendiente ? 'alert-circle-outline' : 'document-text'}
+                          size={18}
+                          color={esPendiente ? '#ea580c' : primaryColor}
+                        />
+                      </View>
+                      <View style={styles.cotizacionInfo}>
+                        <ThemedText
+                          style={[styles.cotizacionNumero, { color: esPendiente ? '#ea580c' : primaryColor }]}
+                          numberOfLines={1}
                         >
-                          <ThemedText
-                            style={[styles.cotizacionEstadoText, { color: estadoCot.color }]}
+                          {c.numero_cotizacion}
+                        </ThemedText>
+                        <View style={styles.cotizacionBadgeRow}>
+                          <View
+                            style={[
+                              styles.cotizacionEstadoPill,
+                              { backgroundColor: estadoCot.color + '18' },
+                            ]}
                           >
-                            {estadoCot.label}
-                          </ThemedText>
+                            <ThemedText
+                              style={[styles.cotizacionEstadoText, { color: estadoCot.color }]}
+                            >
+                              {estadoCot.label}
+                            </ThemedText>
+                          </View>
+                          {c.es_complementaria ? (
+                            <View
+                              style={[
+                                styles.cotizacionTagPill,
+                                {
+                                  backgroundColor:
+                                    colorScheme === 'dark' ? '#3b2a0c' : '#fef3c7',
+                                  borderColor: '#f59e0b55',
+                                },
+                              ]}
+                            >
+                              <ThemedText style={[styles.cotizacionTagText, { color: '#b45309' }]}>
+                                Complementaria
+                              </ThemedText>
+                            </View>
+                          ) : null}
+                          {esComplementariaNegativa ? (
+                            <View
+                              style={[
+                                styles.cotizacionTagPill,
+                                {
+                                  backgroundColor:
+                                    colorScheme === 'dark' ? '#7f1d1d' : '#fee2e2',
+                                  borderColor: '#fca5a5',
+                                },
+                              ]}
+                            >
+                              <ThemedText style={[styles.cotizacionTagText, { color: '#dc2626' }]}>
+                                Negativa
+                              </ThemedText>
+                            </View>
+                          ) : null}
+                          {!isCliente && debeMostrarWhatsappEnRevisionVendedor(c) ? (
+                            <WhatsappEstadoCard
+                              cotizacionId={c.id}
+                              variant="badge"
+                              ocultarSiVacio
+                            />
+                          ) : null}
                         </View>
-                        {c.es_complementaria ? (
-                          <ThemedText style={[styles.cotizacionBadge, { color: textMuted }]}>
-                            · Complementaria
+                        {typeof c.total === 'number' ? (
+                          <ThemedText
+                            style={[
+                              styles.cotizacionMonto,
+                              {
+                                color: esComplementariaNegativa ? '#dc2626' : textColor,
+                              },
+                            ]}
+                          >
+                            S/ {Number(c.total).toLocaleString('es-PE', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
                           </ThemedText>
                         ) : null}
                       </View>
+                    </TouchableOpacity>
+                    {puedeEliminarBorrador ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setErrorEliminarCotizacion(null);
+                          setCotizacionAEliminar({
+                            id: c.id,
+                            numero_cotizacion: c.numero_cotizacion,
+                            es_complementaria: c.es_complementaria,
+                          });
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        style={styles.cotizacionDeleteBtn}
+                      >
+                        <Ionicons name="trash-outline" size={18} color="#dc2626" />
+                      </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity onPress={abrirCotizacion} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <Ionicons name="chevron-forward" size={18} color={esPendiente ? '#ea580c' : textMuted} />
+                    </TouchableOpacity>
                     </View>
-                    <Ionicons name="chevron-forward" size={18} color={esPendiente ? '#ea580c' : textMuted} />
-                  </TouchableOpacity>
+                  </View>
                 );
               })}
             </View>
@@ -819,178 +1373,423 @@ export default function DetallePedidoScreen() {
       <View
         style={[
           styles.card,
-          { backgroundColor: cardBackground, borderColor: borderSoft },
+          styles.panelCard,
+          {
+            backgroundColor: cardBackground,
+            borderColor:
+              solicitudesResumen.pendientes > 0
+                ? '#f59e0b55'
+                : borderSoft,
+          },
         ]}
       >
-        <SectionTitle
-          icon="mail-outline"
-          color={primaryColor}
-          text="Solicitudes del cliente"
-          right={
-            solicitudes.length > 0 ? (
-              <View style={[styles.countPill, { backgroundColor: primaryColor + '18' }]}>
-                <ThemedText style={[styles.countPillText, { color: primaryColor }]}>
-                  {solicitudes.length}
-                </ThemedText>
-              </View>
-            ) : null
-          }
+        <View
+          style={[
+            styles.panelTopStripe,
+            {
+              backgroundColor:
+                solicitudesResumen.pendientes > 0 ? '#f59e0b' : primaryColor,
+            },
+          ]}
         />
-
-        {isCliente && pedido && pedido.estado !== 'CANCELADO'
-          ? (() => {
-              const tieneSolicitudPendiente = solicitudes.some((s) => s.estado === 'PENDIENTE');
-              const tieneFactura = !!pedido.factura_id;
-              const deshabilitado = tieneSolicitudPendiente || tieneFactura;
-              return (
-                <>
-                  <TouchableOpacity
+        <View style={styles.panelBody}>
+          <View style={styles.panelHeader}>
+            <View
+              style={[
+                styles.panelIconBubble,
+                {
+                  backgroundColor:
+                    solicitudesResumen.pendientes > 0
+                      ? '#f59e0b18'
+                      : primaryColor + '16',
+                },
+              ]}
+            >
+              <Ionicons
+                name={solicitudes.length > 0 ? 'mail-unread-outline' : 'mail-outline'}
+                size={22}
+                color={solicitudesResumen.pendientes > 0 ? '#d97706' : primaryColor}
+              />
+            </View>
+            <View style={styles.panelHeaderText}>
+              <View style={styles.panelTitleRow}>
+                <ThemedText style={[styles.panelTitle, { color: textColor as string }]}>
+                  Solicitudes del cliente
+                </ThemedText>
+                {solicitudes.length > 0 ? (
+                  <View
                     style={[
-                      styles.btnSolicitar,
+                      styles.countPill,
                       {
-                        borderColor: primaryColor + '50',
-                        backgroundColor: primaryColor + '10',
+                        backgroundColor:
+                          solicitudesResumen.pendientes > 0
+                            ? '#f59e0b22'
+                            : primaryColor + '18',
                       },
-                      deshabilitado && styles.btnDisabled,
                     ]}
-                    onPress={
-                      deshabilitado
-                        ? undefined
-                        : () =>
-                            router.push({
-                              pathname: '/solicitar-agregar-examenes',
-                              params: { id: String(pedido.id) },
-                            })
-                    }
-                    activeOpacity={deshabilitado ? 1 : 0.85}
-                    disabled={deshabilitado}
                   >
-                    <Ionicons
-                      name={tieneSolicitudPendiente ? 'time-outline' : 'add-circle-outline'}
-                      size={20}
-                      color={primaryColor}
-                    />
-                    <ThemedText style={[styles.btnSolicitarText, { color: primaryColor }]}>
-                      {tieneSolicitudPendiente
-                        ? 'Hay una solicitud pendiente'
-                        : 'Solicitar agregar exámenes'}
+                    <ThemedText
+                      style={[
+                        styles.countPillText,
+                        {
+                          color:
+                            solicitudesResumen.pendientes > 0 ? '#b45309' : primaryColor,
+                        },
+                      ]}
+                    >
+                      {solicitudes.length}
                     </ThemedText>
-                  </TouchableOpacity>
-                  {tieneFactura ? (
-                    <ThemedText style={styles.facturaHint}>
-                      Factura ya creada. Para más exámenes, genere otro pedido.
-                    </ThemedText>
-                  ) : null}
-                </>
-              );
-            })()
-          : null}
-
-        {solicitudes.length === 0 ? (
-          <View style={[styles.emptyMini, { borderColor: borderSoft }]}>
-            <Ionicons name="mail-open-outline" size={24} color={textMuted} />
-            <ThemedText style={[styles.emptyMiniText, { color: textMuted }]}>
-              Sin solicitudes registradas
-            </ThemedText>
+                  </View>
+                ) : null}
+                {isCliente && pedido && pedido.estado !== 'CANCELADO'
+                  ? (() => {
+                      const tieneFactura = !!pedido.factura_id;
+                      const principalAprobada = tieneCotizacionPrincipalAprobada(
+                        cotizacionesDelPedido
+                      );
+                      const deshabilitado = tieneFactura || !principalAprobada;
+                      return (
+                        <Pressable
+                          style={({ pressed }) => [
+                            styles.solicitudAddBtn,
+                            {
+                              backgroundColor: deshabilitado
+                                ? surfaceSubtle
+                                : primaryColor,
+                              borderColor: deshabilitado ? borderSoft : primaryColor,
+                              marginLeft: 'auto',
+                              opacity: pressed && !deshabilitado ? 0.88 : 1,
+                            },
+                            deshabilitado && styles.btnDisabled,
+                          ]}
+                          onPress={
+                            deshabilitado
+                              ? undefined
+                              : () =>
+                                  router.push({
+                                    pathname: '/solicitar-agregar-examenes',
+                                    params: { id: String(pedido.id) },
+                                  })
+                          }
+                          disabled={deshabilitado}
+                          accessibilityRole="button"
+                          accessibilityLabel="Nueva cotización complementaria"
+                          hitSlop={6}
+                        >
+                          <Ionicons
+                            name="add"
+                            size={22}
+                            color={deshabilitado ? (textMuted as string) : '#fff'}
+                          />
+                        </Pressable>
+                      );
+                    })()
+                  : null}
+              </View>
+              <ThemedText style={[styles.panelSubtitle, { color: textMuted }]} numberOfLines={1}>
+                {isCliente
+                  ? 'Revisa o pide cotizaciones complementarias.'
+                  : 'Cotizaciones complementarias del cliente.'}
+              </ThemedText>
+              {isCliente && pedido && pedido.estado !== 'CANCELADO'
+                ? (() => {
+                    const tieneFactura = !!pedido.factura_id;
+                    const principalAprobada = tieneCotizacionPrincipalAprobada(
+                      cotizacionesDelPedido
+                    );
+                    if (tieneFactura) {
+                      return (
+                        <ThemedText style={styles.facturaHint}>
+                          Factura ya creada. Para más exámenes, genere otro pedido.
+                        </ThemedText>
+                      );
+                    }
+                    if (!principalAprobada) {
+                      return (
+                        <ThemedText style={[styles.facturaHint, { color: textMuted }]}>
+                          {MSG_SIN_PRINCIPAL_APROBADA}
+                        </ThemedText>
+                      );
+                    }
+                    return null;
+                  })()
+                : null}
+            </View>
           </View>
-        ) : (
-          <View style={styles.solicitudList}>
-            {solicitudesOrdenadas.map((sol, idx) => {
-              const iconName: keyof typeof Ionicons.glyphMap =
-                sol.estado === 'PENDIENTE'
-                  ? 'time-outline'
-                  : sol.estado === 'APROBADA'
-                    ? 'checkmark-circle'
-                    : 'close-circle';
-              const iconColor =
-                sol.estado === 'PENDIENTE'
-                  ? '#f59e0b'
-                  : sol.estado === 'APROBADA'
-                    ? '#16a34a'
-                    : '#dc2626';
-              const estadoLabelSol =
-                sol.estado === 'PENDIENTE'
-                  ? 'Pendiente'
-                  : sol.estado === 'APROBADA'
-                    ? 'Aprobada'
-                    : 'Rechazada';
-              const textoPopup =
-                sol.estado === 'RECHAZADA'
-                  ? sol.mensaje_rechazo || 'Sin motivo indicado'
-                  : sol.estado === 'PENDIENTE' && sol.mensaje_cliente
-                    ? sol.mensaje_cliente
-                    : sol.estado === 'PENDIENTE'
-                      ? 'Sin mensaje'
-                      : 'Aprobada';
-              return (
+
+          {solicitudes.length > 0 ? (
+            <View style={styles.solicitudStatsRow}>
+              {solicitudesResumen.pendientes > 0 ? (
                 <View
-                  key={sol.id}
                   style={[
-                    styles.solicitudRow,
-                    { backgroundColor: surfaceSubtle, borderColor: borderSoft },
+                    styles.solicitudStatChip,
+                    {
+                      backgroundColor: colorScheme === 'dark' ? '#422006' : '#fffbeb',
+                      borderColor: '#f59e0b55',
+                    },
                   ]}
                 >
-                  <View style={[styles.solicitudIconWrap, { backgroundColor: iconColor + '20' }]}>
-                    <Ionicons name={iconName} size={20} color={iconColor} />
-                  </View>
-                  <View style={styles.solicitudInfo}>
-                    <View style={styles.solicitudTopRow}>
-                      <ThemedText style={styles.solicitudTitulo}>
-                        Solicitud #{idx + 1}
-                      </ThemedText>
-                      <ThemedText style={[styles.solicitudEstado, { color: iconColor }]}>
-                        {estadoLabelSol}
-                      </ThemedText>
-                    </View>
-                    <ThemedText style={[styles.solicitudFecha, { color: textMuted }]}>
-                      {formatFecha(sol.fecha_solicitud)}
-                    </ThemedText>
-                  </View>
-                  <TouchableOpacity
-                    style={[styles.solicitudMsgBtn, { backgroundColor: primaryColor + '15' }]}
-                    onPress={() => setModalSolicitudMsg({ solicitud: sol, texto: textoPopup })}
-                    accessibilityLabel="Ver mensaje"
-                  >
-                    <Ionicons name="chatbox-ellipses-outline" size={18} color={primaryColor} />
-                  </TouchableOpacity>
-                  {(isVendedor || isManager) && sol.estado === 'PENDIENTE' ? (
-                    <View style={styles.solicitudActions}>
-                      <TouchableOpacity
-                        style={[styles.solicitudActionBtn, { backgroundColor: '#16a34a' }]}
-                        disabled={actualizandoEstado}
-                        onPress={async () => {
-                          setActualizandoEstado(true);
-                          try {
-                            await actualizarEstado(sol.id, 'APROBADA');
-                            recargarSolicitudes();
-                            if (pedidoId) {
-                              obtenerPedido(pedidoId)
-                                .then((data) => setPedidoDetail(data))
-                                .catch(() => {});
-                            }
-                          } finally {
-                            setActualizandoEstado(false);
-                          }
-                        }}
-                      >
-                        <Ionicons name="checkmark" size={16} color="#fff" />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.solicitudActionBtn, { backgroundColor: '#dc2626' }]}
-                        onPress={() => {
-                          setRechazarSolicitud(sol);
-                          setMensajeRechazo('');
-                        }}
-                      >
-                        <Ionicons name="close" size={16} color="#fff" />
-                      </TouchableOpacity>
-                    </View>
-                  ) : null}
+                  <Ionicons name="time-outline" size={13} color="#d97706" />
+                  <ThemedText style={[styles.solicitudStatText, { color: '#b45309' }]}>
+                    {solicitudesResumen.pendientes} pendiente
+                    {solicitudesResumen.pendientes !== 1 ? 's' : ''}
+                  </ThemedText>
                 </View>
-              );
-            })}
-          </View>
-        )}
+              ) : null}
+              {solicitudesResumen.aprobadas > 0 ? (
+                <View
+                  style={[
+                    styles.solicitudStatChip,
+                    {
+                      backgroundColor: colorScheme === 'dark' ? '#052e16' : '#f0fdf4',
+                      borderColor: '#16a34a44',
+                    },
+                  ]}
+                >
+                  <Ionicons name="checkmark-circle-outline" size={13} color="#16a34a" />
+                  <ThemedText style={[styles.solicitudStatText, { color: '#15803d' }]}>
+                    {solicitudesResumen.aprobadas} aprobada
+                    {solicitudesResumen.aprobadas !== 1 ? 's' : ''}
+                  </ThemedText>
+                </View>
+              ) : null}
+              {solicitudesResumen.rechazadas > 0 ? (
+                <View
+                  style={[
+                    styles.solicitudStatChip,
+                    {
+                      backgroundColor: colorScheme === 'dark' ? '#450a0a' : '#fef2f2',
+                      borderColor: '#dc262644',
+                    },
+                  ]}
+                >
+                  <Ionicons name="close-circle-outline" size={13} color="#dc2626" />
+                  <ThemedText style={[styles.solicitudStatText, { color: '#b91c1c' }]}>
+                    {solicitudesResumen.rechazadas} rechazada
+                    {solicitudesResumen.rechazadas !== 1 ? 's' : ''}
+                  </ThemedText>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {solicitudes.length === 0 ? (
+            <View
+              style={[
+                styles.solicitudEmpty,
+                { borderColor: borderSoft, backgroundColor: surfaceSubtle },
+              ]}
+            >
+              <View style={[styles.solicitudEmptyIcon, { backgroundColor: primaryColor + '12' }]}>
+                <Ionicons name="mail-open-outline" size={26} color={primaryColor} />
+              </View>
+              <ThemedText style={[styles.solicitudEmptyTitle, { color: textColor as string }]}>
+                Sin solicitudes registradas
+              </ThemedText>
+              <ThemedText style={[styles.solicitudEmptyDesc, { color: textMuted }]}>
+                {isCliente
+                  ? 'Cuando solicites una cotización complementaria, aparecerá aquí con su estado.'
+                  : 'El cliente aún no ha enviado solicitudes de ampliación para este pedido.'}
+              </ThemedText>
+            </View>
+          ) : (
+            <View style={styles.solicitudList}>
+              {solicitudesOrdenadas.map((sol, idx) => {
+                const iconColor =
+                  sol.estado === 'PENDIENTE'
+                    ? '#f59e0b'
+                    : sol.estado === 'APROBADA'
+                      ? '#16a34a'
+                      : '#dc2626';
+                const estadoLabelSol =
+                  sol.estado === 'PENDIENTE'
+                    ? 'Pendiente'
+                    : sol.estado === 'APROBADA'
+                      ? 'Aprobada'
+                      : 'Rechazada';
+                const estadoIcon: keyof typeof Ionicons.glyphMap =
+                  sol.estado === 'PENDIENTE'
+                    ? 'hourglass-outline'
+                    : sol.estado === 'APROBADA'
+                      ? 'checkmark-circle'
+                      : 'close-circle';
+                const esPendiente = String(sol.estado).toUpperCase() === 'PENDIENTE';
+                const esTappable =
+                  esPendiente ||
+                  Boolean(
+                    sol.cotizacion_complementaria_id ??
+                      resolverCotizacionComplementariaSolicitud(sol, cotizacionesPedidoRefs)
+                  );
+                const cardBg =
+                  esPendiente
+                    ? colorScheme === 'dark'
+                      ? '#422006'
+                      : '#fffbeb'
+                    : sol.estado === 'RECHAZADA'
+                      ? colorScheme === 'dark'
+                        ? '#450a0a'
+                        : '#fef2f2'
+                      : surfaceSubtle;
+                const cardStyle = [
+                  styles.solicitudCard,
+                  {
+                    backgroundColor: cardBg,
+                    borderColor: esPendiente ? iconColor + '50' : borderSoft,
+                    borderLeftColor: iconColor,
+                  },
+                  esTappable && styles.solicitudCardTappable,
+                ];
+                const cardBody = (
+                  <>
+                    <View style={styles.solicitudCardHeader}>
+                      <View style={styles.solicitudCardHeaderLeft}>
+                        <View
+                          style={[
+                            styles.solicitudStatusIcon,
+                            { backgroundColor: iconColor + '18' },
+                          ]}
+                        >
+                          <Ionicons name={estadoIcon} size={18} color={iconColor} />
+                        </View>
+                        <View style={styles.solicitudInfo}>
+                          <ThemedText style={[styles.solicitudEyebrow, { color: textMuted }]}>
+                            Solicitud #{idx + 1}
+                          </ThemedText>
+                          <ThemedText style={styles.solicitudTitulo}>
+                            Cotización complementaria
+                          </ThemedText>
+                          <View style={styles.solicitudMetaRow}>
+                            <Ionicons
+                              name="calendar-outline"
+                              size={12}
+                              color={textMuted as string}
+                            />
+                            <ThemedText style={[styles.solicitudFecha, { color: textMuted }]}>
+                              {formatFecha(sol.fecha_solicitud)}
+                              {sol.cliente_nombre ? ` · ${sol.cliente_nombre}` : ''}
+                            </ThemedText>
+                          </View>
+                          {sol.fecha_revision && sol.estado !== 'PENDIENTE' ? (
+                            <View style={styles.solicitudMetaRow}>
+                              <Ionicons
+                                name={
+                                  sol.estado === 'APROBADA'
+                                    ? 'checkmark-done-outline'
+                                    : 'close-circle-outline'
+                                }
+                                size={12}
+                                color={iconColor}
+                              />
+                              <ThemedText
+                                style={[styles.solicitudFechaRevision, { color: iconColor }]}
+                              >
+                                {sol.estado === 'APROBADA' ? 'Aprobada' : 'Rechazada'}{' '}
+                                {formatFecha(sol.fecha_revision)}
+                              </ThemedText>
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
+                      <View
+                        style={[
+                          styles.solicitudEstadoPill,
+                          { backgroundColor: iconColor + '18', borderColor: iconColor + '40' },
+                        ]}
+                      >
+                        <ThemedText style={[styles.solicitudEstadoPillText, { color: iconColor }]}>
+                          {estadoLabelSol}
+                        </ThemedText>
+                      </View>
+                    </View>
+
+                    {sol.mensaje_cliente ? (
+                      <View
+                        style={[
+                          styles.solicitudQuote,
+                          {
+                            backgroundColor: cardBackground,
+                            borderColor: borderSoft,
+                          },
+                        ]}
+                      >
+                        <ThemedText style={[styles.solicitudQuoteLabel, { color: textMuted }]}>
+                          Mensaje del cliente
+                        </ThemedText>
+                        <ThemedText
+                          style={[styles.solicitudQuoteBody, { color: textColor as string }]}
+                          numberOfLines={esPendiente ? 3 : undefined}
+                        >
+                          {sol.mensaje_cliente}
+                        </ThemedText>
+                      </View>
+                    ) : null}
+
+                    {sol.estado === 'RECHAZADA' && sol.mensaje_rechazo ? (
+                      <View
+                        style={[
+                          styles.solicitudQuote,
+                          {
+                            backgroundColor:
+                              colorScheme === 'dark' ? 'rgba(69, 10, 10, 0.5)' : '#fff',
+                            borderColor: '#fecaca',
+                          },
+                        ]}
+                      >
+                        <ThemedText style={[styles.solicitudQuoteLabel, { color: '#b91c1c' }]}>
+                          Motivo del rechazo
+                        </ThemedText>
+                        <ThemedText style={[styles.solicitudQuoteBody, { color: '#991b1b' }]}>
+                          {sol.mensaje_rechazo}
+                        </ThemedText>
+                      </View>
+                    ) : null}
+
+                    {esTappable ? (
+                      <View
+                        style={[styles.solicitudTapRow, { borderTopColor: iconColor + '25' }]}
+                      >
+                        <Ionicons
+                          name={esPendiente ? 'eye-outline' : 'document-text-outline'}
+                          size={16}
+                          color={primaryColor}
+                        />
+                        <ThemedText style={[styles.solicitudTapText, { color: primaryColor }]}>
+                          {esPendiente
+                            ? 'Revisar cotización y mensaje'
+                            : 'Ver cotización complementaria'}
+                        </ThemedText>
+                        <Ionicons name="chevron-forward" size={16} color={primaryColor} />
+                      </View>
+                    ) : null}
+                  </>
+                );
+
+                if (esTappable) {
+                  return (
+                    <Pressable
+                      key={sol.id}
+                      style={({ pressed }) => [
+                        ...cardStyle,
+                        pressed && { opacity: 0.92, transform: [{ scale: 0.995 }] },
+                      ]}
+                      onPress={() => abrirSolicitud(sol)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Solicitud complementaria ${idx + 1}, ${estadoLabelSol}`}
+                    >
+                      {cardBody}
+                    </Pressable>
+                  );
+                }
+
+                return (
+                  <View key={sol.id} style={cardStyle}>
+                    {cardBody}
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
       </View>
 
       {/* HISTORIAL (timeline) */}
@@ -1002,7 +1801,7 @@ export default function DetallePedidoScreen() {
       >
         <SectionTitle icon="time-outline" color={primaryColor} text="Historial" />
         <ThemedText style={[styles.timelineOrdenHint, { color: textMuted }]}>
-          Orden: del más antiguo al más reciente (auditoría del pedido).
+          Del más antiguo al más reciente.
         </ThemedText>
         {historial.length === 0 ? (
           <View style={[styles.emptyMini, { borderColor: borderSoft }]}>
@@ -1013,18 +1812,40 @@ export default function DetallePedidoScreen() {
           </View>
         ) : (
           <View style={styles.timeline}>
-            {historial.map((h, idx) => (
+            {historial.map((h, idx) => {
+              const dotColor = h.esComplementariaAusente ? '#ea580c' : primaryColor;
+              const tipoColor = h.esComplementariaAusente ? '#b45309' : primaryColor;
+              return (
               <View key={h.reactKey} style={styles.timelineItem}>
                 <View style={styles.timelineLeft}>
-                  <View style={[styles.timelineDot, { backgroundColor: primaryColor }]} />
+                  <View style={[styles.timelineDot, { backgroundColor: dotColor }]} />
                   {idx < historial.length - 1 ? (
-                    <View style={[styles.timelineLine, { backgroundColor: primaryColor + '30' }]} />
+                    <View style={[styles.timelineLine, { backgroundColor: dotColor + '30' }]} />
                   ) : null}
                 </View>
                 <View style={styles.timelineBody}>
-                  <ThemedText style={[styles.timelineTipo, { color: primaryColor }]}>
-                    {h.etiquetaTipo}
-                  </ThemedText>
+                  <View style={styles.timelineTipoRow}>
+                    <ThemedText style={[styles.timelineTipo, { color: tipoColor }]}>
+                      {h.etiquetaTipo}
+                    </ThemedText>
+                    {h.esComplementariaAusente ? (
+                      <View
+                        style={[
+                          styles.historialTagPill,
+                          {
+                            backgroundColor:
+                              colorScheme === 'dark' ? '#3b2a0c' : '#ffedd5',
+                            borderColor: '#ea580c44',
+                          },
+                        ]}
+                      >
+                        <Ionicons name="person-remove-outline" size={11} color="#c2410c" />
+                        <ThemedText style={[styles.historialTagText, { color: '#c2410c' }]}>
+                          Trabajador ausente
+                        </ThemedText>
+                      </View>
+                    ) : null}
+                  </View>
                   <ThemedText style={styles.timelineDesc}>{h.descripcion}</ThemedText>
                   {h.usuario ? (
                     <ThemedText style={[styles.timelineMeta, { color: textMuted }]}>
@@ -1051,7 +1872,8 @@ export default function DetallePedidoScreen() {
                   </ThemedText>
                 </View>
               </View>
-            ))}
+            );
+            })}
           </View>
         )}
       </View>
@@ -1064,38 +1886,71 @@ export default function DetallePedidoScreen() {
         <View
           style={[
             styles.card,
-            styles.cancelSectionCard,
+            styles.panelCard,
             {
               backgroundColor: cardBackground,
-              borderColor: cancelacionPendiente ? 'rgba(220, 38, 38, 0.35)' : borderSoft,
+              borderColor: cancelacionPendiente
+                ? 'rgba(220, 38, 38, 0.38)'
+                : ultimaCancelacionRechazada
+                  ? 'rgba(220, 38, 38, 0.22)'
+                  : borderSoft,
             },
           ]}
         >
           <View
             style={[
-              styles.cancelSectionStripe,
+              styles.panelTopStripe,
               {
                 backgroundColor: cancelacionPendiente
                   ? '#dc2626'
-                  : colorScheme === 'dark'
-                    ? '#475569'
-                    : '#cbd5e1',
+                  : ultimaCancelacionRechazada
+                    ? '#f97316'
+                    : colorScheme === 'dark'
+                      ? '#64748b'
+                      : '#94a3b8',
               },
             ]}
           />
-          <View style={styles.cancelSectionBody}>
-            <View style={styles.cancelSectionHeader}>
-              <View style={styles.cancelSectionHeaderIcon}>
+          <View style={styles.panelBody}>
+            <View style={styles.panelHeader}>
+              <View
+                style={[
+                  styles.panelIconBubble,
+                  {
+                    backgroundColor: cancelacionPendiente
+                      ? '#dc262618'
+                      : ultimaCancelacionRechazada
+                        ? '#f9731618'
+                        : colorScheme === 'dark'
+                          ? '#334155'
+                          : '#f1f5f9',
+                  },
+                ]}
+              >
                 <Ionicons
-                  name={cancelacionPendiente ? 'hourglass-outline' : 'ban-outline'}
-                  size={18}
-                  color={cancelacionPendiente ? '#dc2626' : primaryColor}
+                  name={
+                    cancelacionPendiente
+                      ? 'hourglass-outline'
+                      : ultimaCancelacionRechazada
+                        ? 'alert-circle-outline'
+                        : 'ban-outline'
+                  }
+                  size={22}
+                  color={
+                    cancelacionPendiente
+                      ? '#dc2626'
+                      : ultimaCancelacionRechazada
+                        ? '#ea580c'
+                        : colorScheme === 'dark'
+                          ? '#94a3b8'
+                          : '#64748b'
+                  }
                 />
               </View>
-              <View style={styles.cancelSectionHeaderText}>
-                <View style={styles.cancelSectionTitleRow}>
+              <View style={styles.panelHeaderText}>
+                <View style={styles.panelTitleRow}>
                   <ThemedText
-                    style={[styles.cancelSectionTitle, { color: textColor as string }]}
+                    style={[styles.panelTitle, { color: textColor as string }]}
                     numberOfLines={2}
                   >
                     Cancelación del pedido
@@ -1109,7 +1964,7 @@ export default function DetallePedidoScreen() {
                     </View>
                   ) : null}
                 </View>
-                <ThemedText style={[styles.cancelSectionSubtitle, { color: textMuted }]}>
+                <ThemedText style={[styles.panelSubtitle, { color: textMuted }]}>
                   {cancelacionPendiente
                     ? isCliente
                       ? 'Tu vendedor debe aprobar o rechazar la solicitud.'
@@ -1133,7 +1988,9 @@ export default function DetallePedidoScreen() {
                 ]}
               >
                 <View style={styles.cancelPanelLead}>
-                  <Ionicons name="document-text-outline" size={18} color="#dc2626" />
+                  <View style={[styles.cancelPanelLeadIcon, { backgroundColor: '#dc262618' }]}>
+                    <Ionicons name="document-text-outline" size={16} color="#dc2626" />
+                  </View>
                   <ThemedText
                     style={[
                       styles.cancelPanelLeadText,
@@ -1176,7 +2033,9 @@ export default function DetallePedidoScreen() {
                     </ThemedText>
                   </View>
                 ) : !isCliente ? (
-                  <ThemedText style={[styles.cancelPanelMeta, { color: textMuted, fontStyle: 'italic' }]}>
+                  <ThemedText
+                    style={[styles.cancelPanelMeta, { color: textMuted, fontStyle: 'italic' }]}
+                  >
                     El cliente no dejó mensaje adjunto.
                   </ThemedText>
                 ) : null}
@@ -1230,13 +2089,16 @@ export default function DetallePedidoScreen() {
                 style={[
                   styles.cancelPanel,
                   {
-                    borderColor: borderSoft,
-                    backgroundColor: surfaceSubtle,
+                    borderColor: 'rgba(249, 115, 22, 0.28)',
+                    backgroundColor:
+                      colorScheme === 'dark' ? 'rgba(67, 20, 7, 0.55)' : '#fff7ed',
                   },
                 ]}
               >
                 <View style={styles.cancelPanelLead}>
-                  <Ionicons name="information-circle-outline" size={18} color="#dc2626" />
+                  <View style={[styles.cancelPanelLeadIcon, { backgroundColor: '#f9731618' }]}>
+                    <Ionicons name="information-circle-outline" size={16} color="#ea580c" />
+                  </View>
                   <ThemedText style={[styles.cancelPanelLeadText, { color: textColor as string }]}>
                     Tu última solicitud fue rechazada
                   </ThemedText>
@@ -1271,7 +2133,8 @@ export default function DetallePedidoScreen() {
                   styles.cancelCtaButton,
                   {
                     borderColor: 'rgba(220, 38, 38, 0.35)',
-                    backgroundColor: colorScheme === 'dark' ? 'rgba(42, 10, 12, 0.9)' : '#fef2f2',
+                    backgroundColor:
+                      colorScheme === 'dark' ? 'rgba(42, 10, 12, 0.9)' : '#fef2f2',
                   },
                 ]}
                 onPress={() => {
@@ -1318,90 +2181,6 @@ export default function DetallePedidoScreen() {
           </View>
         </View>
       ) : null}
-
-      {/* Modal: ver mensaje */}
-      <Modal visible={!!modalSolicitudMsg} animationType="fade" transparent>
-        <Pressable style={styles.modalOverlay} onPress={() => setModalSolicitudMsg(null)}>
-          <Pressable
-            style={[styles.modalBox, { backgroundColor: cardBackground }]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            <ThemedText style={styles.modalTitle}>
-              {modalSolicitudMsg?.solicitud.estado === 'RECHAZADA'
-                ? 'Motivo de rechazo'
-                : 'Mensaje'}
-            </ThemedText>
-            <ThemedText style={styles.modalBody}>{modalSolicitudMsg?.texto}</ThemedText>
-            <TouchableOpacity
-              style={[styles.modalCerrar, { backgroundColor: primaryColor }]}
-              onPress={() => setModalSolicitudMsg(null)}
-            >
-              <ThemedText style={styles.modalCerrarText}>Cerrar</ThemedText>
-            </TouchableOpacity>
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* Modal: rechazar */}
-      <Modal visible={!!rechazarSolicitud} animationType="fade" transparent>
-        <Pressable
-          style={styles.modalOverlay}
-          onPress={() => !actualizandoEstado && setRechazarSolicitud(null)}
-        >
-          <Pressable
-            style={[styles.modalBox, { backgroundColor: cardBackground }]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            <ThemedText style={styles.modalTitle}>Rechazar solicitud</ThemedText>
-            <ThemedText style={styles.modalSubtitle}>
-              Indique el motivo (el cliente lo verá):
-            </ThemedText>
-            <TextInput
-              style={[
-                styles.modalInput,
-                { borderColor: borderSoft, color: textColor as string },
-              ]}
-              placeholder="Motivo de rechazo"
-              placeholderTextColor={textMuted as string}
-              value={mensajeRechazo}
-              onChangeText={setMensajeRechazo}
-              multiline
-              numberOfLines={3}
-            />
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={styles.modalBtnCancel}
-                onPress={() => setRechazarSolicitud(null)}
-                disabled={actualizandoEstado}
-              >
-                <ThemedText>Cancelar</ThemedText>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtnRechazar, { backgroundColor: '#dc2626' }]}
-                onPress={async () => {
-                  if (!rechazarSolicitud || !mensajeRechazo.trim()) return;
-                  setActualizandoEstado(true);
-                  try {
-                    await actualizarEstado(
-                      rechazarSolicitud.id,
-                      'RECHAZADA',
-                      mensajeRechazo.trim()
-                    );
-                    setRechazarSolicitud(null);
-                    setMensajeRechazo('');
-                    recargarSolicitudes();
-                  } finally {
-                    setActualizandoEstado(false);
-                  }
-                }}
-                disabled={actualizandoEstado || !mensajeRechazo.trim()}
-              >
-                <ThemedText style={styles.modalBtnRechazarText}>Rechazar</ThemedText>
-              </TouchableOpacity>
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
 
       {/* Modal: cliente solicita cancelación */}
       <Modal visible={mostrarModalCancelar} animationType="fade" transparent>
@@ -1592,6 +2371,129 @@ export default function DetallePedidoScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      {/* Modal: vendedor/manager rechaza la solicitud «ver detalle de precios» */}
+      <Modal visible={!!rechazarVerPreciosState} animationType="fade" transparent>
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => !procesandoVerPrecios && setRechazarVerPreciosState(null)}
+        >
+          <Pressable
+            style={[styles.modalBox, { backgroundColor: cardBackground }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.modalHeaderRow}>
+              <View style={[styles.modalIconCircle, { backgroundColor: '#dbeafe' }]}>
+                <Ionicons name="close-outline" size={22} color="#1d4ed8" />
+              </View>
+              <ThemedText style={styles.modalTitle}>
+                Rechazar solicitud de ver precios
+              </ThemedText>
+            </View>
+            <ThemedText style={[styles.modalSubtitle, { color: textMuted }]}>
+              El cliente verá tu mensaje. Indica por qué no habilitas el detalle de precios.
+            </ThemedText>
+            <TextInput
+              style={[
+                styles.modalInput,
+                { borderColor: borderSoft, color: textColor as string, minHeight: 96 },
+              ]}
+              placeholder="Motivo del rechazo"
+              placeholderTextColor={textMuted as string}
+              value={mensajeRechazoVerPrecios}
+              onChangeText={setMensajeRechazoVerPrecios}
+              multiline
+              numberOfLines={4}
+              maxLength={2000}
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalBtnCancel}
+                onPress={() => setRechazarVerPreciosState(null)}
+                disabled={procesandoVerPrecios}
+              >
+                <ThemedText>Cancelar</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.modalBtnRechazar,
+                  {
+                    backgroundColor: '#1d4ed8',
+                    opacity:
+                      procesandoVerPrecios || !mensajeRechazoVerPrecios.trim() ? 0.6 : 1,
+                  },
+                ]}
+                onPress={handleRechazarVerPrecios}
+                disabled={procesandoVerPrecios || !mensajeRechazoVerPrecios.trim()}
+              >
+                {procesandoVerPrecios ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <ThemedText style={styles.modalBtnRechazarText}>Rechazar</ThemedText>
+                )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal visible={!!cotizacionAEliminar} animationType="fade" transparent>
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => {
+            if (!eliminandoCotizacion) {
+              setCotizacionAEliminar(null);
+              setErrorEliminarCotizacion(null);
+            }
+          }}
+        >
+          <Pressable
+            style={[styles.modalBox, { backgroundColor: cardBackground }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <ThemedText style={styles.modalTitle}>¿Eliminar borrador?</ThemedText>
+            <ThemedText style={[styles.modalSubtitle, { color: textMuted }]}>
+              ¿Está seguro de que desea eliminar la cotización{' '}
+              {cotizacionAEliminar?.numero_cotizacion ?? ''}? Esta acción no se puede deshacer.
+              {cotizacionAEliminar && !cotizacionAEliminar.es_complementaria ? (
+                <>
+                  {'\n\n'}
+                  Al ser la cotización principal, también se eliminarán las complementarias en borrador
+                  vinculadas.
+                </>
+              ) : null}
+            </ThemedText>
+            {errorEliminarCotizacion ? (
+              <ThemedText style={[styles.modalSubtitle, { color: '#dc2626', marginTop: 8 }]}>
+                {errorEliminarCotizacion}
+              </ThemedText>
+            ) : null}
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalBtnCancel}
+                onPress={() => {
+                  setCotizacionAEliminar(null);
+                  setErrorEliminarCotizacion(null);
+                }}
+                disabled={eliminandoCotizacion}
+              >
+                <ThemedText>Cancelar</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtnRechazar, { backgroundColor: '#dc2626' }]}
+                onPress={confirmarEliminarCotizacion}
+                disabled={eliminandoCotizacion}
+              >
+                {eliminandoCotizacion ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <ThemedText style={styles.modalBtnRechazarText}>Eliminar</ThemedText>
+                )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </TuSaludScreenShell>
   );
 }
@@ -1708,6 +2610,47 @@ const styles = StyleSheet.create({
   cardAccent: {
     borderWidth: 1.5,
   },
+  verPreciosCompact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 14,
+  },
+  verPreciosCompactTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  verPreciosCompactBtnGhost: {
+    flexShrink: 0,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  verPreciosCompactBtnGhostText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  verPreciosCompactBtnPrimary: {
+    flexShrink: 0,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 7,
+    minWidth: 72,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  verPreciosCompactBtnPrimaryText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
 
   /* Section title */
   sectionTitleRow: {
@@ -1754,9 +2697,11 @@ const styles = StyleSheet.create({
   metaValue: { fontSize: 14, fontWeight: '600', marginTop: 2 },
 
   /* Stats tiles */
-  statsRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  statsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
+  statsRowCompact: { flexDirection: 'column' },
   statTile: {
     flex: 1,
+    minWidth: 140,
     borderRadius: 12,
     borderWidth: 1,
     paddingVertical: 14,
@@ -1823,19 +2768,38 @@ const styles = StyleSheet.create({
   alertBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
 
   /* Cotizaciones */
-  cotizacionBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3, flexWrap: 'wrap' },
+  cotizacionBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' },
+  cotizacionTagPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  cotizacionTagText: { fontSize: 10, fontWeight: '700' },
   cotizacionEstadoPill: { paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 },
   cotizacionEstadoText: { fontSize: 11, fontWeight: '700' },
   cotizacionList: { gap: 8 },
   cotizacionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 8,
     paddingVertical: 12,
     paddingHorizontal: 12,
     borderRadius: 10,
     borderWidth: 1,
     marginBottom: 0,
+  },
+  cotizacionRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minWidth: 0,
+  },
+  cotizacionDeleteBtn: {
+    padding: 6,
+    borderRadius: 8,
+    backgroundColor: '#fef2f2',
   },
   cotizacionIcon: {
     width: 36,
@@ -1846,71 +2810,290 @@ const styles = StyleSheet.create({
   },
   cotizacionInfo: { flex: 1, minWidth: 0 },
   cotizacionNumero: { fontSize: 14, fontWeight: '700' },
+  cotizacionMonto: { fontSize: 13, fontWeight: '800', marginTop: 4 },
+  cotizacionListadoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  cotizacionListadoBtnText: { fontSize: 11.5, fontWeight: '700' },
   cotizacionBadge: { fontSize: 11, marginTop: 2 },
 
-  /* Solicitar agregar */
-  btnSolicitar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    marginBottom: 12,
-  },
-  btnSolicitarText: { fontSize: 14, fontWeight: '700' },
   facturaHint: {
-    fontSize: 12,
+    fontSize: 11.5,
     color: '#b91c1c',
-    textAlign: 'center',
-    marginTop: -6,
-    marginBottom: 10,
+    textAlign: 'left',
+    marginTop: 2,
+    lineHeight: 15,
   },
 
-  /* Solicitud rows */
-  solicitudList: { gap: 8 },
-  solicitudRow: {
+  /* Shared panel chrome (solicitudes + cancelación) */
+  panelCard: {
+    padding: 0,
+    overflow: 'hidden',
+  },
+  panelTopStripe: {
+    height: 4,
+    width: '100%',
+  },
+  panelBody: {
+    padding: 16,
+    gap: 14,
+  },
+  panelHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  panelIconBubble: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  panelHeaderText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  panelTitleRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  panelTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  panelSubtitle: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+
+  /* Solicitudes del cliente */
+  solicitudStatsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  solicitudStatChip: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  solicitudStatDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  solicitudStatText: { fontSize: 11.5, fontWeight: '700' },
+  solicitudAddBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  solicitudEmpty: {
+    alignItems: 'center',
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 8,
+  },
+  solicitudEmptyIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  solicitudEmptyTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
+  solicitudEmptyDesc: { fontSize: 13, textAlign: 'center', lineHeight: 18, maxWidth: 320 },
+
+  /* Solicitud cards */
+  solicitudList: { gap: 12 },
+  solicitudCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderLeftWidth: 4,
+    padding: 14,
     gap: 12,
-    paddingVertical: 12,
+  },
+  solicitudCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  solicitudCardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
+  },
+  solicitudStatusIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  solicitudNumChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  solicitudNumChipText: { fontSize: 12, fontWeight: '800' },
+  solicitudInfo: { flex: 1, minWidth: 0 },
+  solicitudEyebrow: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.45,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  solicitudTitulo: { fontSize: 14.5, fontWeight: '800' },
+  solicitudMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 4,
+  },
+  solicitudFecha: { fontSize: 12, lineHeight: 16, flex: 1 },
+  solicitudFechaRevision: { fontSize: 11.5, fontWeight: '700', flex: 1 },
+  solicitudEstadoPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  solicitudEstadoPillText: { fontSize: 10.5, fontWeight: '800', textTransform: 'uppercase' },
+  solicitudQuote: {
+    borderWidth: 1,
+    borderRadius: 10,
     paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  solicitudQuoteLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.35,
+  },
+  solicitudQuoteBody: { fontSize: 13, lineHeight: 18 },
+  solicitudCotHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderRadius: 10,
     borderWidth: 1,
   },
-  solicitudIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  solicitudInfo: { flex: 1, minWidth: 0 },
-  solicitudTopRow: {
+  solicitudCotHintText: { flex: 1, fontSize: 12, fontWeight: '700' },
+  solicitudMensajeBox: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  solicitudMensajeText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  solicitudCardTappable: {
+    cursor: 'pointer' as const,
+  },
+  solicitudTapRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  solicitudTapText: { fontSize: 13, fontWeight: '700', flex: 1 },
+  solicitudCardFooter: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
-  solicitudTitulo: { fontSize: 14, fontWeight: '700' },
-  solicitudEstado: { fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
-  solicitudFecha: { fontSize: 12, marginTop: 2 },
-  solicitudMsgBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  solicitudBtnPrimary: {
+    flex: 1,
+    minWidth: 160,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
   },
-  solicitudActions: { flexDirection: 'row', gap: 6 },
-  solicitudActionBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  solicitudBtnPrimaryText: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  solicitudBtnSecondary: {
+    flex: 1,
+    minWidth: 140,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    backgroundColor: '#16a34a10',
   },
+  solicitudBtnSecondaryText: { fontSize: 13, fontWeight: '800' },
+  solicitudBtnDanger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    backgroundColor: '#dc262610',
+  },
+  solicitudBtnDangerText: { fontSize: 13, fontWeight: '800' },
+  solicitudBtnOutline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignSelf: 'flex-start',
+  },
+  solicitudBtnOutlineText: { fontSize: 13, fontWeight: '700' },
 
   /* Empty mini */
   emptyMini: {
@@ -1931,7 +3114,24 @@ const styles = StyleSheet.create({
   timelineDot: { width: 10, height: 10, borderRadius: 5, marginTop: 4 },
   timelineLine: { flex: 1, width: 2, marginTop: 4 },
   timelineBody: { flex: 1, gap: 2 },
-  timelineTipo: { fontSize: 11, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.35, marginBottom: 2 },
+  timelineTipoRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
+  },
+  timelineTipo: { fontSize: 11, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.35 },
+  historialTagPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  historialTagText: { fontSize: 10, fontWeight: '700' },
   timelineDesc: { fontSize: 14, fontWeight: '600' },
   timelineMeta: { fontSize: 12 },
   timelineFecha: { fontSize: 11, marginTop: 2 },
@@ -2121,46 +3321,6 @@ const styles = StyleSheet.create({
   },
 
   /* Cancelación del pedido (tarjeta al final) */
-  cancelSectionCard: {
-    padding: 0,
-    overflow: 'hidden',
-  },
-  cancelSectionStripe: {
-    height: 4,
-    width: '100%',
-  },
-  cancelSectionBody: {
-    padding: 16,
-    gap: 14,
-  },
-  cancelSectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-  },
-  cancelSectionHeaderIcon: {
-    paddingTop: 1,
-  },
-  cancelSectionHeaderText: {
-    flex: 1,
-    minWidth: 0,
-    gap: 6,
-  },
-  cancelSectionTitleRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 8,
-  },
-  cancelSectionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    flexShrink: 1,
-  },
-  cancelSectionSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
-  },
   cancelStatusPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2190,7 +3350,15 @@ const styles = StyleSheet.create({
   cancelPanelLead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
+  },
+  cancelPanelLeadIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   cancelPanelLeadText: {
     fontSize: 15,
@@ -2201,6 +3369,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    paddingLeft: 40,
   },
   cancelPanelMeta: {
     fontSize: 12,
@@ -2256,7 +3425,7 @@ const styles = StyleSheet.create({
   },
   cancelCtaButton: {
     borderRadius: 14,
-    borderWidth: 1,
+    borderWidth: 1.5,
     overflow: 'hidden',
   },
   cancelCtaInner: {
@@ -2275,7 +3444,7 @@ const styles = StyleSheet.create({
   },
   cancelCtaTitle: {
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   cancelCtaHint: {
     fontSize: 12,

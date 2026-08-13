@@ -4,6 +4,8 @@ import { storage } from '@/services/storage';
 import type { Cotizacion, CreadorCotizacion } from '@/constants/ventasData';
 import type { TipoItem, TipoEmo } from '@/lib/items';
 import { getTipoItem, toApiItem } from '@/lib/items';
+import { extraerPerfilOrigenDesdeSnapshot } from '@/lib/cotizacionPreview';
+import { sumarTotalCotizacionItems } from '@/lib/cotizacionTotal';
 
 /**
  * Item de cotización (modelo HÍBRIDO):
@@ -56,6 +58,15 @@ export interface CotizacionItem {
   perfil_nombre?: string | null;
   /** Snapshot del perfil con los exámenes y categorías incluidas (solo PERFIL). */
   examenes_snapshot?: PerfilSnapshot | null;
+  /**
+   * Perfil de origen para líneas EXAMEN que provienen de un perfil EMO expandido.
+   * Se extrae de `examenes_snapshot_json` cuando el snapshot tiene
+   * `origen: 'examen_de_perfil'` (ver `lib/cotizacionPreview.ts`). Permite
+   * reconstruir la agrupación por perfil en vistas downstream (cliente, factura).
+   */
+  perfil_origen_id?: number | null;
+  perfil_origen_nombre?: string | null;
+  perfil_origen_tipo_emo?: TipoEmo | null;
 }
 
 // Respuesta lista: backend devuelve numero_pedido, empresa_nombre
@@ -69,6 +80,7 @@ interface CotizacionRowApi {
   estado: string;
   total: number;
   fecha: string;
+  created_at?: string | null;
   creador_tipo?: string;
   creador_id?: number | null;
   es_complementaria?: number | boolean;
@@ -114,7 +126,10 @@ function parsePerfilSnapshot(raw: unknown): PerfilSnapshot | null {
 }
 
 function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = []): Cotizacion {
-  const total = Number(row.total ?? 0);
+  const total =
+    items.length > 0
+      ? sumarTotalCotizacionItems(items)
+      : Number(row.total ?? 0);
   return {
     id: row.id,
     numero_cotizacion: row.numero_cotizacion,
@@ -122,6 +137,10 @@ function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = [])
     pedido_numero: row.numero_pedido ?? `PED-${row.pedido_id}`,
     cliente_nombre: row.empresa_nombre ?? '—',
     fecha: typeof row.fecha === 'string' ? row.fecha.split('T')[0] : String(row.fecha ?? ''),
+    created_at:
+      row.created_at != null && String(row.created_at).trim() !== ''
+        ? String(row.created_at)
+        : null,
     estado: row.estado as Cotizacion['estado'],
     items: items.map((i) => ({
       tipo_item: i.tipo_item,
@@ -135,6 +154,9 @@ function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = [])
       variacion_pct: i.variacion_pct ?? 0,
       perfil_nombre: i.perfil_nombre ?? null,
       examen_nombre: i.examen_nombre ?? null,
+      perfil_origen_id: i.perfil_origen_id ?? null,
+      perfil_origen_nombre: i.perfil_origen_nombre ?? null,
+      perfil_origen_tipo_emo: i.perfil_origen_tipo_emo ?? null,
     })),
     total,
     solicitud_manager_pendiente: Boolean(row.solicitud_manager_pendiente),
@@ -142,6 +164,7 @@ function mapRowToCotizacion(row: CotizacionRowApi, items: CotizacionItem[] = [])
     creador_tipo: (row.creador_tipo as CreadorCotizacion) ?? 'VENDEDOR',
     cotizacion_base_id: row.cotizacion_base_id ?? undefined,
     es_complementaria: Boolean(row.es_complementaria),
+    wizard_snapshot_json: row.wizard_snapshot_json ?? undefined,
     notas_manager: row.notas_manager != null ? String(row.notas_manager) : undefined,
   };
 }
@@ -154,6 +177,14 @@ function mapItemsFromApi(
     const nombre = i.nombre
       ?? (tipo_item === 'PERFIL' ? i.perfil_nombre : i.examen_nombre)
       ?? (tipo_item === 'PERFIL' ? 'Perfil' : 'Examen');
+    const snapshot = parsePerfilSnapshot(i.examenes_snapshot_json);
+    // Si el snapshot es de tipo `examen_de_perfil` (línea EXAMEN expandida de un
+    // perfil EMO), extraemos los campos `perfil_origen_*` para que las vistas
+    // downstream puedan re-agrupar bajo el perfil.
+    const perfilOrigen =
+      tipo_item === 'EXAMEN'
+        ? extraerPerfilOrigenDesdeSnapshot(snapshot)
+        : null;
     return {
       id: i.id,
       tipo_item,
@@ -168,7 +199,10 @@ function mapItemsFromApi(
       subtotal: i.subtotal != null ? Number(i.subtotal) : undefined,
       examen_nombre: i.examen_nombre ?? null,
       perfil_nombre: i.perfil_nombre ?? null,
-      examenes_snapshot: parsePerfilSnapshot(i.examenes_snapshot_json),
+      examenes_snapshot: snapshot,
+      perfil_origen_id: perfilOrigen?.perfil_origen_id ?? null,
+      perfil_origen_nombre: perfilOrigen?.perfil_origen_nombre ?? null,
+      perfil_origen_tipo_emo: perfilOrigen?.perfil_origen_tipo_emo ?? null,
     };
   });
 }
@@ -289,6 +323,7 @@ export function useCotizaciones() {
       pedido_id: number;
       cotizacion_base_id?: number | null;
       items: CotizacionItemInput[];
+      wizard_snapshot_json?: unknown;
     }) => {
       setLoading(true);
       setError(null);
@@ -303,6 +338,7 @@ export function useCotizaciones() {
               pedido_id: body.pedido_id,
               cotizacion_base_id: body.cotizacion_base_id ?? undefined,
               items: normalizeInputItems(body.items),
+              wizard_snapshot_json: body.wizard_snapshot_json,
             },
           }
         );
@@ -327,6 +363,7 @@ export function useCotizaciones() {
       es_complementaria?: boolean;
       creador_tipo?: string;
       items: CotizacionItemInput[];
+      wizard_snapshot_json?: unknown;
     }) => {
       setLoading(true);
       setError(null);
@@ -340,6 +377,7 @@ export function useCotizaciones() {
             items: normalizeInputItems(body.items),
             es_complementaria: body.es_complementaria ?? false,
             creador_tipo: body.creador_tipo ?? 'VENDEDOR',
+            wizard_snapshot_json: body.wizard_snapshot_json,
           },
         });
         const cot = mapRowToCotizacion(res.cotizacion, []);
@@ -365,6 +403,7 @@ export function useCotizaciones() {
         mensaje_rechazo?: string;
         notas_manager?: string;
         items?: CotizacionItemInput[];
+        wizard_snapshot_json?: unknown;
       }
     ) => {
       setLoading(true);
@@ -380,6 +419,7 @@ export function useCotizaciones() {
             mensaje_rechazo: payload.mensaje_rechazo,
             notas_manager: payload.notas_manager,
             items: payload.items ? normalizeInputItems(payload.items) : undefined,
+            wizard_snapshot_json: payload.wizard_snapshot_json,
           },
         });
         const cot = mapRowToCotizacion(res.cotizacion, []);

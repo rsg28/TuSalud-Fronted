@@ -4,6 +4,7 @@ import {
   View,
   TouchableOpacity,
   Animated,
+  ScrollView,
   useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -20,10 +21,13 @@ export default function WelcomeScreen() {
   const primaryColor = useThemeColor({}, 'primary');
   const accentColor = useThemeColor({}, 'accent');
   const isDesktop = useIsDesktop();
-  const { height } = useWindowDimensions();
-  // En pantallas cortas (smartphones modestos en horizontal o teléfonos pequeños) el
-  // logo gigante empuja a los botones fuera de la vista; reducimos el branding.
-  const isCompactMobile = !isDesktop && height < 720;
+  const { height, width } = useWindowDimensions();
+  // En pantallas cortas (landscape o teléfonos pequeños) o muy estrechas (< 360 px)
+  // el logo gigante empuja a los botones fuera de la vista; reducimos el branding.
+  const isCompactMobile = !isDesktop && (height < 720 || width < 360);
+  // Pantallas muy bajas (landscape) también ocultan el bloque de stats/features
+  // y necesitan que el contenedor permita scroll.
+  const isLandscapeShort = !isDesktop && height < 520;
 
   const fadeIn = useRef(new Animated.Value(0)).current;
   const slideUp = useRef(new Animated.Value(30)).current;
@@ -78,7 +82,7 @@ export default function WelcomeScreen() {
         </ThemedText>
       </ThemedText>
       <ThemedText style={[styles.brandTagline, isDesktop && styles.brandTaglineDesktop]}>
-        Salud ocupacional simple, rápida y conectada para clínicas, empresas y pacientes.
+        Salud ocupacional simple, rápida y conectada para clínicas, empresas y trabajadores.
       </ThemedText>
     </Animated.View>
   );
@@ -117,18 +121,24 @@ export default function WelcomeScreen() {
       </View>
       <View style={styles.statsStrip}>
         <View style={styles.statItem}>
-          <ThemedText style={styles.statNum}>500+</ThemedText>
-          <ThemedText style={styles.statLabel}>Empresas</ThemedText>
+          <ThemedText style={styles.statNum} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+            500+
+          </ThemedText>
+          <ThemedText style={styles.statLabel} numberOfLines={1}>Empresas</ThemedText>
         </View>
         <View style={styles.statDivider} />
         <View style={styles.statItem}>
-          <ThemedText style={styles.statNum}>10 000+</ThemedText>
-          <ThemedText style={styles.statLabel}>Empleados</ThemedText>
+          <ThemedText style={styles.statNum} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+            10 000+
+          </ThemedText>
+          <ThemedText style={styles.statLabel} numberOfLines={1}>Empleados</ThemedText>
         </View>
         <View style={styles.statDivider} />
         <View style={styles.statItem}>
-          <ThemedText style={styles.statNum}>99.9%</ThemedText>
-          <ThemedText style={styles.statLabel}>Disponibilidad</ThemedText>
+          <ThemedText style={styles.statNum} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+            99.9%
+          </ThemedText>
+          <ThemedText style={styles.statLabel} numberOfLines={1}>Online</ThemedText>
         </View>
       </View>
     </Animated.View>
@@ -147,7 +157,7 @@ export default function WelcomeScreen() {
         <ThemedText style={styles.highlightBadgeText}>Plataforma todo-en-uno</ThemedText>
       </View>
       <ThemedText style={styles.highlightCopy}>
-        Cotizaciones, pedidos y pacientes en un mismo lugar — para clínicas, empresas y trabajadores.
+        Cotizaciones, pedidos y personal en un mismo lugar — para clínicas, empresas y trabajadores.
       </ThemedText>
     </Animated.View>
   );
@@ -228,11 +238,20 @@ export default function WelcomeScreen() {
             <View style={styles.rightCol}>{actionsCard}</View>
           </View>
         ) : (
-          <View style={styles.mobileShell}>
+          <ScrollView
+            style={styles.mobileScroll}
+            contentContainerStyle={[
+              styles.mobileShell,
+              isLandscapeShort && styles.mobileShellLandscape,
+            ]}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            bounces={false}
+          >
             <View style={styles.mobileTop}>{branding}</View>
             {!isCompactMobile && <View style={styles.mobileMid}>{mobileFeatures}</View>}
             <View style={styles.mobileBottom}>{actionsCard}</View>
-          </View>
+          </ScrollView>
         )}
       </LinearGradient>
     </ThemedView>
@@ -262,15 +281,23 @@ const styles = StyleSheet.create({
   },
 
   /* Mobile */
+  mobileScroll: { flex: 1 },
   mobileShell: {
-    flex: 1,
+    flexGrow: 1,
     paddingHorizontal: 20,
     paddingTop: 60,
     paddingBottom: 28,
     justifyContent: 'space-between',
+    gap: 18,
+  },
+  /** En landscape muy corto reducimos paddings y dejamos crecer el scroll. */
+  mobileShellLandscape: {
+    paddingTop: 24,
+    paddingBottom: 20,
+    justifyContent: 'flex-start',
   },
   mobileTop: { alignItems: 'center', justifyContent: 'center', paddingTop: 12 },
-  mobileMid: { width: '100%', marginTop: 18 },
+  mobileMid: { width: '100%', marginTop: 4 },
   mobileBottom: { width: '100%' },
 
   /* Mini-features bajo el branding (solo mobile no compacto) */
@@ -281,13 +308,15 @@ const styles = StyleSheet.create({
   },
   mobileFeatureGrid: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
+    flexWrap: 'wrap',
   },
   mobileFeatureCard: {
     flex: 1,
+    minWidth: 92,
     alignItems: 'center',
     paddingVertical: 14,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     borderRadius: 16,
     backgroundColor: '#ffffff14',
     borderWidth: 1,

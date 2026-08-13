@@ -175,7 +175,7 @@ export default function MisPedidosScreen() {
                   </ThemedText>
                   <View style={[styles.badge, { backgroundColor: primaryColor + '20' }]}>
                     <ThemedText style={[styles.badgeText, { color: primaryColor }]}>
-                      {getLabelEstadoPedido(p)}
+                      {getLabelEstadoPedido(p, { paraCliente: true })}
                     </ThemedText>
                   </View>
                 </View>

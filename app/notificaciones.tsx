@@ -22,6 +22,7 @@ import {
   type Notificacion,
   type NotificacionTipo,
 } from '@/hooks/useNotificaciones';
+import { storage } from '@/services/storage';
 
 const SCREEN_MAX_WIDTH = 880;
 
@@ -128,21 +129,56 @@ export default function NotificacionesScreen() {
    */
   const handleTapNotificacion = useCallback(
     async (n: Notificacion) => {
-      if (n.leida) return;
-      // Optimista: actualiza UI primero.
-      setItems((prev) =>
-        prev.map((x) => (x.id === n.id ? { ...x, leida: 1 } : x))
-      );
-      try {
-        await marcarLeida(n.id);
-      } catch {
-        // si falla, revertimos
+      if (!n.leida) {
         setItems((prev) =>
-          prev.map((x) => (x.id === n.id ? { ...x, leida: 0 } : x))
+          prev.map((x) => (x.id === n.id ? { ...x, leida: 1 } : x))
         );
+        try {
+          await marcarLeida(n.id);
+        } catch {
+          setItems((prev) =>
+            prev.map((x) => (x.id === n.id ? { ...x, leida: 0 } : x))
+          );
+        }
+      }
+
+      const ctx = n.contexto_json;
+      if (!ctx || typeof ctx !== 'object') return;
+
+      const user = await storage.getUser();
+      const rol = (user?.rol || '').toLowerCase();
+      const esPersonal = rol === 'vendedor' || rol === 'manager';
+
+      if (ctx.cotizacion_id != null) {
+        const evento =
+          ctx && typeof ctx === 'object' && 'evento' in ctx
+            ? String((ctx as { evento?: string }).evento ?? '')
+            : '';
+        if (
+          esPersonal &&
+          ctx.pedido_id != null &&
+          evento === 'COTIZACION_RECIBIDA_DEL_CLIENTE'
+        ) {
+          router.push({
+            pathname: '/nueva-cotizacion',
+            params: {
+              pedidoId: String(ctx.pedido_id),
+              cotizacionId: String(ctx.cotizacion_id),
+            },
+          });
+        } else {
+          router.push({
+            pathname: esPersonal ? '/ver-cotizacion' : '/ver-cotizacion-cliente',
+            params: { cotizacionId: String(ctx.cotizacion_id) },
+          });
+        }
+      } else if (ctx.pedido_id != null) {
+        router.push({ pathname: '/detalle-pedido', params: { id: String(ctx.pedido_id) } });
+      } else if (ctx.solicitud_id != null && ctx.pedido_id != null) {
+        router.push({ pathname: '/detalle-pedido', params: { id: String(ctx.pedido_id) } });
       }
     },
-    [marcarLeida]
+    [marcarLeida, router]
   );
 
   const handleMarcarTodas = useCallback(async () => {

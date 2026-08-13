@@ -10,22 +10,31 @@ import {
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
-import { useRef, useState, useCallback } from 'react';
+import { useRef, useState, useCallback, useEffect } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { Notification } from '@/components/notification';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { Ionicons } from '@expo/vector-icons';
 import { useUser } from '@/contexts/UserContext';
+import { useAuth } from '@/hooks/useAuth';
 import { getSafeContentPaddingBottom, getSafeContentPaddingTop } from '@/constants/layout';
 
 /* @refresh reset */
+
+const FLASH_PERFIL_MENSAJES: Record<string, string> = {
+  'emo-perfil-creado': 'Perfil creado exitosamente.',
+  'emo-perfil-guardado': 'Cambios guardados exitosamente.',
+};
 
 export default function PerfilScreen() {
   const contentOpacity = useRef(new Animated.Value(0)).current;
   const [hasAnimated, setHasAnimated] = useState(false);
   const router = useRouter();
+  const params = useLocalSearchParams<{ flash?: string }>();
+  const [feedback, setFeedback] = useState<string | null>(null);
   const colorScheme = useColorScheme() ?? 'light';
   const isDesktop = useIsDesktop();
   const primaryColor = useThemeColor({}, 'primary');
@@ -34,6 +43,7 @@ export default function PerfilScreen() {
   const borderColor = useThemeColor({}, 'border');
   const textColor = useThemeColor({}, 'text');
   const { isVendedor, isCliente, isManager, userType, user, setUser } = useUser();
+  const { logout } = useAuth();
 
   const nombreCompleto = user?.nombre_completo ?? '—';
   const email = user?.email ?? '—';
@@ -68,15 +78,28 @@ export default function PerfilScreen() {
     }, [hasAnimated, contentOpacity])
   );
 
+  useEffect(() => {
+    const flash = String(params.flash ?? '').trim();
+    if (!flash) return;
+    const mensaje = FLASH_PERFIL_MENSAJES[flash];
+    if (mensaje) {
+      setFeedback(mensaje);
+      router.setParams({ flash: '' });
+    }
+  }, [params.flash, router]);
+
   const handleLogout = () => {
-    setUser(null);
-    router.replace('/welcome');
+    logout();
   };
 
   type MenuOption = {
     label: string;
     icon: keyof typeof Ionicons.glyphMap;
     action: () => void;
+    /** Texto secundario bajo el título (p. ej. aclarar qué tipo de solicitud es). */
+    subtitle?: string;
+    /** Muestra aviso de funcionalidad pendiente en la fila del menú. */
+    comingSoon?: boolean;
   };
   type MenuSection = { id: string; title: string; options: MenuOption[] };
 
@@ -98,9 +121,14 @@ export default function PerfilScreen() {
               ...(isCliente
                 ? [
                     {
-                      label: 'Modificar empresa',
+                      label: 'Mi empresa',
                       icon: 'business-outline' as const,
                       action: () => router.push('/modificar-empresa'),
+                    },
+                    {
+                      label: 'Perfiles de mi empresa',
+                      icon: 'briefcase-outline' as const,
+                      action: () => router.push('/mis-perfiles-empresa'),
                     },
                   ]
                 : []),
@@ -113,9 +141,55 @@ export default function PerfilScreen() {
                     },
                   ]
                 : []),
+              ...((isManager || isVendedor)
+                ? [
+                    {
+                      label: 'Mis archivos de cotizaciones',
+                      icon: 'cloud-upload-outline' as const,
+                      subtitle: 'Guarda, descarga o elimina tus PDFs y Excels de cotizaciones',
+                      action: () => router.push('/mis-archivos-cotizaciones'),
+                    },
+                  ]
+                : []),
+              ...(isVendedor
+                ? [
+                    {
+                      label: 'Creación de reportes',
+                      icon: 'bar-chart-outline' as const,
+                      comingSoon: true,
+                      action: () =>
+                        router.push({
+                          pathname: '/en-desarrollo',
+                          params: { serviceName: 'Creación de reportes' },
+                        }),
+                    },
+                  ]
+                : []),
             ],
           },
         ].filter((s) => s.options.length > 0)
+      : []),
+    ...(isManager || isVendedor
+      ? [
+          {
+            id: 'solicitudes',
+            title: 'Solicitudes pendientes',
+            options: [
+              {
+                label: 'Perfiles EMO',
+                icon: 'file-tray-full-outline' as const,
+                subtitle: 'Creación de perfiles solicitados por clientes',
+                action: () => router.push('/solicitudes-perfiles-emo'),
+              },
+              {
+                label: 'Cuentas y empresas',
+                icon: 'person-add-outline' as const,
+                subtitle: 'Registro de cuentas nuevas y cambios de empresa',
+                action: () => router.push('/cuentas-pendientes'),
+              },
+            ],
+          },
+        ]
       : []),
     {
       id: 'sistema',
@@ -144,6 +218,18 @@ export default function PerfilScreen() {
 
   return (
     <TuSaludTabScaffold maxContentWidth={960}>
+      {feedback ? (
+        <View style={[styles.notificationWrapper, { top: topPad + 8 }]}>
+          <Notification
+            type="success"
+            message={feedback}
+            visible
+            autoHide
+            duration={3000}
+            onClose={() => setFeedback(null)}
+          />
+        </View>
+      ) : null}
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPad }]}
@@ -280,13 +366,30 @@ export default function PerfilScreen() {
                           <ThemedText style={[styles.menuRowTitle, { color: textColor }]} numberOfLines={2}>
                             {option.label}
                           </ThemedText>
+                          {option.subtitle ? (
+                            <ThemedText style={styles.menuRowSubtitle} numberOfLines={2}>
+                              {option.subtitle}
+                            </ThemedText>
+                          ) : option.comingSoon ? (
+                            <ThemedText style={[styles.menuRowSubtitle, { color: primaryColor }]}>
+                              Estamos trabajando en ello
+                            </ThemedText>
+                          ) : null}
                         </View>
-                        <Ionicons
-                          name="chevron-forward"
-                          size={18}
-                          color={primaryColor}
-                          style={styles.menuRowChevron}
-                        />
+                        {option.comingSoon ? (
+                          <View style={[styles.menuRowSoonPill, { backgroundColor: primaryColor + '14' }]}>
+                            <ThemedText style={[styles.menuRowSoonPillText, { color: primaryColor }]}>
+                              Próximamente
+                            </ThemedText>
+                          </View>
+                        ) : (
+                          <Ionicons
+                            name="chevron-forward"
+                            size={18}
+                            color={primaryColor}
+                            style={styles.menuRowChevron}
+                          />
+                        )}
                       </Pressable>
                     ))}
                   </View>
@@ -316,6 +419,13 @@ export default function PerfilScreen() {
 }
 
 const styles = StyleSheet.create({
+  notificationWrapper: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    zIndex: 1000,
+    alignItems: 'center',
+  },
   header: {
     paddingHorizontal: 24,
     paddingBottom: 32,
@@ -538,6 +648,25 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     lineHeight: 20,
+  },
+  menuRowSubtitle: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 16,
+    marginTop: 2,
+    opacity: 0.85,
+  },
+  menuRowSoonPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  menuRowSoonPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
   },
   menuRowChevron: {
     opacity: 0.45,

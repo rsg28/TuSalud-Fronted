@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react';
 import { Tabs, usePathname, useRouter, Href } from 'expo-router';
-import { View, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import { View, StyleSheet, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { HapticTab } from '@/components/haptic-tab';
+import { DesktopSidebar } from '@/components/layout/DesktopSidebar';
 import { NotificacionesFab } from '@/components/NotificacionesFab';
 import {
   TAB_BAR_BACKGROUND_DARK,
@@ -125,6 +126,7 @@ export default function TabLayout() {
         tabBarInactiveTintColor: theme.tabIconDefault,
         headerShown: false,
         tabBarButton: HapticTab,
+        tabBarShowLabel: false,
         tabBarStyle: {
           backgroundColor: tabBarBackground,
           borderTopWidth: StyleSheet.hairlineWidth,
@@ -278,30 +280,16 @@ export default function TabLayout() {
   if (renderSidebar) {
     return (
       <View style={[styles.container, styles.desktopContainer, { backgroundColor: sceneBackground }]}>
-        <View
-          style={[
-            styles.sidebar,
-            {
-              backgroundColor: tabBarBackground,
-              borderRightColor: tabBarBorder,
-            },
-          ]}
-        >
-          {desktopItems.map((item) => {
-            const isActive = pathname === item.path;
-            const color = isActive ? theme.tint : theme.icon;
-            const bg = isActive ? `${theme.tint}18` : 'transparent';
-            return (
-              <TouchableOpacity
-                key={item.key}
-                style={[styles.sidebarItem, { backgroundColor: bg }]}
-                onPress={() => router.push(item.path as Href)}
-              >
-                <Ionicons name={item.icon} size={22} color={color} />
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+        <DesktopSidebar
+          items={desktopItems}
+          pathname={pathname}
+          tint={theme.tint}
+          iconDefault={theme.icon}
+          backgroundColor={tabBarBackground}
+          borderColor={tabBarBorder}
+          showLabels={isDesktop}
+          onNavigate={(path) => router.push(path as Href)}
+        />
         <View style={[styles.desktopContent, { backgroundColor: sceneBackground }]}>
           {tabs}
           <NotificacionesFab />
@@ -324,21 +312,6 @@ const styles = StyleSheet.create({
   },
   desktopContainer: {
     flexDirection: 'row',
-  },
-  sidebar: {
-    width: 72,
-    paddingTop: 55,
-    paddingBottom: 16,
-    paddingHorizontal: 12,
-    borderRightWidth: StyleSheet.hairlineWidth,
-    gap: 8,
-  },
-  sidebarItem: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   desktopContent: {
     flex: 1,

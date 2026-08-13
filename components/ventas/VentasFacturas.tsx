@@ -21,6 +21,12 @@ import { useFacturas } from '@/hooks/useFacturas';
 import ExcelJS from 'exceljs';
 import { useUser } from '@/contexts/UserContext';
 import type { Factura } from '@/constants/ventasData';
+import { formatFechaCreacion, compararPorRegistroReciente } from '@/lib/formatFechaCreacion';
+import {
+  agruparListadoFacturas,
+  type ModoListaFacturas,
+} from '@/lib/facturaOrganizacion';
+import { ListadoReloadIcon } from '@/components/layout/ListadoReloadIcon';
 
 const ESTADO_COLORS: Record<string, { color: string; bgColor: string }> = {
   PENDIENTE: { color: '#f59e0b', bgColor: '#f59e0b18' },
@@ -173,48 +179,58 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
     listarFacturas,
     obtenerFactura,
     eliminarFactura,
-    actualizarFactura,
   } = useFacturas();
-  const { isVendedor } = useUser();
-  const [modalFactura, setModalFactura] = useState<Factura | null>(null);
+  const { isManager } = useUser();
   const [refreshing, setRefreshing] = useState(false);
-  const [loadingDetalle, setLoadingDetalle] = useState(false);
   const [facturaAEliminar, setFacturaAEliminar] = useState<Factura | null>(null);
+  const [modalNoEliminarPagada, setModalNoEliminarPagada] = useState(false);
   const [eliminando, setEliminando] = useState(false);
-  const [marcandoPagada, setMarcandoPagada] = useState(false);
-  type FiltroEstado = 'TODAS' | 'PENDIENTE' | 'PAGADA';
-  const [filtroEstado, setFiltroEstado] = useState<FiltroEstado>('TODAS');
+  type FiltroFacturas = 'TODAS' | 'PENDIENTE' | 'PAGADA' | 'EMPRESA';
+  const [filtro, setFiltro] = useState<FiltroFacturas>('TODAS');
   const [buscar, setBuscar] = useState('');
 
   const filtroOpciones: Array<{
-    value: FiltroEstado;
+    value: FiltroFacturas;
     label: string;
     icon: keyof typeof Ionicons.glyphMap;
   }> = [
     { value: 'TODAS', label: 'Todas', icon: 'apps-outline' },
     { value: 'PENDIENTE', label: 'Pendientes', icon: 'time-outline' },
     { value: 'PAGADA', label: 'Pagadas', icon: 'checkmark-circle-outline' },
+    { value: 'EMPRESA', label: 'Por empresa', icon: 'business-outline' },
   ];
 
   const facturasFiltrados = useMemo(() => {
+    let list = facturas;
+    if (filtro === 'PENDIENTE') list = list.filter((f) => f.estado === 'PENDIENTE');
+    else if (filtro === 'PAGADA') list = list.filter((f) => f.estado === 'PAGADA');
+
     const q = buscar.trim().toLowerCase();
-    if (!q) return facturas;
-    return facturas.filter(
-      (f) =>
-        (f.numero_factura || '').toLowerCase().includes(q) ||
-        (f.cliente_nombre || '').toLowerCase().includes(q)
-    );
-  }, [facturas, buscar]);
+    const filtradas = q
+      ? list.filter(
+          (f) =>
+            (f.numero_factura || '').toLowerCase().includes(q) ||
+            (f.cliente_nombre || '').toLowerCase().includes(q) ||
+            (f.pedido_numero || '').toLowerCase().includes(q)
+        )
+      : list;
+    return [...filtradas].sort(compararPorRegistroReciente);
+  }, [facturas, buscar, filtro]);
+
+  const facturasAgrupadas = useMemo(() => {
+    const modo: ModoListaFacturas = filtro === 'EMPRESA' ? 'EMPRESA' : 'PLANA';
+    return agruparListadoFacturas(facturasFiltrados, modo);
+  }, [facturasFiltrados, filtro]);
 
   const cargarDatos = useCallback(async () => {
     try {
       await listarFacturas({
-        estado: filtroEstado === 'TODAS' ? undefined : filtroEstado,
+        estado: filtro === 'PENDIENTE' || filtro === 'PAGADA' ? filtro : undefined,
       });
     } catch {
       // error en hook
     }
-  }, [listarFacturas, filtroEstado]);
+  }, [listarFacturas, filtro]);
 
   useEffect(() => {
     cargarDatos();
@@ -245,23 +261,17 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
     setRefreshing(false);
   }, [cargarDatos]);
 
-  const handleAbrirModal = useCallback(
-    async (f: Factura) => {
-      setModalFactura(f);
-      if (f.cotizacion_numero === '—') {
-        setLoadingDetalle(true);
-        try {
-          const detalle = await obtenerFactura(f.id);
-          setModalFactura(detalle);
-        } catch {
-          // error en hook
-        } finally {
-          setLoadingDetalle(false);
-        }
-      }
-    },
-    [obtenerFactura]
-  );
+  const handleVerFactura = useCallback((f: Factura) => {
+    router.push({ pathname: '/ver-factura', params: { facturaId: String(f.id) } });
+  }, [router]);
+
+  const handleSolicitarEliminar = useCallback((f: Factura) => {
+    if (f.estado === 'PAGADA') {
+      setModalNoEliminarPagada(true);
+      return;
+    }
+    setFacturaAEliminar(f);
+  }, []);
 
   const handleConfirmarEliminar = useCallback(async () => {
     if (!facturaAEliminar) return;
@@ -269,28 +279,16 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
     try {
       await eliminarFactura(facturaAEliminar.id);
       setFacturaAEliminar(null);
-      if (modalFactura?.id === facturaAEliminar.id) setModalFactura(null);
-    } catch {
-      // error en hook
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/pagada/i.test(msg)) {
+        setFacturaAEliminar(null);
+        setModalNoEliminarPagada(true);
+      }
     } finally {
       setEliminando(false);
     }
-  }, [facturaAEliminar, eliminarFactura, modalFactura]);
-
-  const handleMarcarComoPagada = useCallback(async () => {
-    if (!modalFactura || modalFactura.estado === 'PAGADA' || !isVendedor) return;
-    setMarcandoPagada(true);
-    try {
-      const fechaPago = new Date().toISOString().split('T')[0];
-      await actualizarFactura(modalFactura.id, { estado: 'PAGADA', fecha_pago: fechaPago });
-      setModalFactura((prev) => (prev ? { ...prev, estado: 'PAGADA' as const } : null));
-      await cargarDatos();
-    } catch {
-      // error en hook
-    } finally {
-      setMarcandoPagada(false);
-    }
-  }, [modalFactura, isVendedor, actualizarFactura, cargarDatos]);
+  }, [facturaAEliminar, eliminarFactura]);
 
   /** Formatos de exportación a Excel para facturas. Añade aquí nuevos formatos cuando los necesites. */
   const FORMATOS_EXPORTAR_FACTURA: { id: string; label: string }[] = [
@@ -341,6 +339,107 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
     [obtenerFactura]
   );
 
+  const renderFacturaCard = (f: Factura) => {
+    const estadoInfo = ESTADO_COLORS[f.estado] || { color: '#6b7280', bgColor: '#6b728018' };
+    const fechaCreacionTxt = formatFechaCreacion(f.created_at, f.fecha);
+    return (
+      <View
+        key={f.id}
+        style={[
+          styles.card,
+          {
+            backgroundColor: cardBackground,
+            borderColor: borderSoft,
+            borderLeftColor: estadoInfo.color,
+          },
+        ]}
+      >
+        <View style={styles.cardHeader}>
+          <View style={styles.cardHeaderLeft}>
+            <ThemedText style={[styles.numero, { color: primaryColor }]} numberOfLines={1}>
+              {f.numero_factura}
+            </ThemedText>
+            <View style={styles.cardMetaRow}>
+              <Ionicons name="document-text-outline" size={12} color={textMuted as string} />
+              <ThemedText style={[styles.cardMetaTxt, { color: textMuted }]} numberOfLines={1}>
+                Pedido {f.pedido_numero}
+              </ThemedText>
+            </View>
+            <View style={styles.cardMetaRow}>
+              <Ionicons name="business-outline" size={12} color={textMuted as string} />
+              <ThemedText style={[styles.cardCliente, { color: textMuted }]} numberOfLines={1}>
+                {f.cliente_nombre}
+              </ThemedText>
+            </View>
+            {fechaCreacionTxt ? (
+              <View style={styles.cardMetaRow}>
+                <Ionicons name="time-outline" size={12} color={textMuted as string} />
+                <ThemedText style={[styles.cardMetaTxt, { color: textMuted }]} numberOfLines={1}>
+                  Creada {fechaCreacionTxt}
+                </ThemedText>
+              </View>
+            ) : null}
+          </View>
+          <View style={[styles.badge, { backgroundColor: estadoInfo.bgColor }]}>
+            <View style={[styles.badgeDot, { backgroundColor: estadoInfo.color }]} />
+            <ThemedText style={[styles.badgeText, { color: estadoInfo.color }]}>
+              {f.estado}
+            </ThemedText>
+          </View>
+        </View>
+        <View style={[styles.cardFooter, { borderTopColor: borderSoft }]}>
+          <View style={styles.cardTotalCol}>
+            <ThemedText style={[styles.cardTotalLabel, { color: textMuted }]}>Total</ThemedText>
+            <ThemedText style={[styles.cardTotal, { color: primaryColor }]}>
+              S/ {f.total.toFixed(2)}
+            </ThemedText>
+          </View>
+          <View style={styles.cardActions}>
+            <TouchableOpacity
+              style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
+              onPress={() => handleVerFactura(f)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="eye-outline" size={22} color={primaryColor} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
+              onPress={() => {
+                if (Platform.OS === 'web') {
+                  exportarFacturaAExcel(f, 'default');
+                } else {
+                  Alert.alert(
+                    'Exportar a Excel',
+                    'Elige el formato a generar',
+                    [
+                      { text: 'Cancelar', style: 'cancel' },
+                      ...FORMATOS_EXPORTAR_FACTURA.map((fmt) => ({
+                        text: fmt.label,
+                        onPress: () => exportarFacturaAExcel(f, fmt.id),
+                      })),
+                    ]
+                  );
+                }
+              }}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="download-outline" size={20} color={primaryColor} />
+            </TouchableOpacity>
+            {isManager && (
+              <TouchableOpacity
+                style={[styles.cardBtnIcon, styles.cardBtnIconDanger]}
+                onPress={() => handleSolicitarEliminar(f)}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="trash-outline" size={22} color="#dc2626" />
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      </View>
+    );
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.toolbar}>
@@ -366,6 +465,7 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
               </TouchableOpacity>
             )}
           </View>
+          <ListadoReloadIcon onPress={onRefresh} refreshing={refreshing} />
           <TouchableOpacity
             style={[styles.btnNueva, { backgroundColor: primaryColor }]}
             onPress={() => router.push('/nueva-factura')}
@@ -381,7 +481,7 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
           contentContainerStyle={styles.segmentedRow}
         >
           {filtroOpciones.map((opt) => {
-            const on = filtroEstado === opt.value;
+            const on = filtro === opt.value;
             return (
               <TouchableOpacity
                 key={opt.value}
@@ -392,7 +492,7 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
                     borderColor: on ? primaryColor : primaryColor + '40',
                   },
                 ]}
-                onPress={() => setFiltroEstado(opt.value)}
+                onPress={() => setFiltro(opt.value)}
                 activeOpacity={0.85}
               >
                 <Ionicons name={opt.icon} size={14} color={on ? '#fff' : primaryColor} />
@@ -439,98 +539,33 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
             </ThemedText>
           </View>
         ) : (
-        facturasFiltrados.map((f) => {
-          const estadoInfo = ESTADO_COLORS[f.estado] || { color: '#6b7280', bgColor: '#6b728018' };
-          return (
-            <View
-              key={f.id}
-              style={[
-                styles.card,
-                {
-                  backgroundColor: cardBackground,
-                  borderColor: borderSoft,
-                  borderLeftColor: estadoInfo.color,
-                },
-              ]}
-            >
-              <View style={styles.cardHeader}>
-                <View style={styles.cardHeaderLeft}>
-                  <ThemedText style={[styles.numero, { color: primaryColor }]} numberOfLines={1}>
-                    {f.numero_factura}
-                  </ThemedText>
-                  <View style={styles.cardMetaRow}>
-                    <Ionicons name="document-text-outline" size={12} color={textMuted as string} />
-                    <ThemedText style={[styles.cardMetaTxt, { color: textMuted }]} numberOfLines={1}>
-                      Pedido {f.pedido_numero}
+          facturasAgrupadas.map((grupo) => (
+            <View key={grupo.key} style={styles.grupoSection}>
+              {filtro === 'EMPRESA' ? (
+                <View style={[styles.grupoHeader, { borderColor: borderSoft, backgroundColor: surfaceSubtle }]}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <ThemedText style={[styles.grupoTitulo, { color: textColor }]} numberOfLines={1}>
+                      {grupo.titulo}
                     </ThemedText>
+                    {grupo.subtitulo ? (
+                      <ThemedText style={[styles.grupoSubtitulo, { color: textMuted }]} numberOfLines={1}>
+                        {grupo.subtitulo}
+                      </ThemedText>
+                    ) : null}
                   </View>
-                  <View style={styles.cardMetaRow}>
-                    <Ionicons name="business-outline" size={12} color={textMuted as string} />
-                    <ThemedText style={[styles.cardCliente, { color: textMuted }]} numberOfLines={1}>
-                      {f.cliente_nombre}
+                  <View style={styles.grupoMeta}>
+                    <ThemedText style={[styles.grupoCount, { color: textMuted }]}>
+                      {grupo.facturas.length} fact.
+                    </ThemedText>
+                    <ThemedText style={[styles.grupoSubtotal, { color: primaryColor }]}>
+                      S/ {grupo.subtotal.toFixed(2)}
                     </ThemedText>
                   </View>
                 </View>
-                <View style={[styles.badge, { backgroundColor: estadoInfo.bgColor }]}>
-                  <View style={[styles.badgeDot, { backgroundColor: estadoInfo.color }]} />
-                  <ThemedText style={[styles.badgeText, { color: estadoInfo.color }]}>
-                    {f.estado}
-                  </ThemedText>
-                </View>
-              </View>
-              <View style={[styles.cardFooter, { borderTopColor: borderSoft }]}>
-                <View style={styles.cardTotalCol}>
-                  <ThemedText style={[styles.cardTotalLabel, { color: textMuted }]}>Total</ThemedText>
-                  <ThemedText style={[styles.cardTotal, { color: primaryColor }]}>
-                    S/ {f.total.toFixed(2)}
-                  </ThemedText>
-                </View>
-                <View style={styles.cardActions}>
-                  <TouchableOpacity
-                    style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
-                    onPress={() => handleAbrirModal(f)}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="eye-outline" size={22} color={primaryColor} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '18' }]}
-                    onPress={() => {
-                      if (Platform.OS === 'web') {
-                        // En web usamos directamente el formato default.
-                        exportarFacturaAExcel(f, 'default');
-                      } else {
-                        Alert.alert(
-                          'Exportar a Excel',
-                          'Elige el formato a generar',
-                          [
-                            { text: 'Cancelar', style: 'cancel' },
-                            ...FORMATOS_EXPORTAR_FACTURA.map((fmt) => ({
-                              text: fmt.label,
-                              onPress: () => exportarFacturaAExcel(f, fmt.id),
-                            })),
-                          ]
-                        );
-                      }
-                    }}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="download-outline" size={20} color={primaryColor} />
-                  </TouchableOpacity>
-                  {isVendedor && (
-                    <TouchableOpacity
-                      style={[styles.cardBtnIcon, styles.cardBtnIconDanger]}
-                      onPress={() => setFacturaAEliminar(f)}
-                      activeOpacity={0.7}
-                    >
-                      <Ionicons name="trash-outline" size={22} color="#dc2626" />
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
+              ) : null}
+              {grupo.facturas.map((f) => renderFacturaCard(f))}
             </View>
-          );
-        })
+          ))
         )}
       {facturasFiltrados.length === 0 && facturas.length > 0 && (
         <View style={styles.emptyResult}>
@@ -538,108 +573,6 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
         </View>
       )}
       </ScrollView>
-
-      <Modal visible={!!modalFactura} animationType="fade" transparent statusBarTranslucent>
-        <Pressable style={styles.modalOverlay} onPress={() => setModalFactura(null)}>
-          <Pressable
-            style={[styles.modalBox, { backgroundColor: cardBackground, borderColor: borderSoft }]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            {modalFactura && (
-              <>
-                <View style={styles.modalHeader}>
-                  <ThemedText style={styles.modalTitle}>{modalFactura.numero_factura}</ThemedText>
-                  <TouchableOpacity onPress={() => setModalFactura(null)} hitSlop={12}>
-                    <Ionicons name="close" size={22} color={textMuted as string} />
-                  </TouchableOpacity>
-                </View>
-                <ThemedText style={[styles.modalCliente, { color: textMuted }]}>
-                  {modalFactura.cliente_nombre}
-                </ThemedText>
-                <TouchableOpacity
-                  onPress={() => {
-                    setModalFactura(null);
-                    router.push({ pathname: '/detalle-pedido', params: { id: String(modalFactura.pedido_id) } });
-                  }}
-                  style={[
-                    styles.modalPedidoLink,
-                    { borderColor: primaryColor + '30', backgroundColor: primaryColor + '0a' },
-                  ]}
-                >
-                  <Ionicons name="document-text-outline" size={20} color={primaryColor} />
-                  <ThemedText style={[styles.modalPedido, { color: primaryColor }]}>
-                    Pedido {modalFactura.pedido_numero}
-                  </ThemedText>
-                  <Ionicons name="chevron-forward" size={18} color={primaryColor} />
-                </TouchableOpacity>
-                <View
-                  style={[
-                    styles.modalInfo,
-                    { borderColor: borderSoft, backgroundColor: surfaceSubtle },
-                  ]}
-                >
-                  <View style={styles.modalInfoRow}>
-                    <ThemedText style={[styles.modalInfoLabel, { color: textMuted }]}>Cotización</ThemedText>
-                    <ThemedText style={styles.modalInfoValue}>
-                      {loadingDetalle ? 'Cargando…' : modalFactura.cotizacion_numero}
-                    </ThemedText>
-                  </View>
-                  <View
-                    style={[
-                      styles.modalInfoRow,
-                      styles.modalInfoRowBorder,
-                      { borderTopColor: borderSoft },
-                    ]}
-                  >
-                    <ThemedText style={[styles.modalInfoLabel, { color: textMuted }]}>Fecha</ThemedText>
-                    <ThemedText style={styles.modalInfoValue}>{modalFactura.fecha}</ThemedText>
-                  </View>
-                  <View
-                    style={[
-                      styles.modalInfoRow,
-                      styles.modalInfoRowBorder,
-                      { borderTopColor: borderSoft },
-                    ]}
-                  >
-                    <ThemedText style={[styles.modalInfoLabel, { color: textMuted }]}>Estado</ThemedText>
-                    <ThemedText
-                      style={[
-                        styles.modalInfoValue,
-                        { color: ESTADO_COLORS[modalFactura.estado]?.color || primaryColor },
-                      ]}
-                    >
-                      {modalFactura.estado}
-                    </ThemedText>
-                  </View>
-                </View>
-                <View style={[styles.modalTotal, { borderTopColor: primaryColor + '25' }]}>
-                  <ThemedText style={styles.modalTotalLabel}>Total</ThemedText>
-                  <ThemedText style={[styles.modalTotalVal, { color: primaryColor }]}>
-                    S/ {modalFactura.total.toFixed(2)}
-                  </ThemedText>
-                </View>
-                {isVendedor && modalFactura.estado !== 'PAGADA' && (
-                  <TouchableOpacity
-                    style={[styles.modalBtnPagada, { backgroundColor: '#16a34a' }]}
-                    onPress={handleMarcarComoPagada}
-                    disabled={marcandoPagada}
-                    activeOpacity={0.85}
-                  >
-                    {marcandoPagada ? (
-                      <ActivityIndicator size="small" color="#fff" />
-                    ) : (
-                      <>
-                        <Ionicons name="checkmark-circle-outline" size={22} color="#fff" />
-                        <ThemedText style={styles.modalBtnPagadaText}>Marcar como pagada</ThemedText>
-                      </>
-                    )}
-                  </TouchableOpacity>
-                )}
-              </>
-            )}
-          </Pressable>
-        </Pressable>
-      </Modal>
 
       <Modal visible={!!facturaAEliminar} animationType="fade" transparent>
         <Pressable
@@ -690,6 +623,42 @@ export function VentasFacturas({ onStatsChange }: VentasFacturasProps = {}) {
                 ) : (
                   <ThemedText style={styles.modalBtnDeleteText}>Eliminar</ThemedText>
                 )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal visible={modalNoEliminarPagada} animationType="fade" transparent>
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalNoEliminarPagada(false)}
+        >
+          <Pressable
+            style={[
+              styles.modalBox,
+              styles.modalBoxConfirm,
+              { backgroundColor: cardBackground, borderColor: borderSoft },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={[styles.modalIconWrap, { backgroundColor: '#fef3c7' }]}>
+              <Ionicons name="lock-closed-outline" size={26} color="#b45309" />
+            </View>
+            <ThemedText style={styles.modalConfirmTitle}>No se puede eliminar</ThemedText>
+            <ThemedText style={[styles.modalConfirmBody, { color: textMuted }]}>
+              Esta factura ya fue pagada y no puede eliminarse.
+            </ThemedText>
+            <View style={styles.modalConfirmActions}>
+              <TouchableOpacity
+                style={[
+                  styles.modalBtnDelete,
+                  { backgroundColor: primaryColor, flex: 1 },
+                ]}
+                onPress={() => setModalNoEliminarPagada(false)}
+                activeOpacity={0.85}
+              >
+                <ThemedText style={styles.modalBtnDeleteText}>Entendido</ThemedText>
               </TouchableOpacity>
             </View>
           </Pressable>
@@ -754,6 +723,21 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   segmentChipText: { fontSize: 13, fontWeight: '700' },
+  grupoSection: { gap: 12, marginBottom: 4 },
+  grupoHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  grupoTitulo: { fontSize: 15, fontWeight: '800' },
+  grupoSubtitulo: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  grupoMeta: { alignItems: 'flex-end', gap: 2 },
+  grupoCount: { fontSize: 11, fontWeight: '700' },
+  grupoSubtotal: { fontSize: 14, fontWeight: '800' },
   btnNueva: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -868,42 +852,4 @@ const styles = StyleSheet.create({
     backgroundColor: '#dc2626',
   },
   modalBtnDeleteText: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  modalTitle: { fontSize: 20, fontWeight: '700' },
-  modalCliente: { fontSize: 14, opacity: 0.8, marginBottom: 16 },
-  modalPedidoLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  modalPedido: { fontSize: 15, fontWeight: '600', flex: 1 },
-  modalInfo: { borderWidth: 1, borderRadius: 14, padding: 14, marginBottom: 16 },
-  modalInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
-  modalInfoRowBorder: { borderTopWidth: StyleSheet.hairlineWidth },
-  modalInfoLabel: { fontSize: 13, fontWeight: '600' },
-  modalInfoValue: { fontSize: 14, fontWeight: '600' },
-  modalTotal: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 16, borderTopWidth: 1 },
-  modalTotalLabel: { fontSize: 16, fontWeight: '700' },
-  modalTotalVal: { fontSize: 20, fontWeight: '700' },
-  modalSubtitle: { fontSize: 14, opacity: 0.85, marginBottom: 20 },
-  modalActions: { flexDirection: 'row', gap: 12, justifyContent: 'flex-end' },
-  modalBtnCancel: { paddingVertical: 12, paddingHorizontal: 20 },
-  modalBtn: { paddingVertical: 12, paddingHorizontal: 24, borderRadius: 12 },
-  modalBtnDanger: { backgroundColor: '#dc2626' },
-  modalBtnDangerText: { color: '#fff', fontWeight: '600' },
-  modalBtnPagada: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-    marginTop: 16,
-  },
-  modalBtnPagadaText: { color: '#fff', fontWeight: '600', fontSize: 15 },
 });

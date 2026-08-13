@@ -8,6 +8,7 @@ import { useThemeColor } from '@/hooks/use-theme-color';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 import { useIsDesktop } from '@/hooks/use-is-web';
+import { normalizarListaExamenesNoEncontrados } from '@/utils/examenesNoEncontradosImport';
 
 /**
  * Muestra textos del import (protocolo, exámenes adicionales, etc.) que no tuvieron match en el catálogo.
@@ -22,10 +23,10 @@ export default function ExamenesNoEncontradosScreen() {
   const isDesktop = useIsDesktop();
   const { examenesNoEncontrados } = useVentasContext();
 
-  const lista = useMemo(() => {
-    const arr = (examenesNoEncontrados ?? []).filter(Boolean).map((s) => String(s).trim()).filter(Boolean);
-    return [...new Set(arr)].sort((a, b) => a.localeCompare(b));
-  }, [examenesNoEncontrados]);
+  const lista = useMemo(
+    () => normalizarListaExamenesNoEncontrados(examenesNoEncontrados),
+    [examenesNoEncontrados]
+  );
 
   return (
     <TuSaludScreenShell
@@ -54,7 +55,8 @@ export default function ExamenesNoEncontradosScreen() {
         ) : (
           <ThemedText style={styles.subtitle}>
             Estas referencias venían en el archivo importado, pero no existen en el catálogo actual. Asígnelas
-            manualmente desde el pedido o desde precios, según el flujo.
+            manualmente desde el pedido o desde precios, según el flujo. Cuando el import incluye trabajadores, se indica a
+            quién corresponde cada examen.
           </ThemedText>
         )}
       </View>
@@ -89,9 +91,9 @@ export default function ExamenesNoEncontradosScreen() {
         </View>
       ) : (
         <View style={styles.list}>
-          {lista.map((name, idx) => (
+          {lista.map((item, idx) => (
             <View
-              key={`${idx}-${name.slice(0, 64)}`}
+              key={`${idx}-${item.nombre.slice(0, 64)}`}
               style={[
                 styles.item,
                 {
@@ -104,7 +106,20 @@ export default function ExamenesNoEncontradosScreen() {
               <View style={styles.itemIndexWrap}>
                 <ThemedText style={[styles.itemIndex, { color: primaryColor }]}>{idx + 1}</ThemedText>
               </View>
-              <ThemedText style={styles.itemText}>{name}</ThemedText>
+              <View style={styles.itemContent}>
+                <ThemedText style={styles.itemText}>{item.nombre}</ThemedText>
+                {item.pacientes.length > 0 && (
+                  <View style={styles.pacientesWrap}>
+                    <ThemedText style={styles.pacientesLabel}>Trabajadores:</ThemedText>
+                    {item.pacientes.map((p, pIdx) => (
+                      <ThemedText key={`${pIdx}-${p.dni ?? ''}-${p.nombrePaciente}`} style={styles.pacienteLine}>
+                        • {p.nombrePaciente}
+                        {p.dni ? ` (DNI ${p.dni})` : ''}
+                      </ThemedText>
+                    ))}
+                  </View>
+                )}
+              </View>
             </View>
           ))}
         </View>
@@ -157,7 +172,7 @@ const styles = StyleSheet.create({
   list: { gap: 8 },
   item: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 10,
     padding: 12,
     paddingVertical: 12,
@@ -166,6 +181,7 @@ const styles = StyleSheet.create({
   },
   itemIndexWrap: { width: 28, height: 28, borderRadius: 8, backgroundColor: '#b91c1c18', alignItems: 'center', justifyContent: 'center' },
   itemIndex: { fontSize: 12, fontWeight: '800' },
+  itemContent: { flex: 1, gap: 6 },
   itemElevated: {
     ...Platform.select({
       ios: {
@@ -177,8 +193,10 @@ const styles = StyleSheet.create({
       default: { elevation: 3 },
     }),
   },
-  dot: { width: 8, height: 8, borderRadius: 4, marginTop: 6 },
-  itemText: { fontSize: 14, lineHeight: 20, flex: 1 },
+  itemText: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
+  pacientesWrap: { gap: 2 },
+  pacientesLabel: { fontSize: 12, fontWeight: '700', opacity: 0.65, marginTop: 2 },
+  pacienteLine: { fontSize: 13, lineHeight: 18, opacity: 0.85 },
   cta: {
     marginTop: 20,
     flexDirection: 'row',

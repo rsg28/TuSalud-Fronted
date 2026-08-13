@@ -8,7 +8,6 @@ import {
   BackHandler,
   Animated,
   ScrollView,
-  Alert,
   ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
@@ -23,9 +22,21 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/hooks/useAuth';
 
-type RolPublico = 'cliente' | 'paciente';
 type Sexo = 'HOMBRE' | 'MUJER';
 type TipoRuc = 'NINGUNO' | 'RUC10' | 'RUC20';
+
+type RegistroErrores = {
+  general?: string;
+  nombre?: string;
+  apellidos?: string;
+  email?: string;
+  password?: string;
+  confirmPassword?: string;
+  dni?: string;
+  fechaNac?: string;
+  razonSocial?: string;
+  ruc?: string;
+};
 
 /** Convierte una fecha DD/MM/AAAA al formato ISO YYYY-MM-DD. Devuelve null si no es válida. */
 function fechaInputAIso(dmy: string): string | null {
@@ -132,7 +143,6 @@ function CampoTexto({
 }
 
 export default function RegistroScreen() {
-  const [rol, setRol] = useState<RolPublico>('cliente');
   const [nombre, setNombre] = useState('');
   const [apellidos, setApellidos] = useState('');
   const [email, setEmail] = useState('');
@@ -146,8 +156,12 @@ export default function RegistroScreen() {
   const [sexo, setSexo] = useState<Sexo | null>(null);
   const [direccion, setDireccion] = useState('');
   const [ruc, setRuc] = useState('');
+  const [razonSocial, setRazonSocial] = useState('');
+  const [empresaDireccion, setEmpresaDireccion] = useState('');
   const [tipoRuc, setTipoRuc] = useState<TipoRuc>('RUC20');
   const [mostrarOpcionales, setMostrarOpcionales] = useState(false);
+  const [errores, setErrores] = useState<RegistroErrores>({});
+  const [solicitudEnviada, setSolicitudEnviada] = useState<string | null>(null);
 
   const colorScheme = useColorScheme();
   const backgroundColor = useThemeColor({}, 'background');
@@ -161,7 +175,9 @@ export default function RegistroScreen() {
   const isDesktop = useIsDesktop();
   const { width } = useWindowDimensions();
   /** En móviles anchos / tablets verticales, ya podemos usar 2 columnas. */
-  const usaDosColumnas = width >= 520;
+  // Antes: 520px → en iPhone Plus/landscape y tablets chicas los rol cards quedaban
+  // ~150px cada uno y la descripción era ilegible. Subimos al breakpoint desktop.
+  const usaDosColumnas = width >= 640;
   const router = useRouter();
   const { register, loading, error } = useAuth();
 
@@ -198,57 +214,73 @@ export default function RegistroScreen() {
   const passwordStrengthLabel = ['Muy débil', 'Débil', 'Buena', 'Fuerte'][passwordStrength];
   const passwordStrengthColor = ['#ef4444', '#f59e0b', '#eab308', '#16a34a'][passwordStrength];
 
-  const handleRegistro = async () => {
-    if (!nombre.trim() || !apellidos.trim() || !email.trim() || !password || !confirmPassword) {
-      Alert.alert('Datos incompletos', 'Por favor completa todos los campos obligatorios.');
-      return;
+  const validarFormulario = (): RegistroErrores => {
+    const e: RegistroErrores = {};
+    if (!nombre.trim()) e.nombre = 'Ingresa tus nombres';
+    if (!apellidos.trim()) e.apellidos = 'Ingresa tus apellidos';
+    if (!email.trim()) {
+      e.email = 'Ingresa tu correo electrónico';
+    } else {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email)) e.email = 'Ingresa un email válido';
     }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      Alert.alert('Email inválido', 'Por favor ingresa un email válido.');
-      return;
+    if (!password) {
+      e.password = 'Ingresa una contraseña';
+    } else {
+      const passwordRegex = /^(?=.*\d)(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
+      if (!passwordRegex.test(password)) {
+        e.password = 'Mín. 8 caracteres, un número y un símbolo';
+      }
     }
-
-    if (password !== confirmPassword) {
-      Alert.alert('Contraseñas distintas', 'Las contraseñas no coinciden.');
-      return;
-    }
-
-    const passwordRegex = /^(?=.*\d)(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
-    if (!passwordRegex.test(password)) {
-      Alert.alert(
-        'Contraseña insegura',
-        'La contraseña debe tener al menos 8 caracteres, incluir un número y un símbolo.'
-      );
-      return;
+    if (!confirmPassword) {
+      e.confirmPassword = 'Confirma tu contraseña';
+    } else if (password !== confirmPassword) {
+      e.confirmPassword = 'No coincide con la contraseña';
     }
 
     const dniTrim = dni.trim();
-    if (rol === 'paciente' && !dniTrim) {
-      Alert.alert('DNI requerido', 'Como paciente, debes ingresar tu DNI para enlazar tus exámenes.');
-      return;
-    }
     if (dniTrim && !/^\d{6,12}$/.test(dniTrim)) {
-      Alert.alert('DNI inválido', 'El DNI debe contener solo números (6 a 12 dígitos).');
-      return;
+      e.dni = 'Solo números, de 6 a 12 dígitos';
     }
 
     if (fechaNac.trim() && !fechaNacIso) {
-      Alert.alert('Fecha inválida', 'Ingresa la fecha de nacimiento en formato DD/MM/AAAA.');
-      return;
+      e.fechaNac = 'Usa el formato DD/MM/AAAA';
     }
 
-    if (rol === 'cliente' && ruc.trim() && !/^\d{8,15}$/.test(ruc.trim())) {
-      Alert.alert('RUC inválido', 'El RUC debe contener solo números (8 a 15 dígitos).');
-      return;
+    if (!razonSocial.trim()) e.razonSocial = 'Indica la razón social de la empresa';
+    if (!ruc.trim()) {
+      e.ruc = 'El RUC es obligatorio';
+    } else if (!/^\d{8,15}$/.test(ruc.trim())) {
+      e.ruc = 'Solo números, de 8 a 15 dígitos';
     }
 
+    return e;
+  };
+
+  const limpiarError = (campo: keyof RegistroErrores) => {
+    setErrores((prev) => {
+      if (!prev[campo]) return prev;
+      const next = { ...prev };
+      delete next[campo];
+      return next;
+    });
+  };
+
+  const handleRegistro = async () => {
+    const fieldErrors = validarFormulario();
+    if (Object.keys(fieldErrors).length > 0) {
+      setErrores(fieldErrors);
+      if (fieldErrors.fechaNac) setMostrarOpcionales(true);
+      return;
+    }
+    setErrores({});
+
+    const dniTrim = dni.trim();
     const nombre_usuario = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
     const nombre_completo = `${nombre.trim()} ${apellidos.trim()}`;
 
     try {
-      await register({
+      const result = await register({
         nombre_usuario,
         email: email.trim().toLowerCase(),
         password,
@@ -258,64 +290,30 @@ export default function RegistroScreen() {
         fecha_nacimiento: fechaNacIso || undefined,
         sexo: sexo || undefined,
         direccion: direccion.trim() || undefined,
-        rol,
-        ...(rol === 'cliente' && ruc.trim()
-          ? { ruc: ruc.trim(), tipo_ruc: tipoRuc }
-          : {}),
+        rol: 'cliente',
+        ruc: ruc.trim(),
+        tipo_ruc: tipoRuc,
+        razon_social: razonSocial.trim(),
+        empresa_direccion: empresaDireccion.trim() || undefined,
+        empresa_contacto: `${nombre.trim()} ${apellidos.trim()}`.trim() || undefined,
       });
+      if (result && 'pending_approval' in result && result.pending_approval) {
+        setSolicitudEnviada(
+          result.message ||
+            'Tu solicitud fue registrada correctamente. Un vendedor debe aprobarla antes de que puedas iniciar sesión.',
+        );
+        return;
+      }
     } catch (err: any) {
       const errorMessage = err.message || 'Error al registrar usuario. Por favor intenta nuevamente.';
-      Alert.alert('Error de registro', errorMessage);
+      setErrores({ general: errorMessage });
     }
   };
 
-  const errorFecha = fechaNac.length >= 10 && !fechaNacIso ? 'Fecha inválida' : null;
-  const errorPassword = confirmPassword && password !== confirmPassword ? 'No coincide con la contraseña' : null;
-
-  const renderRolCard = (
-    value: RolPublico,
-    icon: keyof typeof Ionicons.glyphMap,
-    titulo: string,
-    descripcion: string,
-  ) => {
-    const seleccionado = rol === value;
-    return (
-      <TouchableOpacity
-        key={value}
-        style={[
-          styles.rolCard,
-          {
-            borderColor: seleccionado ? primaryColor : borderColor,
-            backgroundColor: seleccionado ? primaryColor + '10' : cardBackground,
-          },
-          seleccionado && styles.rolCardSelected,
-        ]}
-        onPress={() => setRol(value)}
-        activeOpacity={0.85}
-      >
-        <View
-          style={[
-            styles.rolCardIcon,
-            { backgroundColor: seleccionado ? primaryColor : primaryColor + '15' },
-          ]}
-        >
-          <Ionicons name={icon} size={22} color={seleccionado ? '#fff' : primaryColor} />
-        </View>
-        <View style={styles.rolCardBody}>
-          <ThemedText style={[styles.rolCardTitle, seleccionado && { color: primaryColor }]}>{titulo}</ThemedText>
-          <ThemedText style={styles.rolCardDesc}>{descripcion}</ThemedText>
-        </View>
-        <View
-          style={[
-            styles.rolCardCheck,
-            { borderColor: seleccionado ? primaryColor : borderColor, backgroundColor: seleccionado ? primaryColor : 'transparent' },
-          ]}
-        >
-          {seleccionado ? <Ionicons name="checkmark" size={14} color="#fff" /> : null}
-        </View>
-      </TouchableOpacity>
-    );
-  };
+  const errorFecha = errores.fechaNac || (fechaNac.length >= 10 && !fechaNacIso ? 'Fecha inválida' : null);
+  const errorConfirmPassword =
+    errores.confirmPassword || (confirmPassword && password !== confirmPassword ? 'No coincide con la contraseña' : null);
+  const mensajeErrorGeneral = errores.general || error;
 
   const renderSegmentedChip = (
     sel: boolean,
@@ -388,10 +386,10 @@ export default function RegistroScreen() {
             <Ionicons name="person-add" size={isDesktop ? 40 : 30} color="#fff" />
           </View>
           <ThemedText type="title" style={[styles.heroTitle, isDesktop && styles.heroTitleDesktop]}>
-            Crear cuenta
+            Solicitar cuenta
           </ThemedText>
           <ThemedText style={[styles.heroSubtitle, isDesktop && styles.heroSubtitleDesktop]}>
-            Únete a TuSalud en unos segundos
+            Envía tu solicitud; un vendedor debe aprobarla antes de ingresar
           </ThemedText>
 
           {isDesktop ? (
@@ -409,6 +407,36 @@ export default function RegistroScreen() {
       </LinearGradient>
     </Animated.View>
   );
+
+  if (solicitudEnviada) {
+    return (
+      <ThemedView style={styles.container}>
+        <View style={[styles.successScreen, isDesktop && styles.successScreenDesktop]}>
+          <View style={[styles.successCard, { backgroundColor: cardBackground, borderColor }]}>
+            <View style={[styles.successIconWrap, { backgroundColor: '#16a34a18' }]}>
+              <Ionicons name="checkmark-circle" size={56} color="#16a34a" />
+            </View>
+            <ThemedText style={[styles.successTitle, { color: textColor }]}>Solicitud enviada</ThemedText>
+            <ThemedText style={[styles.successMessage, { color: textColor }]}>{solicitudEnviada}</ThemedText>
+            <View style={[styles.successNotice, { backgroundColor: primaryColor + '10', borderColor: primaryColor + '30' }]}>
+              <Ionicons name="hourglass-outline" size={20} color={primaryColor} />
+              <ThemedText style={[styles.successNoticeText, { color: textColor }]}>
+                Te notificaremos cuando un vendedor apruebe tu cuenta. Hasta entonces no podrás iniciar sesión.
+              </ThemedText>
+            </View>
+            <TouchableOpacity
+              style={[styles.successButton, { backgroundColor: primaryColor }]}
+              onPress={() => router.replace('/login')}
+              activeOpacity={0.85}
+            >
+              <ThemedText style={styles.successButtonText}>Ir a iniciar sesión</ThemedText>
+              <Ionicons name="log-in-outline" size={20} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        </View>
+      </ThemedView>
+    );
+  }
 
   return (
     <ThemedView style={styles.container}>
@@ -443,16 +471,17 @@ export default function RegistroScreen() {
 
             <View style={[styles.body, isDesktop && styles.bodyDesktop]}>
             <Animated.View style={[styles.formStack, { opacity: formOpacity }]}>
-              {/* Selector de rol */}
-              <View style={[styles.rolWrap, { backgroundColor: cardBackground, borderColor }]}>
-                <View style={styles.rolHeader}>
-                  <ThemedText style={styles.rolHeaderTitle}>¿Cómo te identificas?</ThemedText>
-                  <ThemedText style={styles.rolHeaderHint}>Puedes cambiar luego desde tu perfil</ThemedText>
-                </View>
-                <View style={[styles.rolRow, !usaDosColumnas && styles.rolRowStacked]}>
-                  {renderRolCard('cliente', 'business', 'Cliente / Empresa', 'Solicito EMOs para mi personal.')}
-                  {renderRolCard('paciente', 'medkit', 'Paciente', 'Me realizo exámenes ocupacionales.')}
-                </View>
+              <View
+                style={[
+                  styles.approvalNotice,
+                  { backgroundColor: primaryColor + '12', borderColor: primaryColor + '35' },
+                ]}
+              >
+                <Ionicons name="time-outline" size={20} color={primaryColor} />
+                <ThemedText style={[styles.approvalNoticeText, { color: textColor }]}>
+                  No se crea tu cuenta de inmediato. Enviarás una solicitud que un vendedor debe aprobar antes de
+                  poder iniciar sesión.
+                </ThemedText>
               </View>
 
               {/* Datos de cuenta */}
@@ -469,7 +498,11 @@ export default function RegistroScreen() {
                         icon="person-outline"
                         placeholder="Ej. Juan"
                         value={nombre}
-                        onChangeText={setNombre}
+                        onChangeText={(t) => {
+                          setNombre(t);
+                          limpiarError('nombre');
+                        }}
+                        error={errores.nombre}
                         autoCapitalize="words"
                         primaryColor={primaryColor}
                         borderColor={borderColor}
@@ -485,7 +518,11 @@ export default function RegistroScreen() {
                         icon="people-outline"
                         placeholder="Ej. Pérez García"
                         value={apellidos}
-                        onChangeText={setApellidos}
+                        onChangeText={(t) => {
+                          setApellidos(t);
+                          limpiarError('apellidos');
+                        }}
+                        error={errores.apellidos}
                         autoCapitalize="words"
                         primaryColor={primaryColor}
                         borderColor={borderColor}
@@ -502,7 +539,11 @@ export default function RegistroScreen() {
                     icon="mail-outline"
                     placeholder="tu@email.com"
                     value={email}
-                    onChangeText={setEmail}
+                    onChangeText={(t) => {
+                      setEmail(t);
+                      limpiarError('email');
+                    }}
+                    error={errores.email}
                     keyboardType="email-address"
                     autoCapitalize="none"
                     autoComplete="email"
@@ -523,7 +564,7 @@ export default function RegistroScreen() {
                         <View
                           style={[
                             styles.inputWrap,
-                            { borderColor, backgroundColor },
+                            { borderColor: errores.password ? '#ef4444' : borderColor, backgroundColor },
                           ]}
                         >
                           <Ionicons name="lock-closed-outline" size={18} color="#94a3b8" style={styles.inputIcon} />
@@ -532,7 +573,10 @@ export default function RegistroScreen() {
                             placeholder="Mínimo 8 caracteres"
                             placeholderTextColor={placeholderColor}
                             value={password}
-                            onChangeText={setPassword}
+                            onChangeText={(t) => {
+                              setPassword(t);
+                              limpiarError('password');
+                            }}
                             secureTextEntry={!verPassword}
                             autoCapitalize="none"
                             autoComplete="password-new"
@@ -567,6 +611,9 @@ export default function RegistroScreen() {
                         ) : (
                           <ThemedText style={styles.fieldHint}>Mín. 8 caracteres, un número y un símbolo.</ThemedText>
                         )}
+                        {errores.password ? (
+                          <ThemedText style={[styles.fieldHint, { color: '#ef4444' }]}>{errores.password}</ThemedText>
+                        ) : null}
                       </View>
                     </View>
                     <View style={styles.gridCol}>
@@ -578,7 +625,7 @@ export default function RegistroScreen() {
                         <View
                           style={[
                             styles.inputWrap,
-                            { borderColor: errorPassword ? '#ef4444' : borderColor, backgroundColor },
+                            { borderColor: errorConfirmPassword ? '#ef4444' : borderColor, backgroundColor },
                           ]}
                         >
                           <Ionicons name="lock-closed-outline" size={18} color="#94a3b8" style={styles.inputIcon} />
@@ -587,7 +634,10 @@ export default function RegistroScreen() {
                             placeholder="Repite la contraseña"
                             placeholderTextColor={placeholderColor}
                             value={confirmPassword}
-                            onChangeText={setConfirmPassword}
+                            onChangeText={(t) => {
+                              setConfirmPassword(t);
+                              limpiarError('confirmPassword');
+                            }}
                             secureTextEntry={!verConfirm}
                             autoCapitalize="none"
                             autoComplete="password-new"
@@ -600,8 +650,8 @@ export default function RegistroScreen() {
                             <Ionicons name={verConfirm ? 'eye-off-outline' : 'eye-outline'} size={18} color="#64748b" />
                           </TouchableOpacity>
                         </View>
-                        {errorPassword ? (
-                          <ThemedText style={[styles.fieldHint, { color: '#ef4444' }]}>{errorPassword}</ThemedText>
+                        {errorConfirmPassword ? (
+                          <ThemedText style={[styles.fieldHint, { color: '#ef4444' }]}>{errorConfirmPassword}</ThemedText>
                         ) : null}
                       </View>
                     </View>
@@ -613,23 +663,23 @@ export default function RegistroScreen() {
               {renderSection(
                 'id-card-outline',
                 'Datos personales',
-                rol === 'paciente'
-                  ? 'El DNI es obligatorio para enlazar tus exámenes'
-                  : 'Útil para emisión de comprobantes y contacto',
+                'Útil para emisión de comprobantes y contacto',
                 <>
                   <View style={[styles.gridRow, !usaDosColumnas && styles.gridRowStacked]}>
                     <View style={styles.gridCol}>
                       <CampoTexto
                         label="DNI"
-                        required={rol === 'paciente'}
-                        optional={rol !== 'paciente'}
+                        optional
                         icon="id-card-outline"
                         placeholder="12345678"
                         value={dni}
-                        onChangeText={(t) => setDni(t.replace(/\D/g, '').slice(0, 12))}
+                        onChangeText={(t) => {
+                          setDni(t.replace(/\D/g, '').slice(0, 12));
+                          limpiarError('dni');
+                        }}
+                        error={errores.dni}
                         keyboardType="number-pad"
                         autoCapitalize="none"
-                        hint={rol === 'paciente' ? 'Lo usaremos para vincularte a tu pedido.' : undefined}
                         primaryColor={primaryColor}
                         borderColor={borderColor}
                         backgroundColor={backgroundColor}
@@ -681,7 +731,10 @@ export default function RegistroScreen() {
                             icon="calendar-outline"
                             placeholder="DD/MM/AAAA"
                             value={fechaNac}
-                            onChangeText={(t) => setFechaNac(formatearFechaInput(t))}
+                            onChangeText={(t) => {
+                              setFechaNac(formatearFechaInput(t));
+                              limpiarError('fechaNac');
+                            }}
                             keyboardType="number-pad"
                             autoCapitalize="none"
                             maxLength={10}
@@ -738,20 +791,39 @@ export default function RegistroScreen() {
                 </>,
               )}
 
-              {/* Datos de empresa (solo cliente) */}
-              {rol === 'cliente'
-                ? renderSection(
-                    'briefcase-outline',
-                    'Datos de empresa',
-                    'Si la empresa ya está registrada, te enlazaremos automáticamente',
-                    <>
+              {renderSection(
+                'briefcase-outline',
+                'Empresa que representas',
+                'Datos de la empresa incluidos en tu solicitud de registro',
+                <>
+                      <CampoTexto
+                        label="Razón social"
+                        required
+                        icon="business-outline"
+                        placeholder="Ej: Transportes Andinos SAC"
+                        value={razonSocial}
+                        onChangeText={(t) => {
+                          setRazonSocial(t);
+                          limpiarError('razonSocial');
+                        }}
+                        error={errores.razonSocial}
+                        primaryColor={primaryColor}
+                        borderColor={borderColor}
+                        backgroundColor={backgroundColor}
+                        textColor={textColor}
+                        placeholderColor={placeholderColor}
+                      />
                       <CampoTexto
                         label="RUC"
-                        optional
-                        icon="business-outline"
+                        required
+                        icon="card-outline"
                         placeholder="20123456789"
                         value={ruc}
-                        onChangeText={(t) => setRuc(t.replace(/\D/g, '').slice(0, 15))}
+                        onChangeText={(t) => {
+                          setRuc(t.replace(/\D/g, '').slice(0, 15));
+                          limpiarError('ruc');
+                        }}
+                        error={errores.ruc}
                         keyboardType="number-pad"
                         autoCapitalize="none"
                         primaryColor={primaryColor}
@@ -773,16 +845,29 @@ export default function RegistroScreen() {
                           </View>
                         </View>
                       ) : null}
-                    </>,
-                  )
-                : null}
 
-              {error && (
+                      <CampoTexto
+                        label="Dirección de la empresa"
+                        optional
+                        icon="location-outline"
+                        placeholder="Av. Industrial 123, Lima"
+                        value={empresaDireccion}
+                        onChangeText={setEmpresaDireccion}
+                        primaryColor={primaryColor}
+                        borderColor={borderColor}
+                        backgroundColor={backgroundColor}
+                        textColor={textColor}
+                        placeholderColor={placeholderColor}
+                      />
+                </>,
+              )}
+
+              {mensajeErrorGeneral ? (
                 <View style={styles.errorContainer}>
                   <Ionicons name="alert-circle" size={20} color="#dc2626" />
-                  <ThemedText style={styles.errorText}>{error}</ThemedText>
+                  <ThemedText style={styles.errorText}>{mensajeErrorGeneral}</ThemedText>
                 </View>
-              )}
+              ) : null}
             </Animated.View>
 
             <Animated.View style={{ opacity: buttonOpacity }}>
@@ -799,11 +884,11 @@ export default function RegistroScreen() {
                 {loading ? (
                   <>
                     <ActivityIndicator size="small" color="#fff" />
-                    <ThemedText style={styles.registerButtonText}>Creando cuenta...</ThemedText>
+                    <ThemedText style={styles.registerButtonText}>Enviando solicitud...</ThemedText>
                   </>
                 ) : (
                   <>
-                    <ThemedText style={styles.registerButtonText}>Crear cuenta</ThemedText>
+                    <ThemedText style={styles.registerButtonText}>Enviar solicitud</ThemedText>
                     <Ionicons name="arrow-forward" size={20} color="#fff" />
                   </>
                 )}
@@ -1163,6 +1248,21 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
+  approvalNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  approvalNoticeText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: '500',
+  },
+
   /* Sections */
   section: {
     borderWidth: 1,
@@ -1373,5 +1473,74 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13,
     color: '#dc2626',
+  },
+
+  successScreen: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 40,
+  },
+  successScreenDesktop: {
+    alignItems: 'center',
+  },
+  successCard: {
+    width: '100%',
+    maxWidth: 480,
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 28,
+    alignItems: 'center',
+    gap: 14,
+    alignSelf: 'center',
+  },
+  successIconWrap: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  successTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  successMessage: {
+    fontSize: 15,
+    lineHeight: 22,
+    textAlign: 'center',
+    opacity: 0.85,
+  },
+  successNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 4,
+    width: '100%',
+  },
+  successNoticeText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  successButton: {
+    marginTop: 8,
+    width: '100%',
+    height: 52,
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  successButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
   },
 });

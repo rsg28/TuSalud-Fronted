@@ -9,6 +9,7 @@ import { Colors } from '@/constants/theme';
 import { useWebContainerStyle } from '@/hooks/use-is-web';
 import { UserProvider } from '@/contexts/UserContext';
 import { VentasProvider } from '@/contexts/VentasContext';
+import { SessionGuard } from '@/components/auth/SessionGuard';
 
 export const unstable_settings = {
   anchor: '(tabs)',
@@ -38,6 +39,7 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
     <UserProvider>
+      <SessionGuard />
       <VentasProvider>
       <View style={[styles.container, styles.containerWeb, { backgroundColor }]}>
         <View style={[styles.contentWrapper, webContainerStyle]}>
@@ -97,23 +99,21 @@ export default function RootLayout() {
               },
             }} 
           />
-        <Stack.Screen
-          name="editar-pedido"
-          options={{ title: 'Editar pedido' }}
-          getId={({ params }) => {
-            const raw = params?.id;
-            const id = raw == null ? '' : Array.isArray(raw) ? raw[0] : String(raw);
-            return id ? `pedido-${id}` : 'pedido-nuevo';
-          }}
-        />
-        <Stack.Screen name="importar-empleados-pedido" options={{ title: 'Importar empleados' }} />
+        <Stack.Screen name="nuevo-pedido" options={{ headerShown: false, title: 'Nuevo pedido' }} />
+        <Stack.Screen name="editar-pedido" options={{ headerShown: false, title: 'Pedido' }} />
+        <Stack.Screen name="importar-empleados-pedido" options={{ headerShown: false, title: 'Importar empleados' }} />
         <Stack.Screen
           name="diagnosticos-importacion"
           options={{ title: 'Importación y validación', presentation: 'modal' }}
         />
         <Stack.Screen name="detalle-pedido" options={{ title: 'Detalle Pedido' }} />
-        <Stack.Screen name="pacientes-examenes-pedido" options={{ title: 'Pacientes y exámenes' }} />
-        <Stack.Screen name="nueva-cotizacion" options={{ title: 'Nueva cotización' }} />
+        <Stack.Screen name="pacientes-examenes-pedido" options={{ title: 'Trabajadores y exámenes' }} />
+        <Stack.Screen name="nueva-cotizacion" options={{ headerShown: false, title: 'Nueva cotización' }} />
+        <Stack.Screen
+          name="borradores-cotizacion"
+          options={{ headerShown: false, title: 'Propuestas de cotización' }}
+        />
+        <Stack.Screen name="borrador-cotizacion" options={{ headerShown: false, title: 'Propuesta de cotización' }} />
         <Stack.Screen
           name="previsualizar-importacion-cotizacion"
           options={{ title: 'Revisar archivo importado' }}
@@ -142,6 +142,8 @@ export default function RootLayout() {
         <Stack.Screen name="sugerencias-examenes" options={{ title: 'Sugerencias de exámenes' }} />
         <Stack.Screen name="como-usar" options={{ title: 'Cómo usar la aplicación' }} />
         <Stack.Screen name="notificaciones" options={{ title: 'Notificaciones' }} />
+        <Stack.Screen name="mis-perfiles-empresa" options={{ headerShown: false, title: 'Perfiles de mi empresa' }} />
+        <Stack.Screen name="solicitudes-perfiles-emo" options={{ headerShown: false, title: 'Solicitudes de perfiles' }} />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
       </Stack>
       <StatusBar style="auto" />

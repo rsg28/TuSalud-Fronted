@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { StyleSheet, View, TouchableOpacity, Platform, ActivityIndicator, InteractionManager } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -13,39 +13,70 @@ import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useVentasContext } from '@/contexts/VentasContext';
+import type { EmoPerfilArchivoPreviewState } from '@/contexts/VentasContext';
 import { CotizacionArchivoPreviewBody } from '@/components/cotizaciones/CotizacionArchivoPreviewBody';
+import { PerfilesOcultosInfoBubble } from '@/components/import/PerfilesOcultosInfoBubble';
 import {
   extraerPerfilesProtocoloCotizacion,
   extraerPerfilesProtocoloDesdePdfTablas,
   type PerfilProtocoloPropuesto,
 } from '@/lib/extraerPerfilesProtocoloCotizacion';
 
-/** Resumen de exámenes/perfiles desglosado por tipo EMO. */
+/** Resumen ligero para el paso 1 (solo vista previa del archivo). */
 type Stats = {
   nPerfiles: number;
   nExamenes: number;
-  porTipo: Record<string, number>;
   hojasOTablas: number;
 };
 
 function computeStats(perfiles: PerfilProtocoloPropuesto[], hojasOTablas: number): Stats {
-  const porTipo: Record<string, number> = {};
   let nExamenes = 0;
   for (const p of perfiles) {
-    const k = (p.tipo_emo || 'OTRO').toString().toUpperCase();
-    porTipo[k] = (porTipo[k] ?? 0) + 1;
     nExamenes += p.examenes.length;
   }
-  return { nPerfiles: perfiles.length, nExamenes, porTipo, hojasOTablas };
+  return {
+    nPerfiles: perfiles.length,
+    nExamenes,
+    hojasOTablas,
+  };
 }
 
-const TIPO_THEME: Record<string, { tone: string; label: string }> = {
-  PREOC: { tone: '#0ea5e9', label: 'Preocupacional' },
-  ANUAL: { tone: '#2563eb', label: 'Periódico' },
-  RETIRO: { tone: '#f59e0b', label: 'Retiro' },
-  VISITA: { tone: '#8b5cf6', label: 'Visita' },
-  OTRO: { tone: '#64748b', label: 'Otros' },
-};
+function emptyStats(hojasOTablas: number): Stats {
+  return {
+    nPerfiles: 0,
+    nExamenes: 0,
+    hojasOTablas,
+  };
+}
+
+/**
+ * Umbral de celdas a partir del cual la vista cruda congela la UI demasiado.
+ * El render usa N×View+Text por celda con ScrollView horizontal + LinearGradient,
+ * lo que en RN/web bloquea el hilo varios segundos con 300+ celdas.
+ * Si lo superamos, mostramos un mensaje en vez de la tabla.
+ */
+const RAW_PREVIEW_MAX_CELLS = 500;
+
+function totalCeldasPreview(preview: EmoPerfilArchivoPreviewState | null): number {
+  if (!preview) return 0;
+  if (preview.kind === 'pdf') {
+    let total = 0;
+    for (const t of preview.tables ?? []) {
+      total += Math.max(1, Number(t?.filas) || 0) * Math.max(1, Number(t?.columnas) || 0);
+    }
+    return total;
+  }
+  if (preview.kind === 'excel') {
+    let total = 0;
+    for (const s of preview.sheets ?? []) {
+      const cols = Array.isArray(s?.headers) ? s.headers.length : 0;
+      const rows = Array.isArray(s?.tableRows) ? s.tableRows.length : 0;
+      total += Math.max(1, cols) * Math.max(1, rows);
+    }
+    return total;
+  }
+  return 0;
+}
 
 export default function PrevisualizarImportacionEmoPerfilScreen() {
   const router = useRouter();
@@ -64,13 +95,38 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
   const [errorExtraccion, setErrorExtraccion] = useState<string | null>(null);
   const [navegando, setNavegando] = useState(false);
   const [mostrarDetalle, setMostrarDetalle] = useState(false);
+  /** Diferido para que el botón responda al instante y luego se monte la tabla pesada. */
+  const [renderDetalle, setRenderDetalle] = useState(false);
+  const [montandoDetalle, setMontandoDetalle] = useState(false);
   const volverPendingRef = useRef(false);
+
+  /**
+   * El render de la vista cruda (15 columnas × N filas con ScrollView horizontal
+   * + LinearGradient) congela la UI ~1-2 s sincrónicamente. Diferimos el montaje
+   * con InteractionManager para que el toggle se sienta instantáneo y un mini
+   * spinner avise al usuario que está cargando.
+   */
+  useEffect(() => {
+    if (!mostrarDetalle) {
+      setRenderDetalle(false);
+      setMontandoDetalle(false);
+      return;
+    }
+    setMontandoDetalle(true);
+    const task = InteractionManager.runAfterInteractions(() => {
+      setRenderDetalle(true);
+      setMontandoDetalle(false);
+    });
+    return () => {
+      task.cancel?.();
+    };
+  }, [mostrarDetalle]);
 
   /** Volver rápido: navegar primero, limpiar preview después (evita bloquear el hilo UI). */
   const volver = useCallback(() => {
     if (volverPendingRef.current) return;
     volverPendingRef.current = true;
-    router.back();
+    router.replace('/emo-perfiles');
     InteractionManager.runAfterInteractions(() => {
       setEmoPerfilArchivoPreview(null);
       volverPendingRef.current = false;
@@ -88,15 +144,24 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
         : emoPerfilArchivoPreview.tables.length;
     const task = InteractionManager.runAfterInteractions(() => {
       try {
-        const perfiles =
-          emoPerfilArchivoPreview.kind === 'excel'
-            ? extraerPerfilesProtocoloCotizacion(emoPerfilArchivoPreview.sheets)
-            : extraerPerfilesProtocoloDesdePdfTablas(emoPerfilArchivoPreview.tables);
+        let perfiles: PerfilProtocoloPropuesto[];
+        if (
+          emoPerfilArchivoPreview.kind === 'excel' &&
+          Array.isArray(emoPerfilArchivoPreview.perfilesOcr) &&
+          emoPerfilArchivoPreview.perfilesOcr.length > 0
+        ) {
+          // Override: el archivo tenía la tabla como imagen y se leyó con OCR.
+          perfiles = emoPerfilArchivoPreview.perfilesOcr;
+        } else if (emoPerfilArchivoPreview.kind === 'excel') {
+          perfiles = extraerPerfilesProtocoloCotizacion(emoPerfilArchivoPreview.sheets);
+        } else {
+          perfiles = extraerPerfilesProtocoloDesdePdfTablas(emoPerfilArchivoPreview.tables);
+        }
         if (!cancelled) setStats(computeStats(perfiles, hojas));
       } catch (e: unknown) {
         if (!cancelled) {
           setErrorExtraccion(e instanceof Error ? e.message : 'No se pudo leer el archivo');
-          setStats({ nPerfiles: 0, nExamenes: 0, porTipo: {}, hojasOTablas: hojas });
+          setStats(emptyStats(hojas));
         }
       } finally {
         if (!cancelled) setExtrayendo(false);
@@ -114,19 +179,6 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
     router.push('/revisar-perfiles-emo');
     setTimeout(() => setNavegando(false), 400);
   }, [router, navegando]);
-
-  const tipoChips = useMemo(() => {
-    if (!stats) return [] as Array<{ k: string; count: number; tone: string; label: string }>;
-    const order = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA', 'OTRO'];
-    return order
-      .filter((k) => (stats.porTipo[k] ?? 0) > 0)
-      .map((k) => ({
-        k,
-        count: stats.porTipo[k] ?? 0,
-        tone: TIPO_THEME[k].tone,
-        label: TIPO_THEME[k].label,
-      }));
-  }, [stats]);
 
   if (!emoPerfilArchivoPreview) {
     return (
@@ -150,16 +202,21 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
   const fileIcon: keyof typeof Ionicons.glyphMap = esPdf ? 'document-text' : 'grid';
   const fileTone = esPdf ? '#dc2626' : '#16a34a';
   const puedeContinuar = !extrayendo && (stats?.nPerfiles ?? 0) > 0;
+  const totalCeldas = totalCeldasPreview(emoPerfilArchivoPreview);
+  const archivoMuyGrandeParaVista = totalCeldas > RAW_PREVIEW_MAX_CELLS;
 
   return (
     <TuSaludScreenShell
-      title="Revisar archivo"
+      title="Revisar Archivo"
       onBack={volver}
       maxContentWidth={IMPORT_ARCHIVO_PREVIEW_MAX_WIDTH}
       headerSubtitle={
-        <ThemedText style={[styles.subtitleHint, { color: textMuted }]}>
-          Paso 1 de 3 · Verifique los datos detectados antes de continuar.
-        </ThemedText>
+        <View style={styles.headerSubtitleRow}>
+          <ThemedText style={[styles.subtitleHint, { color: textMuted, flex: 1 }]}>
+            Paso 1 de 3 · Verifique los datos detectados antes de continuar.
+          </ThemedText>
+          <PerfilesOcultosInfoBubble color={primaryColor} />
+        </View>
       }
       footer={
         <View
@@ -277,34 +334,6 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
         />
       </View>
 
-      {/* Breakdown por tipo EMO */}
-      {!extrayendo && tipoChips.length > 0 ? (
-        <View style={styles.tipoBreakdown}>
-          <ThemedText style={[styles.tipoBreakdownLabel, { color: textMuted }]}>
-            Distribución por tipo EMO
-          </ThemedText>
-          <View style={styles.tipoBreakdownRow}>
-            {tipoChips.map((t) => (
-              <View
-                key={t.k}
-                style={[
-                  styles.tipoBreakdownChip,
-                  { borderColor: t.tone + '55', backgroundColor: t.tone + '12' },
-                ]}
-              >
-                <View style={[styles.tipoBreakdownDot, { backgroundColor: t.tone }]} />
-                <ThemedText style={[styles.tipoBreakdownChipLabel, { color: t.tone }]}>
-                  {t.label}
-                </ThemedText>
-                <ThemedText style={[styles.tipoBreakdownChipCount, { color: t.tone }]}>
-                  {t.count}
-                </ThemedText>
-              </View>
-            ))}
-          </View>
-        </View>
-      ) : null}
-
       {/* Aviso "sin precios" */}
       <View style={[styles.infoCallout, { borderColor: primaryColor + '40', backgroundColor: primaryColor + '0c' }]}>
         <Ionicons name="information-circle" size={18} color={primaryColor} />
@@ -312,6 +341,25 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
           Para Perfiles EMO no se importan precios. En el siguiente paso podrá editar nombres, tipo y exámenes.
         </ThemedText>
       </View>
+
+      {/* Aviso cuando la tabla se leyó con OCR (imagen en el xlsx) */}
+      {emoPerfilArchivoPreview.kind === 'excel' &&
+      Array.isArray(emoPerfilArchivoPreview.perfilesOcr) &&
+      emoPerfilArchivoPreview.perfilesOcr.length > 0 ? (
+        <View
+          style={[
+            styles.infoCallout,
+            { borderColor: '#8b5cf6' + '55', backgroundColor: '#8b5cf6' + '10' },
+          ]}
+        >
+          <Ionicons name="sparkles-outline" size={18} color="#7c3aed" />
+          <ThemedText style={[styles.infoCalloutText, { color: '#5b21b6' }]}>
+            El archivo tenía la tabla como imagen. Se leyó con reconocimiento óptico (OCR):
+            revise cuidadosamente los nombres y exámenes en el siguiente paso, ya que el OCR
+            puede tener errores en textos borrosos o pequeños.
+          </ThemedText>
+        </View>
+      ) : null}
 
       {/* Errores y advertencias */}
       {errorExtraccion ? (
@@ -326,7 +374,9 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
           <View style={{ flex: 1 }}>
             <ThemedText style={styles.warnTitle}>No detectamos perfiles automáticamente</ThemedText>
             <ThemedText style={styles.warnText}>
-              Igualmente puede continuar y crear los perfiles a mano desde «Revisar perfiles».
+              Esto suele pasar cuando el archivo es una foto o escaneo (todo su contenido está como
+              imagen) o cuando su estructura no coincide con los patrones conocidos. Aún así puede
+              continuar y crear los perfiles a mano desde «Revisar perfiles».
             </ThemedText>
           </View>
         </View>
@@ -351,9 +401,37 @@ export default function PrevisualizarImportacionEmoPerfilScreen() {
       </TouchableOpacity>
 
       {mostrarDetalle ? (
-        <ImportArchivoPreviewContentChrome>
-          <CotizacionArchivoPreviewBody preview={emoPerfilArchivoPreview} previewContext="emo-perfiles" />
-        </ImportArchivoPreviewContentChrome>
+        archivoMuyGrandeParaVista ? (
+          <View
+            style={[
+              styles.archivoGrandeBox,
+              { borderColor: '#f59e0b55', backgroundColor: '#fffbeb' },
+            ]}
+          >
+            <Ionicons name="information-circle" size={22} color="#b45309" />
+            <View style={{ flex: 1 }}>
+              <ThemedText style={styles.archivoGrandeTitle}>
+                Archivo muy grande para mostrar
+              </ThemedText>
+              <ThemedText style={styles.archivoGrandeText}>
+                La vista cruda tiene {totalCeldas.toLocaleString('es-PE')} celdas y
+                congelaría la pantalla. Continúa con «Revisar perfiles»: los datos
+                ya fueron leídos correctamente del archivo.
+              </ThemedText>
+            </View>
+          </View>
+        ) : renderDetalle ? (
+          <ImportArchivoPreviewContentChrome>
+            <CotizacionArchivoPreviewBody preview={emoPerfilArchivoPreview} previewContext="emo-perfiles" />
+          </ImportArchivoPreviewContentChrome>
+        ) : (
+          <View style={styles.detalleLoading}>
+            <ActivityIndicator size="small" color={primaryColor} />
+            <ThemedText style={[styles.detalleLoadingText, { color: textMuted }]}>
+              {montandoDetalle ? 'Preparando vista cruda…' : 'Cargando…'}
+            </ThemedText>
+          </View>
+        )
       ) : null}
     </TuSaludScreenShell>
   );
@@ -398,6 +476,13 @@ function StatTile({
 }
 
 const styles = StyleSheet.create({
+  headerSubtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    overflow: 'visible',
+    zIndex: 50,
+  },
   subtitleHint: { fontSize: 13, lineHeight: 19 },
   empty: { fontSize: 15, lineHeight: 22 },
 
@@ -461,23 +546,6 @@ const styles = StyleSheet.create({
   statLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
   statValue: { fontSize: 22, fontWeight: '800', marginTop: 2 },
 
-  /* Tipo breakdown */
-  tipoBreakdown: { marginBottom: 14, gap: 8 },
-  tipoBreakdownLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.4, textTransform: 'uppercase' },
-  tipoBreakdownRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  tipoBreakdownChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  tipoBreakdownDot: { width: 8, height: 8, borderRadius: 999 },
-  tipoBreakdownChipLabel: { fontSize: 12, fontWeight: '700' },
-  tipoBreakdownChipCount: { fontSize: 12, fontWeight: '800', opacity: 0.8 },
-
   /* Callouts */
   infoCallout: {
     flexDirection: 'row',
@@ -522,6 +590,25 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   toggleDetalleText: { fontSize: 13, fontWeight: '700' },
+  detalleLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 16,
+    marginBottom: 12,
+  },
+  detalleLoadingText: { fontSize: 13, fontWeight: '600' },
+  archivoGrandeBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  archivoGrandeTitle: { fontSize: 13, fontWeight: '800', color: '#92400e', marginBottom: 4 },
+  archivoGrandeText: { fontSize: 13, lineHeight: 19, color: '#92400e' },
 
   /* Footer */
   footer: {

@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { api } from '@/services/api';
 import { storage } from '@/services/storage';
+import type { CondicionesItemPerfil } from '@/lib/condicionesPerfil';
 
 export type EmoTipo = 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA';
 
@@ -23,6 +24,8 @@ export interface EmoPerfil {
   nombre: string;
   /** Disponible cuando el backend lo expone (listar / crear). */
   visibilidad?: EmoVisibilidad;
+  /** Condicionales del catálogo. `null` = sin condicional (aplica a todos). */
+  condiciones?: CondicionesItemPerfil | null;
   /** Empresas asignadas directamente al perfil (solo PRIVADO). */
   empresas?: EmoEmpresaAsignada[];
   /** Grupos empresariales asignados al perfil (solo PRIVADO). */
@@ -208,7 +211,10 @@ export function useEmoPerfiles() {
   );
 
   const actualizarPerfil = useCallback(
-    async (perfilId: number, nombre: string): Promise<EmoPerfil> => {
+    async (
+      perfilId: number,
+      patch: { nombre?: string; condiciones?: CondicionesItemPerfil | null }
+    ): Promise<EmoPerfil> => {
       setLoading(true);
       setError(null);
       try {
@@ -216,7 +222,7 @@ export function useEmoPerfiles() {
         const res = await api.request<{ perfil: EmoPerfil }>(`/api/emo-perfiles/${perfilId}`, {
           method: 'PATCH',
           token,
-          body: { nombre },
+          body: patch,
         });
         return res.perfil;
       } finally {
@@ -272,7 +278,10 @@ export function useEmoPerfiles() {
             query: { tipo_emo },
           }
         );
-        return res.examenes ?? [];
+        return (res.examenes ?? []).map((e) => ({
+          ...e,
+          precio: e.precio != null ? Number(e.precio) : undefined,
+        }));
       } finally {
         setLoading(false);
       }

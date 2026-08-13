@@ -104,7 +104,7 @@ export default function PrevisualizarImportacionCotizacionScreen() {
             precio_final: it.precio_final,
           }))
         );
-        setExamenesNoEncontrados(noEncontrados);
+        setExamenesNoEncontrados(noEncontrados.map((nombre) => ({ nombre, pacientes: [] })));
         setNEncontrados(items.length);
         setNPendientes(noEncontrados.length);
         setPuedeContinuar(true);

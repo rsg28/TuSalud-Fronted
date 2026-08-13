@@ -12,7 +12,7 @@ import { useVentasContext } from '@/contexts/VentasContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
 import { useFacturas } from '@/hooks/useFacturas';
-import { useNotificaciones, type Notificacion } from '@/hooks/useNotificaciones';
+import { useNotificaciones } from '@/hooks/useNotificaciones';
 import { useBandejaManager } from '@/hooks/useBandejaManager';
 import { getSafeContentPaddingBottom } from '@/constants/layout';
 
@@ -49,20 +49,20 @@ export default function DashboardScreen() {
       .catch(() => setPedidosCliente([]));
   }, [isCliente, listarMisPedidos]);
 
-  // Avisos recientes para el cliente (últimas notificaciones no leídas).
-  const [notifsCliente, setNotifsCliente] = useState<Notificacion[]>([]);
+  // Badge de campana en el hero (sin bloque de avisos en la home).
+  const [tieneNotifsNoLeidas, setTieneNotifsNoLeidas] = useState(false);
   const cargarNotifsCliente = useCallback(() => {
     if (!isCliente) return;
     listarMisNotifs({ limit: 20 })
       .then((data) => {
         if (!user) {
-          setNotifsCliente([]);
+          setTieneNotifsNoLeidas(false);
           return;
         }
         const recibidas = data.filter((n) => n.remitente_usuario_id !== user.id);
-        setNotifsCliente(recibidas.slice(0, 3));
+        setTieneNotifsNoLeidas(recibidas.some((n) => !n.leida));
       })
-      .catch(() => setNotifsCliente([]));
+      .catch(() => setTieneNotifsNoLeidas(false));
   }, [isCliente, listarMisNotifs, user]);
 
   useEffect(() => {
@@ -288,15 +288,6 @@ export default function DashboardScreen() {
       horaActual < 19 ? 'Buenas tardes' : 'Buenas noches';
     const nombrePila = getUserName();
 
-    const formatFechaCorta = (iso: string) => {
-      try {
-        const d = new Date(iso);
-        return d.toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-      } catch {
-        return '';
-      }
-    };
-
     const accionesRapidas: Array<{ label: string; icon: keyof typeof Ionicons.glyphMap; route: string; color: string }> = [
       { label: 'Crear pedido', icon: 'add-circle-outline', route: '/(tabs)/cliente-pacientes', color: primaryColor },
       { label: 'Sugerencias', icon: 'medical-outline', route: '/sugerencias-examenes', color: accentColor },
@@ -324,7 +315,7 @@ export default function DashboardScreen() {
               accessibilityLabel="Ver notificaciones"
             >
               <Ionicons name="notifications-outline" size={22} color="#fff" />
-              {notifsCliente.length > 0 ? (
+              {tieneNotifsNoLeidas ? (
                 <View style={styles.heroBellDot} />
               ) : null}
             </TouchableOpacity>
@@ -346,59 +337,6 @@ export default function DashboardScreen() {
             ))}
           </View>
         </View>
-
-        {/* Avisos recientes */}
-        {notifsCliente.length > 0 ? (
-          <View style={[styles.cardBlock, { borderColor: primaryColor + '22' }]}>
-            <View style={styles.cardHead}>
-              <View style={styles.cardHeadLeft}>
-                <View style={[styles.cardHeadIcon, { backgroundColor: primaryColor + '18' }]}>
-                  <Ionicons name="megaphone-outline" size={18} color={primaryColor} />
-                </View>
-                <ThemedText style={styles.cardHeadTitle}>Avisos recientes</ThemedText>
-              </View>
-              <TouchableOpacity onPress={() => router.push('/notificaciones')} activeOpacity={0.7}>
-                <ThemedText style={[styles.cardHeadAction, { color: primaryColor }]}>Ver todos</ThemedText>
-              </TouchableOpacity>
-            </View>
-            <View style={{ gap: 8 }}>
-              {notifsCliente.map((n) => {
-                const noLeida = !n.leida;
-                return (
-                  <TouchableOpacity
-                    key={n.id}
-                    onPress={() => router.push('/notificaciones')}
-                    activeOpacity={0.85}
-                    style={[
-                      styles.notifRow,
-                      {
-                        borderLeftColor: noLeida ? primaryColor : 'transparent',
-                        backgroundColor: noLeida ? primaryColor + '0c' : '#ffffff',
-                        borderColor: primaryColor + '20',
-                      },
-                    ]}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.notifRowTop}>
-                        <ThemedText style={styles.notifRowTitle} numberOfLines={1}>{n.titulo}</ThemedText>
-                        {noLeida ? (
-                          <View style={[styles.notifNuevoDot, { backgroundColor: primaryColor }]} />
-                        ) : null}
-                      </View>
-                      {n.mensaje ? (
-                        <ThemedText style={styles.notifRowMsg} numberOfLines={2}>{n.mensaje}</ThemedText>
-                      ) : null}
-                      <ThemedText style={styles.notifRowMeta}>
-                        {n.remitente_nombre ? `${n.remitente_nombre} · ` : ''}{formatFechaCorta(n.created_at)}
-                      </ThemedText>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color={primaryColor} />
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-        ) : null}
 
         {/* Pedidos en curso */}
         <View style={[styles.cardBlock, { borderColor: primaryColor + '22' }]}>
@@ -524,6 +462,7 @@ export default function DashboardScreen() {
       color: string;
     }> = [
       { label: 'Bandeja', sub: 'Revisar cotizaciones', icon: 'mail-open-outline', route: '/(tabs)/bandeja-entrada', color: primaryColor },
+      { label: 'Usuarios', sub: 'Gestionar perfiles', icon: 'people-outline', route: '/gestion-usuarios', color: '#dc2626' },
       { label: 'Pedidos', sub: 'Todos los pedidos', icon: 'cube-outline', route: '/(tabs)/manager-pedidos', color: accentColor },
       { label: 'Perfiles EMO', sub: 'Catálogo de perfiles', icon: 'library-outline', route: '/emo-perfiles', color: '#7c3aed' },
       { label: 'Precios', sub: 'Tarifas por sede', icon: 'pricetag-outline', route: '/precios-examenes', color: '#0891b2' },
@@ -1190,44 +1129,6 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 999,
     backgroundColor: '#1d4ed805',
-  },
-
-  // Filas de notificaciones (avisos)
-  notifRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderLeftWidth: 3,
-  },
-  notifRowTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  notifRowTitle: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  notifNuevoDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  notifRowMsg: {
-    fontSize: 12.5,
-    opacity: 0.75,
-    lineHeight: 17,
-    marginTop: 2,
-  },
-  notifRowMeta: {
-    fontSize: 11,
-    opacity: 0.55,
-    marginTop: 4,
   },
 
   // Filas de pedido en la página de inicio

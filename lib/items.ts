@@ -47,12 +47,20 @@ export function itemKey(it: {
   perfil_id?: number | null;
   tipo_emo?: string | null;
   examen_id?: number | null;
+  perfil_origen_id?: number | null;
+  perfil_origen_tipo_emo?: string | null;
 }): string {
   const tipo = getTipoItem(it);
   if (tipo === 'PERFIL') {
     return `PERFIL|${it.perfil_id ?? 0}|${(it.tipo_emo ?? '').toUpperCase()}`;
   }
-  return `EXAMEN|${it.examen_id ?? 0}`;
+  const exId = it.examen_id ?? 0;
+  const origenId = it.perfil_origen_id;
+  if (origenId != null && origenId > 0) {
+    const tipoOrigen = (it.perfil_origen_tipo_emo ?? '').toUpperCase();
+    return `EXAMEN|${exId}|${origenId}|${tipoOrigen}`;
+  }
+  return `EXAMEN|${exId}`;
 }
 
 /** Etiqueta amigable para el tipo EMO. */

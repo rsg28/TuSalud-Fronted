@@ -3,6 +3,7 @@ import { storage } from '@/services/storage';
 import { useUser } from '@/contexts/UserContext';
 import { useRouter } from 'expo-router';
 import { api } from '@/services/api';
+import { ApiError } from '@/lib/sessionGuard';
 
 interface LoginCredentials {
   email: string;
@@ -19,6 +20,10 @@ interface RegisterData {
   dni?: string;
   ruc?: string;
   tipo_ruc?: 'NINGUNO' | 'RUC10' | 'RUC20';
+  /** Razón social de la empresa que representará (obligatorio para cliente). */
+  razon_social?: string;
+  empresa_direccion?: string;
+  empresa_contacto?: string;
   /** YYYY-MM-DD */
   fecha_nacimiento?: string;
   sexo?: 'HOMBRE' | 'MUJER';
@@ -49,8 +54,10 @@ interface LoginResponse {
 }
 
 interface RegisterResponse {
-  token: string;
+  token?: string;
   user: AuthUserResponse;
+  pending_approval?: boolean;
+  message?: string;
 }
 
 export function useAuth() {
@@ -98,6 +105,7 @@ export function useAuth() {
         empresa_id: data.user.empresa_id ?? undefined,
       };
       await storage.setToken(data.token);
+      await storage.clearLogoutApiFlag();
       await storage.setUser(user);
       setUser(user);
       router.replace('/(tabs)');
@@ -126,6 +134,9 @@ export function useAuth() {
           dni: data.dni || undefined,
           ruc: data.ruc || undefined,
           tipo_ruc: data.tipo_ruc || 'NINGUNO',
+          razon_social: data.razon_social || undefined,
+          empresa_direccion: data.empresa_direccion || undefined,
+          empresa_contacto: data.empresa_contacto || undefined,
           fecha_nacimiento: data.fecha_nacimiento || undefined,
           sexo: data.sexo || undefined,
           direccion: data.direccion || undefined,
@@ -143,7 +154,17 @@ export function useAuth() {
         direccion: res.user.direccion ?? undefined,
         empresa_id: res.user.empresa_id ?? undefined,
       };
+      if (res.pending_approval || !res.token) {
+        return {
+          pending_approval: true,
+          user,
+          message:
+            res.message ||
+            'Tu solicitud fue registrada. Un vendedor debe aprobar tu cuenta antes de que puedas iniciar sesión.',
+        };
+      }
       await storage.setToken(res.token);
+      await storage.clearLogoutApiFlag();
       await storage.setUser(user);
       setUser(user);
       router.replace('/(tabs)');
@@ -159,6 +180,19 @@ export function useAuth() {
 
   const logout = useCallback(async () => {
     try {
+      const token = await storage.getToken();
+      const logoutApiDisabled = (await storage.getLogoutApiAvailable()) === '0';
+      if (token && !logoutApiDisabled) {
+        try {
+          await api.request('/api/auth/logout', { method: 'POST', token });
+          await storage.setLogoutApiAvailable(true);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            await storage.setLogoutApiAvailable(false);
+          }
+          /* invalidar local aunque falle la API */
+        }
+      }
       await storage.removeToken();
       setUser(null);
       router.replace('/login');

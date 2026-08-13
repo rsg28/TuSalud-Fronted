@@ -108,8 +108,8 @@ export default function BandejaEntradaScreen() {
   const irARevisarCotizacion = useCallback(
     (cot: Cotizacion) => {
       router.push({
-        pathname: '/editar-cotizacion-manager',
-        params: { cotizacionId: String(cot.id) },
+        pathname: '/ver-cotizacion',
+        params: { cotizacionId: String(cot.id), revisionManager: '1' },
       });
     },
     [router]
@@ -371,23 +371,14 @@ export default function BandejaEntradaScreen() {
                       </View>
                     </View>
 
-                    <View style={styles.cardClienteRow}>
-                      <Ionicons name="business-outline" size={14} color={textMuted as string} />
-                      <ThemedText
-                        style={[styles.cardCliente, { color: textColor as string }]}
-                        numberOfLines={1}
-                      >
-                        {cot.cliente_nombre || 'Cliente sin nombre'}
-                      </ThemedText>
-                    </View>
-
-                    <View style={[styles.cardFooter, { borderTopColor: borderSoft }]}>
-                      <View>
-                        <ThemedText style={[styles.cardFooterLabel, { color: textMuted }]}>
-                          Total
-                        </ThemedText>
-                        <ThemedText style={[styles.cardTotal, { color: primaryColor }]}>
-                          S/ {Number(cot.total ?? 0).toFixed(2)}
+                    <View style={styles.cardBottomRow}>
+                      <View style={styles.cardClienteRow}>
+                        <Ionicons name="business-outline" size={14} color={textMuted as string} />
+                        <ThemedText
+                          style={[styles.cardCliente, { color: textColor as string }]}
+                          numberOfLines={1}
+                        >
+                          {cot.cliente_nombre || 'Cliente sin nombre'}
                         </ThemedText>
                       </View>
                       <View
@@ -401,7 +392,7 @@ export default function BandejaEntradaScreen() {
                       >
                         <Ionicons
                           name={isPorRevisar ? 'create-outline' : 'eye-outline'}
-                          size={16}
+                          size={15}
                           color={isPorRevisar ? '#fff' : primaryColor}
                         />
                         <ThemedText
@@ -412,6 +403,11 @@ export default function BandejaEntradaScreen() {
                         >
                           {isPorRevisar ? 'Revisar' : 'Ver'}
                         </ThemedText>
+                        <Ionicons
+                          name="chevron-forward"
+                          size={14}
+                          color={isPorRevisar ? '#fff' : primaryColor}
+                        />
                       </View>
                     </View>
                   </TouchableOpacity>
@@ -534,7 +530,7 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1,
     borderLeftWidth: 4,
-    gap: 10,
+    gap: 12,
   },
   cardTopRow: {
     flexDirection: 'row',
@@ -558,33 +554,29 @@ const styles = StyleSheet.create({
   },
   estadoPillText: { fontSize: 11, fontWeight: '800' },
   cardClienteRow: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    minWidth: 0,
+    marginRight: 10,
   },
   cardCliente: { fontSize: 13, fontWeight: '600', flex: 1 },
-  cardFooter: {
+  cardBottomRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 10,
-    borderTopWidth: 1,
+    gap: 8,
   },
-  cardFooterLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
-  cardTotal: { fontSize: 18, fontWeight: '800', marginTop: 2 },
   cardAction: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
+    flexShrink: 0,
   },
-  cardActionText: { fontSize: 13, fontWeight: '700' },
+  cardActionText: { fontSize: 12, fontWeight: '700' },
 });

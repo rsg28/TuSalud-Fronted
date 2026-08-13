@@ -38,6 +38,15 @@ describe('coincidenNombreExamenImport', () => {
     const b = 'triaje (peso, talla, imc, pulso, ppaa)';
     expect(normalizarTextoExamenImport(a)).toBe(normalizarTextoExamenImport(b));
   });
+
+  it('relaciona oftalmologico / oftalmologica / oftalmologia', () => {
+    expect(coincidenNombreExamenImport('EXAMEN OFTALMOLOGICO', 'EXAMEN OFTALMOLOGICA')).toBe(true);
+    expect(coincidenNombreExamenImport('examen de oftalmologia', 'EXAMEN OFTALMOLOGICA')).toBe(true);
+    expect(coincidenNombreExamenImport('examen de oftalmologia', 'EXAMEN FISICO OFTALMOLOGIA')).toBe(true);
+    expect(coincidenNombreExamenImport('EXAMEN OFTALMOLOGICO', 'ANTECEDENTES OFTALMOLOGICOS')).toBe(
+      false
+    );
+  });
 });
 
 describe('Import pedido — Excel (fixture regenerable)', () => {
@@ -86,8 +95,8 @@ describe('Import pedido — Excel (fixture regenerable)', () => {
     expect((porDni['40001004']?.perfil_nombre ?? '').trim().length).toBeGreaterThan(0);
     expect(porDni['40001004']?.emo_tipo).toBe('PREOC');
 
-    expect(porDni['40001006']?.emo_tipo).toBe('PREOC');
-    expect(porDni['40001007']?.emo_tipo).toBe('ANUAL');
+    expect(porDni['40001006']?.emo_tipo).toBe('RETIRO');
+    expect(porDni['40001007']?.emo_tipo).toBe('VISITA');
 
     expect((porDni['40001005']?.nombres_examenes ?? []).length).toBeGreaterThanOrEqual(2);
   });

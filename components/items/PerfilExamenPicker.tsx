@@ -24,6 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
   FlatList,
   Modal,
@@ -42,13 +43,117 @@ import { useThemeColor } from '@/hooks/use-theme-color';
 import { useEmoPerfiles } from '@/hooks/useEmoPerfiles';
 import type { EmoTipo, EmoPerfilConExamenes, EmoPerfilVisible } from '@/hooks/useEmoPerfiles';
 import { usePrecios } from '@/hooks/usePrecios';
-import type { ExamenBusqueda } from '@/hooks/usePrecios';
+import type { ExamenBusqueda, ExamenEnPerfilPrecio } from '@/hooks/usePrecios';
 import { labelTipoEmo } from '@/lib/items';
 import type { TipoEmo } from '@/lib/items';
+import type { CondicionesItemPerfil } from '@/lib/condicionesPerfil';
 
 type Tab = 'PERFIL' | 'EXAMEN';
 
 const TIPOS_EMO: EmoTipo[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA'];
+type TipoEmoFiltro = EmoTipo | 'OTROS';
+const TIPOS_EMO_FILTRO: TipoEmoFiltro[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA', 'OTROS'];
+
+function nombreEsOtrosExplicito(nombre: string): boolean {
+  return /\(OTROS\)/i.test(String(nombre || ''));
+}
+
+function labelTipoFiltro(tipo: TipoEmoFiltro): string {
+  return tipo === 'OTROS' ? 'Otros' : labelTipoEmo(tipo);
+}
+
+type ExamenPerfilResumen = { examen_id: number; nombre_examen: string };
+
+type PerfilConExamenesMap = {
+  examenes_por_tipo?: Partial<Record<EmoTipo, ExamenPerfilResumen[]>>;
+};
+
+/** Prioridad en listado: asignación directa a la empresa > grupo > catálogo global. */
+function pesoOrigenPerfil(perfil: {
+  origenes?: string[];
+  visibilidad?: string;
+  empresas?: unknown[];
+  grupos?: unknown[];
+}): number {
+  if (perfil.origenes?.includes('EMPRESA')) return 0;
+  if (perfil.origenes?.some((o) => o.startsWith('GRUPO:'))) return 1;
+  if ((perfil.empresas?.length ?? 0) > 0) return 0;
+  if ((perfil.grupos?.length ?? 0) > 0) return 1;
+  if (perfil.origenes?.includes('GLOBAL') || perfil.visibilidad === 'GLOBAL') return 2;
+  return 3;
+}
+
+/** Privado de la empresa (directo o vía grupo) vs catálogo público. */
+function esPerfilPrivadoEmpresa(perfil: {
+  origenes?: string[];
+  visibilidad?: string;
+  empresas?: unknown[];
+  grupos?: unknown[];
+}): boolean {
+  return pesoOrigenPerfil(perfil) < 2;
+}
+
+type BadgeVisibilidad = {
+  label: 'Privado' | 'Público' | 'Grupo';
+  tone: 'privado' | 'publico' | 'grupo';
+  icon: ComponentProps<typeof Ionicons>['name'];
+};
+
+/** Badge corto para distinguir público / privado de un vistazo. */
+function badgeVisibilidadPerfil(perfil: {
+  origenes?: string[];
+  visibilidad?: string;
+  empresas?: unknown[];
+  grupos?: unknown[];
+}): BadgeVisibilidad {
+  if (perfil.origenes?.includes('EMPRESA') || (perfil.empresas?.length ?? 0) > 0) {
+    return { label: 'Privado', tone: 'privado', icon: 'lock-closed' };
+  }
+  if (
+    perfil.origenes?.some((o) => o.startsWith('GRUPO:')) ||
+    (perfil.grupos?.length ?? 0) > 0
+  ) {
+    return { label: 'Grupo', tone: 'grupo', icon: 'people' };
+  }
+  if (perfil.visibilidad === 'PRIVADO') {
+    return { label: 'Privado', tone: 'privado', icon: 'lock-closed' };
+  }
+  return { label: 'Público', tone: 'publico', icon: 'earth-outline' };
+}
+
+/**
+ * Resuelve el tipo EMO y los exámenes reales del perfil.
+ * Si el tipo seleccionado en el picker no tiene mapeo, usa el tipo que sí lo tenga
+ * (p. ej. el vendedor guardó bajo ANUAL y el trabajador tenía PREOC).
+ */
+export function resolverTipoYExamenesDelPerfil(
+  perfil: PerfilConExamenesMap,
+  tipoPreferido: TipoEmoFiltro
+): { tipo: EmoTipo; examenes: ExamenPerfilResumen[]; tipoDistintoAlFiltro: boolean } | null {
+  const preferido: EmoTipo | null = tipoPreferido === 'OTROS' ? null : tipoPreferido;
+  if (preferido) {
+    const directos = perfil.examenes_por_tipo?.[preferido] ?? [];
+    if (directos.length > 0) {
+      return { tipo: preferido, examenes: directos, tipoDistintoAlFiltro: false };
+    }
+  }
+
+  let mejorTipo: EmoTipo | null = null;
+  let mejorLista: ExamenPerfilResumen[] = [];
+  for (const t of TIPOS_EMO) {
+    const lista = perfil.examenes_por_tipo?.[t] ?? [];
+    if (lista.length > mejorLista.length) {
+      mejorTipo = t;
+      mejorLista = lista;
+    }
+  }
+  if (!mejorTipo || mejorLista.length === 0) return null;
+  return {
+    tipo: mejorTipo,
+    examenes: mejorLista,
+    tipoDistintoAlFiltro: preferido != null && mejorTipo !== preferido,
+  };
+}
 
 export type PickerSelection =
   | {
@@ -58,6 +163,10 @@ export type PickerSelection =
       nombre: string;
       precio_base: number;
       cantidad: number;
+      /** Exámenes resueltos al elegir (evita re-fetch y garantiza el tipo EMO correcto). */
+      examenes?: Array<{ examen_id: number; nombre: string; precio_base?: number }>;
+      /** Condicionales del perfil del catálogo (BD). `null` = sin condicional. */
+      condiciones?: CondicionesItemPerfil | null;
     }
   | {
       tipo_item: 'EXAMEN';
@@ -86,6 +195,12 @@ interface Props {
    * cuyo tipo EMO ya está asignado: no tiene sentido permitir elegir un perfil de otro tipo.
    */
   tipoEmoFijo?: EmoTipo;
+  /** Número de pacientes del pedido; define tramo tarifario (1–15 vs 16+). */
+  numPacientes?: number;
+  /** Cliente: no muestra ni resuelve precios de catálogo/BD. */
+  ocultarPrecios?: boolean;
+  /** Cliente: no muestra qué exámenes incluye cada perfil (solo nombre y tipo). */
+  ocultarDetalleExamenesPerfil?: boolean;
 }
 
 export default function PerfilExamenPicker({
@@ -97,6 +212,9 @@ export default function PerfilExamenPicker({
   soloTab,
   titulo = 'Agregar al item',
   tipoEmoFijo,
+  numPacientes,
+  ocultarPrecios = false,
+  ocultarDetalleExamenesPerfil = false,
 }: Props) {
   const colorScheme = useColorScheme() ?? 'light';
   const isDesktop = useIsDesktop();
@@ -111,10 +229,10 @@ export default function PerfilExamenPicker({
   const maxSheetH = Math.min(640, Dimensions.get('window').height * 0.88);
 
   const { listarPerfilesFiltrados, listarVisiblesParaEmpresa, obtenerPrecioPerfil } = useEmoPerfiles();
-  const { buscarExamenes } = usePrecios();
+  const { buscarExamenes, obtenerExamenesPerfil } = usePrecios();
 
   const [tab, setTab] = useState<Tab>(soloTab ?? 'PERFIL');
-  const [tipoEmo, setTipoEmo] = useState<EmoTipo>(tipoEmoFijo ?? 'PREOC');
+  const [tipoEmo, setTipoEmo] = useState<TipoEmoFiltro>(tipoEmoFijo ?? 'PREOC');
 
   // Si `tipoEmoFijo` cambia (al reabrir desde otro paciente), sincronizar el estado interno.
   useEffect(() => {
@@ -158,32 +276,33 @@ export default function PerfilExamenPicker({
    * Cargar perfiles (se filtran por server-side `q` + `tipo_emo`).
    *
    * Estrategia de filtrado:
-   *   - Sin búsqueda → enviamos `tipo` para reducir el catálogo al subset relevante.
-   *   - Con búsqueda → omitimos `tipo` deliberadamente para que «administrativo» o
-   *     fragmentos parciales muestren cualquier coincidencia por nombre, aunque el
-   *     perfil no tenga aún exámenes definidos para el tipo EMO actual. La
-   *     compatibilidad se evalúa luego en la UI (chip verde/ámbar) y los
-   *     incompatibles se relegan al final, sin ocultarse.
+   *   - Catálogo por empresa (`listarVisiblesParaEmpresa`): no filtramos por tipo en
+   *     el servidor; incluye perfiles privados vía grupo aunque el tipo EMO activo
+   *     en el picker sea otro. La compatibilidad se evalúa en la UI (chips verde/ámbar).
+   *   - Catálogo global (sin empresa): sin búsqueda → `tipo` en servidor; con búsqueda → sin tipo.
    *
    * Si hay `empresaId`, restringimos al catálogo visible para esa empresa
    * (globales + privados asignados directa o vía grupos).
    */
   const cargarPerfiles = useCallback(
-    async (q: string, tipo: EmoTipo) => {
+    async (q: string, tipo: TipoEmoFiltro) => {
       const version = ++queryVersionRef.current;
       setLoadingPerfiles(true);
       try {
-        const tipoBusqueda = q ? undefined : tipo;
+        // `OTROS` no existe como tipo server-side; se filtra solo en cliente por nombre.
+        const tipoBusqueda = empresaId || q || tipo === 'OTROS' ? undefined : tipo;
         const res = empresaId
           ? await listarVisiblesParaEmpresa(empresaId, {
               q,
-              tipo: tipoBusqueda,
               silent: true,
               includeExamenes: true,
             })
           : await listarPerfilesFiltrados({ q, tipo: tipoBusqueda, silent: true });
         if (version !== queryVersionRef.current) return;
         setPerfiles(res as PerfilItem[]);
+      } catch {
+        if (version !== queryVersionRef.current) return;
+        setPerfiles([]);
       } finally {
         if (version === queryVersionRef.current) setLoadingPerfiles(false);
       }
@@ -201,7 +320,7 @@ export default function PerfilExamenPicker({
       const version = ++queryVersionRef.current;
       setLoadingExamenes(true);
       try {
-        const res = await buscarExamenes(sedeId, q);
+        const res = await buscarExamenes(sedeId, q, numPacientes);
         if (version !== queryVersionRef.current) return;
         setExamenes(res);
       } finally {
@@ -231,29 +350,89 @@ export default function PerfilExamenPicker({
 
   const handlePickPerfil = useCallback(
     async (p: EmoPerfilConExamenes) => {
+      const resuelto = resolverTipoYExamenesDelPerfil(p, tipoEmo);
+      if (!resuelto) {
+        Alert.alert(
+          'Perfil sin exámenes',
+          'Este perfil aún no tiene exámenes asignados. Pide a tu vendedor que complete la configuración.'
+        );
+        return;
+      }
       try {
         setResolviendoPerfilId(p.id);
-        const precio = await obtenerPrecioPerfil({
-          perfil_id: p.id,
-          tipo_emo: tipoEmo,
-          empresa_id: empresaId ?? null,
-          sede_id: sedeId ?? null,
-        });
-        const valor = precio.precio ?? precio.precio_sugerido ?? 0;
+        let precioBase = 0;
+        // Precios individuales por examen_id (mismo tramo que usa el resto de la app:
+        // desde_16 > hasta_15 > 0). Vienen del catálogo de la sede para que la
+        // cotización muestre el precio correcto en vez de "Sin BD".
+        const preciosExamenPorId = new Map<number, number>();
+        if (!ocultarPrecios) {
+          const [precio, examenesPorTipo] = await Promise.all([
+            obtenerPrecioPerfil({
+              perfil_id: p.id,
+              tipo_emo: resuelto.tipo,
+              empresa_id: empresaId ?? null,
+              sede_id: sedeId ?? null,
+            }),
+            sedeId
+              ? obtenerExamenesPerfil(p.id, sedeId).catch(() => ({}))
+              : Promise.resolve({} as Record<string, ExamenEnPerfilPrecio[]>),
+          ]);
+          const valor = precio.precio ?? precio.precio_sugerido ?? 0;
+          precioBase = Number(valor) || 0;
+          // Cast de tipos EMO: `useEmoPerfiles` usa `EmoTipo` y `usePrecios`
+          // usa `TipoEmo`; ambos aceptan los mismos strings (PREOC/ANUAL/…),
+          // pero TypeScript los ve como uniones distintas.
+          const listaExamenes = (
+            (examenesPorTipo as Partial<Record<string, ExamenEnPerfilPrecio[]>>)[
+              String(resuelto.tipo)
+            ] ?? []
+          ) as ExamenEnPerfilPrecio[];
+          for (const ex of listaExamenes) {
+            const id = Number(ex.examen_id);
+            if (!Number.isFinite(id) || id <= 0) continue;
+            const desde16 =
+              ex.precio_desde_16 != null ? Number(ex.precio_desde_16) : NaN;
+            const hasta15 =
+              ex.precio_hasta_15 != null ? Number(ex.precio_hasta_15) : NaN;
+            const elegido = Number.isFinite(desde16)
+              ? desde16
+              : Number.isFinite(hasta15)
+                ? hasta15
+                : 0;
+            preciosExamenPorId.set(id, elegido);
+          }
+        }
         onSelect({
           tipo_item: 'PERFIL',
           perfil_id: p.id,
-          tipo_emo: tipoEmo as TipoEmo,
+          tipo_emo: resuelto.tipo as TipoEmo,
           nombre: p.nombre,
-          precio_base: Number(valor) || 0,
+          precio_base: precioBase,
           cantidad: 1,
+          condiciones: (p as EmoPerfilConExamenes & { condiciones?: CondicionesItemPerfil | null })
+            .condiciones ?? null,
+          examenes: resuelto.examenes.map((ex) => ({
+            examen_id: ex.examen_id,
+            // Nombre congelado en el snapshot; no se volverá a resolver por perfil_id.
+            nombre: String(ex.nombre_examen || `Examen ${ex.examen_id}`).trim(),
+            precio_base: preciosExamenPorId.get(Number(ex.examen_id)) ?? 0,
+          })),
         });
         onClose();
       } finally {
         setResolviendoPerfilId(null);
       }
     },
-    [empresaId, obtenerPrecioPerfil, onClose, onSelect, sedeId, tipoEmo]
+    [
+      empresaId,
+      obtenerPrecioPerfil,
+      obtenerExamenesPerfil,
+      onClose,
+      onSelect,
+      sedeId,
+      tipoEmo,
+      ocultarPrecios,
+    ]
   );
 
   const handlePickExamen = useCallback(
@@ -262,18 +441,34 @@ export default function PerfilExamenPicker({
         tipo_item: 'EXAMEN',
         examen_id: e.examen_id,
         nombre: e.nombre_examen,
-        precio_base: Number(e.precio) || 0,
+        precio_base: ocultarPrecios ? 0 : Number(e.precio) || 0,
         cantidad: 1,
       });
       onClose();
     },
-    [onClose, onSelect]
+    [onClose, onSelect, ocultarPrecios]
   );
 
   const tabsVisibles = soloTab ? [soloTab] : (['PERFIL', 'EXAMEN'] as Tab[]);
 
-  const conteoPerfilExamenes = useCallback(
-    (p: EmoPerfilConExamenes) => p.examenes_por_tipo?.[tipoEmo]?.length ?? 0,
+  const infoPerfilEnPicker = useCallback(
+    (p: EmoPerfilConExamenes) => {
+      const resuelto = resolverTipoYExamenesDelPerfil(p, tipoEmo);
+      if (!resuelto) {
+        return {
+          compatible: false,
+          cnt: 0,
+          tipoMostrar: (tipoEmo === 'OTROS' ? 'PREOC' : tipoEmo) as EmoTipo,
+          tipoDistintoAlFiltro: false,
+        };
+      }
+      return {
+        compatible: true,
+        cnt: resuelto.examenes.length,
+        tipoMostrar: resuelto.tipo,
+        tipoDistintoAlFiltro: resuelto.tipoDistintoAlFiltro,
+      };
+    },
     [tipoEmo]
   );
 
@@ -283,88 +478,79 @@ export default function PerfilExamenPicker({
       : 'Busque por nombre (mínimo 2 caracteres). Mostramos los 5 más parecidos.';
 
   /**
-   * Descompone `origenes` en chips legibles para mostrar bajo el nombre del perfil.
-   * - 'GLOBAL'          → chip neutro «Catálogo general»
-   * - 'EMPRESA'         → chip primario «Asignado a esta empresa»
-   * - 'GRUPO:<nombre>'  → chip primario «Grupo: <nombre>»
-   * Si no hay `origenes` (vino de listarPerfilesFiltrados sin empresa), recurrimos a la
-   * info de `empresas` / `grupos` del propio perfil o a `visibilidad`.
-   */
-  /**
-   * Tipo discriminado para alimentar la FlatList con un encabezado de sección que separa
-   * perfiles compatibles (con exámenes para el tipo EMO actual) de los incompatibles.
-   * Mantenemos la lista plana para reaprovechar la `keyExtractor` y el render virtualizado.
+   * Lista plana para FlatList:
+   *  - Con empresa: secciones «De esta empresa» / «Catálogo público», luego incompatibles.
+   *  - Sin empresa: compatibles primero, luego divisor de incompatibles.
+   * Cada fila de perfil lleva badge Privado / Público / Grupo.
    */
   type PerfilFila =
     | { kind: 'PERFIL'; perfil: PerfilItem; compatible: boolean }
+    | { kind: 'SECTION'; key: string; label: string; count: number; tone: 'privado' | 'publico' }
     | { kind: 'DIVIDER'; key: string; label: string };
 
-  /**
-   * Ordena perfiles: compatibles primero, incompatibles luego, con un divisor visible
-   * entre ambos grupos cuando coexisten resultados de ambos tipos. Si todos son
-   * compatibles o todos incompatibles, no se inserta divisor.
-   */
   const perfilesProcesados = useMemo<PerfilFila[]>(() => {
-    const compat: PerfilItem[] = [];
-    const incompat: PerfilItem[] = [];
-    perfiles.forEach((p) => {
-      const cnt = p.examenes_por_tipo?.[tipoEmo]?.length ?? 0;
-      if (cnt > 0) compat.push(p);
-      else incompat.push(p);
-    });
-    const rows: PerfilFila[] = [];
-    compat.forEach((p) => rows.push({ kind: 'PERFIL', perfil: p, compatible: true }));
-    if (compat.length > 0 && incompat.length > 0) {
-      rows.push({
-        kind: 'DIVIDER',
-        key: 'divider-incompat',
-        label: `Otros perfiles sin exámenes para ${labelTipoEmo(tipoEmo)}`,
+    const perfilesDelFiltro = [...perfiles]
+      .filter((p) => {
+        const esOtros = nombreEsOtrosExplicito(p.nombre);
+        if (tipoEmo === 'OTROS') return esOtros;
+        return !esOtros;
+      })
+      .sort((a, b) => {
+        const pa = pesoOrigenPerfil(a);
+        const pb = pesoOrigenPerfil(b);
+        if (pa !== pb) return pa - pb;
+        return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
       });
-    } else if (compat.length === 0 && incompat.length > 0) {
-      rows.push({
-        kind: 'DIVIDER',
-        key: 'divider-only-incompat',
-        label: `Sin perfiles compatibles con ${labelTipoEmo(tipoEmo)} · se muestran otros perfiles disponibles`,
-      });
-    }
-    incompat.forEach((p) => rows.push({ kind: 'PERFIL', perfil: p, compatible: false }));
-    return rows;
-  }, [perfiles, tipoEmo]);
 
-  const chipsOrigenDelPerfil = useCallback(
-    (perfil: PerfilItem): Array<{ key: string; label: string; tone: 'global' | 'empresa' | 'grupo' }> => {
-      const chips: Array<{ key: string; label: string; tone: 'global' | 'empresa' | 'grupo' }> = [];
-      if (perfil.origenes && perfil.origenes.length > 0) {
-        perfil.origenes.forEach((o) => {
-          if (o === 'GLOBAL') {
-            chips.push({ key: 'global', label: 'Catálogo general', tone: 'global' });
-          } else if (o === 'EMPRESA') {
-            chips.push({ key: 'empresa', label: 'Asignado a esta empresa', tone: 'empresa' });
-          } else if (o.startsWith('GRUPO:')) {
-            const nombre = o.slice('GRUPO:'.length).trim();
-            chips.push({ key: `grupo-${nombre}`, label: `Grupo: ${nombre || 'sin nombre'}`, tone: 'grupo' });
-          }
+    const pushPerfiles = (
+      rows: PerfilFila[],
+      list: PerfilItem[],
+      compatible: boolean
+    ) => {
+      list.forEach((p) => rows.push({ kind: 'PERFIL', perfil: p, compatible }));
+    };
+
+    const rows: PerfilFila[] = [];
+    const hayEmpresa = empresaId != null && Number(empresaId) > 0;
+
+    if (hayEmpresa) {
+      const privados = perfilesDelFiltro.filter(esPerfilPrivadoEmpresa);
+      const publicos = perfilesDelFiltro.filter((p) => !esPerfilPrivadoEmpresa(p));
+
+      const privCompat = privados.filter((p) => resolverTipoYExamenesDelPerfil(p, tipoEmo));
+      const pubCompat = publicos.filter((p) => resolverTipoYExamenesDelPerfil(p, tipoEmo));
+
+      if (privCompat.length > 0) {
+        rows.push({
+          kind: 'SECTION',
+          key: 'sec-empresa',
+          label: 'De esta empresa',
+          count: privCompat.length,
+          tone: 'privado',
         });
-      } else if (perfil.visibilidad === 'GLOBAL') {
-        chips.push({ key: 'global', label: 'Catálogo general', tone: 'global' });
-      } else {
-        (perfil.empresas ?? []).slice(0, 2).forEach((e) => {
-          chips.push({ key: `emp-${e.empresa_id}`, label: e.nombre || 'Empresa', tone: 'empresa' });
-        });
-        (perfil.grupos ?? []).slice(0, 2).forEach((g) => {
-          chips.push({ key: `gr-${g.grupo_id}`, label: `Grupo: ${g.nombre}`, tone: 'grupo' });
-        });
-        const restantes =
-          Math.max(0, (perfil.empresas?.length ?? 0) - 2) +
-          Math.max(0, (perfil.grupos?.length ?? 0) - 2);
-        if (restantes > 0) {
-          chips.push({ key: 'mas', label: `+${restantes} más`, tone: 'grupo' });
-        }
+        pushPerfiles(rows, privCompat, true);
       }
-      return chips;
-    },
-    []
-  );
+      if (pubCompat.length > 0) {
+        rows.push({
+          kind: 'SECTION',
+          key: 'sec-publico',
+          label: 'Catálogo público',
+          count: pubCompat.length,
+          tone: 'publico',
+        });
+        pushPerfiles(rows, pubCompat, true);
+      }
+      // Con filtro de tipo EMO concreto no listamos perfiles que no lo tienen.
+      return rows;
+    }
+
+    const compat: PerfilItem[] = [];
+    perfilesDelFiltro.forEach((p) => {
+      if (resolverTipoYExamenesDelPerfil(p, tipoEmo)) compat.push(p);
+    });
+    pushPerfiles(rows, compat, true);
+    return rows;
+  }, [perfiles, tipoEmo, empresaId]);
 
   return (
     <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
@@ -395,7 +581,6 @@ export default function PerfilExamenPicker({
               ...(Platform.OS === 'android' ? { elevation: 16 } : {}),
             },
           ]}
-          pointerEvents="box-none"
         >
           <View style={[styles.accentBar, { backgroundColor: primaryColor }]} />
           <TouchableOpacity
@@ -475,13 +660,13 @@ export default function PerfilExamenPicker({
                     <View style={[styles.lockTag, { backgroundColor: primaryColor + '14' }]}>
                       <Ionicons name="lock-closed" size={10} color={primaryColor} />
                       <ThemedText style={[styles.lockTagText, { color: primaryColor }]}>
-                        Fijo del paciente
+                        Fijo del trabajador
                       </ThemedText>
                     </View>
                   ) : null}
                 </View>
                 <View style={styles.tipoEmoChips}>
-                  {TIPOS_EMO.map((t) => {
+                  {(tipoEmoFijo ? TIPOS_EMO : TIPOS_EMO_FILTRO).map((t) => {
                     const active = tipoEmo === t;
                     const locked = Boolean(tipoEmoFijo) && t !== tipoEmoFijo;
                     return (
@@ -506,7 +691,7 @@ export default function PerfilExamenPicker({
                             active && { fontWeight: '800' },
                           ]}
                         >
-                          {labelTipoEmo(t)}
+                          {labelTipoFiltro(t)}
                         </ThemedText>
                       </Pressable>
                     );
@@ -551,13 +736,21 @@ export default function PerfilExamenPicker({
               <FlatList
                 data={perfilesProcesados}
                 keyExtractor={(row) =>
-                  row.kind === 'PERFIL' ? `perfil-${row.perfil.id}` : `div-${row.key}`
+                  row.kind === 'PERFIL'
+                    ? `perfil-${row.perfil.id}`
+                    : row.kind === 'SECTION'
+                      ? `sec-${row.key}`
+                      : `div-${row.key}`
                 }
                 contentContainerStyle={styles.listContent}
                 ListHeaderComponent={
                   !loadingPerfiles && perfilesProcesados.length > 0 ? (
                     <ThemedText style={[styles.listHeaderHint, { color: mutedText }]}>
-                      {perfiles.length} resultado{perfiles.length === 1 ? '' : 's'} · toque un perfil para añadirlo
+                      {
+                        perfilesProcesados.filter((r) => r.kind === 'PERFIL').length
+                      } resultado{
+                        perfilesProcesados.filter((r) => r.kind === 'PERFIL').length === 1 ? '' : 's'
+                      } · toque un perfil para añadirlo
                     </ThemedText>
                   ) : null
                 }
@@ -576,6 +769,43 @@ export default function PerfilExamenPicker({
                   )
                 }
                 renderItem={({ item: row }) => {
+                  if (row.kind === 'SECTION') {
+                    const isPrivado = row.tone === 'privado';
+                    const fg = isPrivado ? primaryColor : mutedText;
+                    const bg = isPrivado
+                      ? primaryColor + '12'
+                      : colorScheme === 'dark'
+                        ? '#1e293b'
+                        : '#f1f5f9';
+                    return (
+                      <View style={[styles.sectionHeader, { backgroundColor: bg }]}>
+                        <Ionicons
+                          name={isPrivado ? 'lock-closed' : 'earth-outline'}
+                          size={13}
+                          color={fg}
+                        />
+                        <ThemedText style={[styles.sectionHeaderLabel, { color: fg }]}>
+                          {row.label}
+                        </ThemedText>
+                        <View
+                          style={[
+                            styles.sectionHeaderCount,
+                            {
+                              backgroundColor: isPrivado
+                                ? primaryColor + '22'
+                                : colorScheme === 'dark'
+                                  ? '#334155'
+                                  : '#e2e8f0',
+                            },
+                          ]}
+                        >
+                          <ThemedText style={[styles.sectionHeaderCountTxt, { color: fg }]}>
+                            {row.count}
+                          </ThemedText>
+                        </View>
+                      </View>
+                    );
+                  }
                   if (row.kind === 'DIVIDER') {
                     return (
                       <View style={styles.divider}>
@@ -589,17 +819,36 @@ export default function PerfilExamenPicker({
                   }
                   const item = row.perfil;
                   const compatible = row.compatible;
-                  const cnt = conteoPerfilExamenes(item);
+                  const info = infoPerfilEnPicker(item);
+                  const cnt = info.cnt;
                   const isResolving = resolviendoPerfilId === item.id;
                   const expanded = perfilExpandedId === item.id;
-                  const examenesDelPerfil = item.examenes_por_tipo?.[tipoEmo] ?? [];
-                  const origenChips = chipsOrigenDelPerfil(item);
+                  const resueltoLista = resolverTipoYExamenesDelPerfil(item, tipoEmo);
+                  const examenesDelPerfil = resueltoLista?.examenes ?? [];
+                  const visBadge = badgeVisibilidadPerfil(item);
+                  const visFg =
+                    visBadge.tone === 'privado'
+                      ? primaryColor
+                      : visBadge.tone === 'grupo'
+                        ? '#0d9488'
+                        : mutedText;
+                  const visBg =
+                    visBadge.tone === 'privado'
+                      ? primaryColor + '14'
+                      : visBadge.tone === 'grupo'
+                        ? '#0d948818'
+                        : colorScheme === 'dark'
+                          ? '#1e293b'
+                          : '#e2e8f0';
                   return (
                     <View
                       style={[
                         styles.perfilCard,
                         {
-                          borderColor: compatible ? rowBorder : rowBorder,
+                          borderColor:
+                            visBadge.tone === 'privado' && compatible
+                              ? primaryColor + '55'
+                              : rowBorder,
                           backgroundColor: colorScheme === 'dark' ? '#0f172a55' : '#fff',
                         },
                         !compatible && { opacity: 0.78 },
@@ -608,7 +857,7 @@ export default function PerfilExamenPicker({
                       <TouchableOpacity
                         style={styles.perfilCardHeader}
                         onPress={() => handlePickPerfil(item)}
-                        disabled={isResolving}
+                        disabled={isResolving || !compatible}
                         activeOpacity={0.72}
                       >
                         <View
@@ -630,9 +879,17 @@ export default function PerfilExamenPicker({
                           />
                         </View>
                         <View style={{ flex: 1, minWidth: 0 }}>
-                          <ThemedText style={styles.rowTitle} numberOfLines={2}>
-                            {item.nombre}
-                          </ThemedText>
+                          <View style={styles.rowTitleRow}>
+                            <ThemedText style={[styles.rowTitle, { flex: 1 }]} numberOfLines={2}>
+                              {item.nombre}
+                            </ThemedText>
+                            <View style={[styles.visBadge, { backgroundColor: visBg }]}>
+                              <Ionicons name={visBadge.icon} size={10} color={visFg} />
+                              <ThemedText style={[styles.visBadgeText, { color: visFg }]}>
+                                {visBadge.label}
+                              </ThemedText>
+                            </View>
+                          </View>
                           <View style={styles.rowMetaWrap}>
                             {compatible ? (
                               <View
@@ -640,53 +897,20 @@ export default function PerfilExamenPicker({
                               >
                                 <Ionicons name="checkmark-circle" size={11} color="#059669" />
                                 <ThemedText style={[styles.compatBadgeText, { color: '#059669' }]}>
-                                  {cnt} examen{cnt === 1 ? '' : 'es'} · {labelTipoEmo(tipoEmo)}
+                                  {ocultarDetalleExamenesPerfil
+                                    ? `Disponible · ${labelTipoEmo(info.tipoMostrar)}`
+                                    : `${cnt} examen${cnt === 1 ? '' : 'es'} · ${labelTipoEmo(info.tipoMostrar)}${info.tipoDistintoAlFiltro ? ' (tipo del perfil)' : ''}`}
                                 </ThemedText>
                               </View>
                             ) : (
                               <View style={[styles.compatBadge, { backgroundColor: '#f59e0b18' }]}>
                                 <Ionicons name="alert-circle" size={11} color="#d97706" />
                                 <ThemedText style={[styles.compatBadgeText, { color: '#d97706' }]}>
-                                  Sin exámenes para {labelTipoEmo(tipoEmo)}
+                                  Sin exámenes asignados
                                 </ThemedText>
                               </View>
                             )}
                           </View>
-                          {origenChips.length > 0 ? (
-                            <View style={styles.origenChipsWrap}>
-                              {origenChips.map((c) => {
-                                const isGlobal = c.tone === 'global';
-                                const isEmpresa = c.tone === 'empresa';
-                                const bg = isGlobal
-                                  ? colorScheme === 'dark'
-                                    ? '#1e293b'
-                                    : '#e2e8f0'
-                                  : isEmpresa
-                                    ? '#10b98118'
-                                    : primaryColor + '12';
-                                const fg = isGlobal ? mutedText : isEmpresa ? '#059669' : primaryColor;
-                                const icon: ComponentProps<typeof Ionicons>['name'] = isGlobal
-                                  ? 'earth-outline'
-                                  : isEmpresa
-                                    ? 'business-outline'
-                                    : 'people-outline';
-                                return (
-                                  <View
-                                    key={c.key}
-                                    style={[styles.origenChip, { backgroundColor: bg }]}
-                                  >
-                                    <Ionicons name={icon} size={11} color={fg} />
-                                    <ThemedText
-                                      style={[styles.origenChipText, { color: fg }]}
-                                      numberOfLines={1}
-                                    >
-                                      {c.label}
-                                    </ThemedText>
-                                  </View>
-                                );
-                              })}
-                            </View>
-                          ) : null}
                         </View>
                         {isResolving ? (
                           <ActivityIndicator size="small" color={primaryColor} />
@@ -698,6 +922,8 @@ export default function PerfilExamenPicker({
                           />
                         )}
                       </TouchableOpacity>
+                      {!ocultarDetalleExamenesPerfil ? (
+                        <>
                       <TouchableOpacity
                         style={[styles.expandBtn, { borderTopColor: rowBorder }]}
                         onPress={() => setPerfilExpandedId(expanded ? null : item.id)}
@@ -733,7 +959,7 @@ export default function PerfilExamenPicker({
                             <View style={styles.expandedEmptyRow}>
                               <Ionicons name="alert-circle-outline" size={14} color={mutedText} />
                               <ThemedText style={[styles.expandedEmptyText, { color: mutedText }]}>
-                                Sin exámenes asociados para {labelTipoEmo(tipoEmo)}.
+                                Sin exámenes asociados a este perfil.
                               </ThemedText>
                             </View>
                           ) : (
@@ -753,6 +979,8 @@ export default function PerfilExamenPicker({
                             ))
                           )}
                         </View>
+                      ) : null}
+                        </>
                       ) : null}
                     </View>
                   );
@@ -808,9 +1036,11 @@ export default function PerfilExamenPicker({
                       ) : null}
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
-                      <ThemedText style={[styles.precioText, { color: primaryColor }]}>
-                        S/ {Number(item.precio || 0).toFixed(2)}
-                      </ThemedText>
+                      {!ocultarPrecios ? (
+                        <ThemedText style={[styles.precioText, { color: primaryColor }]}>
+                          S/ {Number(item.precio || 0).toFixed(2)}
+                        </ThemedText>
+                      ) : null}
                       <Ionicons name="add-circle" size={26} color={primaryColor} />
                     </View>
                   </TouchableOpacity>
@@ -859,6 +1089,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     borderWidth: 1,
     overflow: 'hidden',
+    zIndex: 2,
   },
   accentBar: {
     height: 4,
@@ -1016,6 +1247,52 @@ const styles = StyleSheet.create({
   },
   compatBadgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.1 },
   precioText: { fontSize: 15, fontWeight: '800', marginBottom: 4 },
+  /** Encabezado de sección: De esta empresa / Catálogo público. */
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    marginBottom: 8,
+    marginTop: 4,
+  },
+  sectionHeaderLabel: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
+  },
+  sectionHeaderCount: {
+    minWidth: 22,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    alignItems: 'center',
+  },
+  sectionHeaderCountTxt: { fontSize: 11, fontWeight: '800' },
+  rowTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginBottom: 4,
+  },
+  visBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  visBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.2,
+  },
   /** Divisor visual entre perfiles compatibles e incompatibles dentro de la lista. */
   divider: {
     flexDirection: 'row',
@@ -1046,27 +1323,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     paddingHorizontal: 12,
     gap: 12,
-  },
-  origenChipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 8,
-  },
-  origenChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingVertical: 3,
-    paddingHorizontal: 8,
-    borderRadius: 999,
-    maxWidth: '100%',
-  },
-  origenChipText: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.1,
-    flexShrink: 1,
   },
   expandBtn: {
     flexDirection: 'row',

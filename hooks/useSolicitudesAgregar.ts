@@ -11,6 +11,7 @@ export interface SolicitudAgregar {
   estado: EstadoSolicitud;
   mensaje_cliente: string | null;
   mensaje_rechazo: string | null;
+  cotizacion_complementaria_id?: number | null;
   fecha_solicitud: string;
   fecha_revision: string | null;
   revisado_por_usuario_id: number | null;
@@ -36,6 +37,9 @@ export interface SolicitudExamen {
   examen_id: number;
   cantidad: number;
   examen_nombre?: string;
+  perfil_origen_id?: number | null;
+  perfil_origen_nombre?: string | null;
+  perfil_origen_tipo_emo?: string | null;
 }
 
 export interface SolicitudDetalle {
@@ -114,7 +118,11 @@ export function useSolicitudesAgregar() {
         cantidad?: number;
         solicitud_agregar_paciente_id?: number | null;
         paciente_index?: number;
+        perfil_origen_id?: number;
+        perfil_origen_nombre?: string;
+        perfil_origen_tipo_emo?: string;
       }>;
+      wizard_snapshot?: unknown;
     }) => {
       setLoading(true);
       setError(null);
@@ -134,6 +142,45 @@ export function useSolicitudesAgregar() {
       }
     },
     [getToken]
+  );
+
+  const resolverCotizacionComplementaria = useCallback(
+    async (id: number) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const token = await getToken();
+        const res = await api.request<{
+          cotizacion_complementaria_id: number;
+          creado?: boolean;
+          vinculado?: boolean;
+        }>(`/api/solicitudes-agregar-examenes/${id}/cotizacion-complementaria`, {
+          token,
+        });
+        return res;
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Error al resolver cotización complementaria';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [getToken]
+  );
+
+  /** Detalle de la solicitud vinculada a una cotización complementaria (si existe). */
+  const obtenerDetallePorComplementaria = useCallback(
+    async (cotizacionComplementariaId: number, pedidoId: number) => {
+      const { solicitudes } = await listarPorPedido(pedidoId);
+      const sol = solicitudes.find(
+        (s) => Number(s.cotizacion_complementaria_id) === cotizacionComplementariaId
+      );
+      if (!sol) return null;
+      return obtenerDetalle(sol.id);
+    },
+    [listarPorPedido, obtenerDetalle]
   );
 
   const actualizarEstado = useCallback(
@@ -161,6 +208,8 @@ export function useSolicitudesAgregar() {
   return {
     listarPorPedido,
     obtenerDetalle,
+    obtenerDetallePorComplementaria,
+    resolverCotizacionComplementaria,
     crear,
     actualizarEstado,
     loading,

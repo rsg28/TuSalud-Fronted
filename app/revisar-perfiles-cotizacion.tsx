@@ -9,11 +9,14 @@ import {
   ScrollView,
   FlatList,
   Alert,
+  Modal,
+  Pressable,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
 import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
+import { PerfilesOcultosInfoBubble } from '@/components/import/PerfilesOcultosInfoBubble';
 import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -111,6 +114,7 @@ export default function RevisarPerfilesCotizacionScreen({
   const [precioRaw, setPrecioRaw] = useState<Record<string, string>>({});
   const [expandidos, setExpandidos] = useState<Record<string, boolean>>({});
   const [sheetActivoIdx, setSheetActivoIdx] = useState(0);
+  const sheetToolbarRef = useRef<FlatList<any>>(null);
   const [editandoKey, setEditandoKey] = useState<string | null>(null);
   const [nombreEditadoPorKey, setNombreEditadoPorKey] = useState<Record<string, string>>({});
   const [busquedaPorKey, setBusquedaPorKey] = useState<Record<string, string>>({});
@@ -118,8 +122,18 @@ export default function RevisarPerfilesCotizacionScreen({
     Record<string, ExamenBusqueda[]>
   >({});
   const [sedeActivaId, setSedeActivaId] = useState<number | null>(null);
-  const [agregandoPerfilTipo, setAgregandoPerfilTipo] = useState<string | null>(null);
-  const yaCargadoRef = useRef(false);
+  const [modalAnadirPerfil, setModalAnadirPerfil] = useState<{
+    sheetIndex: number;
+    sheetName: string;
+  } | null>(null);
+  const [modalNuevoPerfilNombre, setModalNuevoPerfilNombre] = useState('');
+  const [modalTipoSeleccionado, setModalTipoSeleccionado] = useState<
+    (typeof TIPO_EMO_OPCIONES)[number] | null
+  >(null);
+  // Identificamos cada `archivoPreview` por referencia para detectar
+  // cambios reales de archivo (subida de uno nuevo) y reprocesar perfiles.
+  // Un boolean global no basta: dejaría perfiles del archivo anterior.
+  const archivoProcesadoRef = useRef<typeof archivoPreview | null>(null);
   const busquedaTimerRef = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
 
   const examenKey = (ex: PerfilEstado['examenes'][number]) =>
@@ -150,27 +164,44 @@ export default function RevisarPerfilesCotizacionScreen({
   }, [listarSedes, sedeActivaId]);
 
   useEffect(() => {
-    if (yaCargadoRef.current) return;
+    // Si ya procesamos exactamente este `archivoPreview` (misma referencia),
+    // no reprocesar. Pero si llega uno distinto, sí: el guard anterior
+    // (boolean global) provocaba mostrar perfiles del archivo previo.
+    if (archivoProcesadoRef.current === archivoPreview) return;
     if (!archivoPreview) {
+      archivoProcesadoRef.current = null;
       setCargando(false);
       return;
     }
     if (perfilesPropuestosGuardados && perfilesPropuestosGuardados.length > 0) {
-      yaCargadoRef.current = true;
+      archivoProcesadoRef.current = archivoPreview;
       setPerfiles(perfilesPropuestosGuardados);
       setCargando(false);
       return;
     }
-    yaCargadoRef.current = true;
+    archivoProcesadoRef.current = archivoPreview;
+    // Limpiar UI residual de un archivo previo (p.ej. mensaje "no se detectaron").
+    setPerfiles([]);
+    setError(null);
     let cancelled = false;
     (async () => {
       try {
         setCargando(true);
         setError(null);
-        const baseSet =
-          archivoPreview.kind === 'excel'
-            ? extraerPerfilesProtocoloCotizacion(archivoPreview.sheets)
-            : extraerPerfilesProtocoloDesdePdfTablas(archivoPreview.tables);
+        let baseSet: PerfilProtocoloPropuesto[];
+        if (
+          archivoPreview.kind === 'excel' &&
+          Array.isArray(archivoPreview.perfilesOcr) &&
+          archivoPreview.perfilesOcr.length > 0
+        ) {
+          // Override: la tabla estaba como imagen y se leyó con OCR en el
+          // servidor. Usamos esos perfiles directamente en vez de re-extraer.
+          baseSet = archivoPreview.perfilesOcr;
+        } else if (archivoPreview.kind === 'excel') {
+          baseSet = extraerPerfilesProtocoloCotizacion(archivoPreview.sheets);
+        } else {
+          baseSet = extraerPerfilesProtocoloDesdePdfTablas(archivoPreview.tables);
+        }
         if (baseSet.length === 0) {
           if (!cancelled) {
             setPerfiles([]);
@@ -354,29 +385,39 @@ export default function RevisarPerfilesCotizacionScreen({
     setResultadosBusquedaPorKey((prev) => ({ ...prev, [perfilKey]: [] }));
   };
 
-  const agregarPerfilManual = (
-    sheetIndex: number,
-    sheetName: string,
-    tipoOpcion: (typeof TIPO_EMO_OPCIONES)[number]
-  ) => {
+  const abrirModalAnadirPerfil = (grupo: { sheetIndex: number; sheetName: string }) => {
+    setModalAnadirPerfil({ sheetIndex: grupo.sheetIndex, sheetName: grupo.sheetName });
+    setModalNuevoPerfilNombre('');
+    setModalTipoSeleccionado(null);
+  };
+
+  const cerrarModalAnadirPerfil = () => {
+    setModalAnadirPerfil(null);
+    setModalNuevoPerfilNombre('');
+    setModalTipoSeleccionado(null);
+  };
+
+  const confirmarNuevoPerfilManual = () => {
+    if (!modalAnadirPerfil || !modalTipoSeleccionado) return;
+    const nombreLimpio = modalNuevoPerfilNombre.trim() || 'Perfil manual';
     const stamp = Date.now();
+    const tipoOpcion = modalTipoSeleccionado;
     const nuevo: PerfilEstado = {
-      key: `manual|${sheetIndex}|${tipoOpcion.tipo ?? 'OTRO'}|${stamp}`,
-      sheet_name: sheetName,
-      sheet_index: sheetIndex,
+      key: `manual|${modalAnadirPerfil.sheetIndex}|${tipoOpcion.tipo ?? 'OTRO'}|${stamp}`,
+      sheet_name: modalAnadirPerfil.sheetName,
+      sheet_index: modalAnadirPerfil.sheetIndex,
       tipo_emo: tipoOpcion.tipo,
       tipo_emo_label: tipoOpcion.label,
-      nombre: 'Perfil manual',
+      nombre: nombreLimpio,
       examenes: [],
       examenes_sin_match: 0,
       total_precio_base: 0,
       total_precio_archivo: null,
     };
     setPerfiles((prev) => [...prev, nuevo]);
-    setEditandoKey(nuevo.key);
-    setNombreEditadoPorKey((prev) => ({ ...prev, [nuevo.key]: nuevo.nombre }));
+    setNombreEditadoPorKey((prev) => ({ ...prev, [nuevo.key]: nombreLimpio }));
     setExpandidos((prev) => ({ ...prev, [nuevo.key]: true }));
-    setAgregandoPerfilTipo(null);
+    cerrarModalAnadirPerfil();
   };
 
   const totales = useMemo(() => {
@@ -426,10 +467,54 @@ export default function RevisarPerfilesCotizacionScreen({
     });
   };
 
+  const grupoActivo = perfilesPorPestana[sheetActivoIdx] ?? null;
+
+  // Mantener el chip activo del toolbar visible al avanzar/retroceder.
+  useEffect(() => {
+    const list = sheetToolbarRef.current;
+    if (!list) return;
+    if (perfilesPorPestana.length <= 1) return;
+    const idx = Math.max(0, Math.min(perfilesPorPestana.length - 1, sheetActivoIdx));
+    const handle = requestAnimationFrame(() => {
+      try {
+        list.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
+      } catch {
+        /* fallback en onScrollToIndexFailed */
+      }
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [sheetActivoIdx, perfilesPorPestana.length]);
+
+  const renderBtnAnadirPerfil = (grupo: { sheetIndex: number; sheetName: string }) => (
+    <TouchableOpacity
+      style={[
+        styles.agregarPerfilBtnCompact,
+        { borderColor: primaryColor + '88', backgroundColor: primaryColor + '0c' },
+      ]}
+      onPress={() => abrirModalAnadirPerfil(grupo)}
+      activeOpacity={0.85}
+    >
+      <Ionicons name="add" size={16} color={primaryColor} />
+      <ThemedText style={[styles.agregarPerfilBtnCompactText, { color: primaryColor }]}>
+        Añadir perfil
+      </ThemedText>
+    </TouchableOpacity>
+  );
+
   const continuar = () => {
-    setPerfilesPropuestosGuardados(perfiles);
+    // Excluimos los perfiles "fantasma" (sin ningún examen) al pasar al
+    // siguiente paso: aparecen como aviso visual en esta pantalla pero no
+    // deben llegar a la base de datos. El usuario ya los vio y puede
+    // editarlos si quería conservarlos.
+    const perfilesGuardables = perfiles.filter((p) => p.examenes.length > 0);
+    setPerfilesPropuestosGuardados(perfilesGuardables);
     router.push(flowEmo ? '/asignar-perfiles-emo' : '/asignar-cotizacion-destino');
   };
+
+  const perfilesVacios = useMemo(
+    () => perfiles.filter((p) => p.examenes.length === 0),
+    [perfiles]
+  );
 
   const volver = () => {
     router.back();
@@ -437,11 +522,14 @@ export default function RevisarPerfilesCotizacionScreen({
 
   const esPdf = archivoPreview?.kind === 'pdf';
   const headerSubtitle = (
-    <ThemedText style={styles.headerSubtitle}>
-      {flowEmo
-        ? `Paso 2 de 3 · Edite nombres, tipo EMO y exámenes. No se usan precios.`
-        : `Paso 2 de 3 · Asigne precios por examen y continúe a "Asignar destino".`}
-    </ThemedText>
+    <View style={styles.headerSubtitleRow}>
+      <ThemedText style={[styles.headerSubtitle, { flex: 1 }]}>
+        {flowEmo
+          ? `Paso 2 de 3 · Edite nombres, tipo EMO y exámenes. No se usan precios.`
+          : `Paso 2 de 3 · Asigne precios por examen y continúe a "Asignar destino".`}
+      </ThemedText>
+      <PerfilesOcultosInfoBubble color={primaryColor} />
+    </View>
   );
 
   if (!archivoPreview) {
@@ -632,6 +720,41 @@ export default function RevisarPerfilesCotizacionScreen({
         </View>
       )}
 
+      {!cargando && !error && perfilesVacios.length > 0 && (
+        <View
+          style={[
+            styles.summary,
+            {
+              borderColor: '#f59e0b55',
+              backgroundColor: '#fffbeb',
+              marginTop: 12,
+            },
+          ]}
+        >
+          <View style={styles.rowCenter}>
+            <Ionicons name="alert-circle-outline" size={18} color="#b45309" />
+            <View style={{ flex: 1, marginLeft: 8 }}>
+              <ThemedText style={[styles.summaryBody, { color: '#92400e', fontWeight: '700' }]}>
+                {perfilesVacios.length === 1
+                  ? '1 perfil sin exámenes detectado'
+                  : `${perfilesVacios.length} perfiles sin exámenes detectados`}
+              </ThemedText>
+              <ThemedText style={[styles.summaryHint, { color: '#92400e' }]}>
+                {perfilesVacios
+                  .slice(0, 6)
+                  .map((p) => `${p.tipo_emo_label || 'OTRO'} · ${p.nombre}`)
+                  .join(' • ')}
+                {perfilesVacios.length > 6 ? ` … (+${perfilesVacios.length - 6})` : ''}
+              </ThemedText>
+              <ThemedText style={[styles.summaryHint, { color: '#92400e' }]}>
+                Estos aparecen en el archivo pero no tienen ningún examen marcado.
+                No se guardarán en la base de datos al continuar.
+              </ThemedText>
+            </View>
+          </View>
+        </View>
+      )}
+
       {!cargando && !error && perfiles.length > 0 && (
         <View style={styles.perfilesWrap}>
           {perfilesPorPestana.length > 1 ? (
@@ -649,9 +772,13 @@ export default function RevisarPerfilesCotizacionScreen({
                 <ThemedText style={[styles.toolbarHeaderText, { color: primaryColor }]}>
                   {esPdf ? 'Tablas detectadas' : 'Hojas del archivo'}
                 </ThemedText>
-                <ThemedText style={[styles.toolbarHeaderCount, { color: primaryColor + 'cc' }]}>
-                  {sheetActivoIdx + 1} / {perfilesPorPestana.length}
-                </ThemedText>
+                <PerfilesOcultosInfoBubble color={primaryColor} />
+                <View style={styles.toolbarHeaderActions}>
+                  {grupoActivo ? renderBtnAnadirPerfil(grupoActivo) : null}
+                  <ThemedText style={[styles.toolbarHeaderCount, { color: primaryColor + 'cc' }]}>
+                    {sheetActivoIdx + 1} / {perfilesPorPestana.length}
+                  </ThemedText>
+                </View>
               </View>
               <View style={styles.toolbarRow}>
                 <TouchableOpacity
@@ -663,11 +790,30 @@ export default function RevisarPerfilesCotizacionScreen({
                 </TouchableOpacity>
 
                 <FlatList
+                  ref={sheetToolbarRef}
                   horizontal
                   data={perfilesPorPestana}
                   keyExtractor={(item) => `${item.sheetIndex}-${item.sheetName}`}
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.toolbarList}
+                  extraData={sheetActivoIdx}
+                  onScrollToIndexFailed={(info) => {
+                    const list = sheetToolbarRef.current;
+                    if (!list) return;
+                    const offset = Math.max(0, info.averageItemLength * info.index - 24);
+                    list.scrollToOffset({ offset, animated: true });
+                    setTimeout(() => {
+                      try {
+                        list.scrollToIndex({
+                          index: info.index,
+                          animated: true,
+                          viewPosition: 0.5,
+                        });
+                      } catch {
+                        /* noop */
+                      }
+                    }, 80);
+                  }}
                   renderItem={({ item, index }) => {
                     const on = index === sheetActivoIdx;
                     return (
@@ -687,7 +833,6 @@ export default function RevisarPerfilesCotizacionScreen({
                             styles.toolbarChipText,
                             { color: on ? '#fff' : primaryColor },
                           ]}
-                          numberOfLines={1}
                         >
                           {item.sheetName}
                         </ThemedText>
@@ -730,21 +875,30 @@ export default function RevisarPerfilesCotizacionScreen({
             .map((grupo) => (
             <View key={`${grupo.sheetIndex}-${grupo.sheetName}`} style={styles.sheetBlock}>
               {perfilesPorPestana.length === 1 ? (
-                <View style={styles.singleSheetHeader}>
-                  <Ionicons
-                    name={esPdf ? 'document-text-outline' : 'grid-outline'}
-                    size={14}
-                    color={primaryColor}
-                  />
-                  <ThemedText style={[styles.singleSheetHeaderText, { color: primaryColor }]} numberOfLines={1}>
-                    {grupo.sheetName}
-                  </ThemedText>
-                  <View style={[styles.singleSheetCount, { borderColor: primaryColor + '44', backgroundColor: primaryColor + '12' }]}>
-                    <ThemedText style={[styles.singleSheetCountText, { color: primaryColor }]}>
-                      {grupo.perfiles.length} perfiles
+                <>
+                  <View style={styles.singleSheetHeader}>
+                    <Ionicons
+                      name={esPdf ? 'document-text-outline' : 'grid-outline'}
+                      size={14}
+                      color={primaryColor}
+                    />
+                    <ThemedText style={[styles.singleSheetHeaderText, { color: primaryColor }]} numberOfLines={1}>
+                      {grupo.sheetName}
                     </ThemedText>
+                    <View
+                      style={[
+                        styles.singleSheetCount,
+                        { borderColor: primaryColor + '44', backgroundColor: primaryColor + '12' },
+                      ]}
+                    >
+                      <ThemedText style={[styles.singleSheetCountText, { color: primaryColor }]}>
+                        {grupo.perfiles.length} perfiles
+                      </ThemedText>
+                    </View>
+                    <PerfilesOcultosInfoBubble color={primaryColor} />
+                    {renderBtnAnadirPerfil(grupo)}
                   </View>
-                </View>
+                </>
               ) : null}
               {(() => {
                 const byTipo = new Map<string, PerfilEstado[]>();
@@ -890,17 +1044,21 @@ export default function RevisarPerfilesCotizacionScreen({
                                 <>
                                   <TouchableOpacity
                                     style={[
-                                      styles.iconBtn,
+                                      styles.editActionBtn,
                                       { borderColor: '#dc262655', backgroundColor: '#dc262612' },
                                     ]}
                                     onPress={() => eliminarPerfil(p)}
                                     activeOpacity={0.8}
+                                    accessibilityLabel={`Eliminar perfil ${p.nombre}`}
                                   >
                                     <Ionicons name="trash-outline" size={15} color="#dc2626" />
+                                    <ThemedText style={[styles.editActionBtnText, { color: '#dc2626' }]}>
+                                      Eliminar
+                                    </ThemedText>
                                   </TouchableOpacity>
                                   <TouchableOpacity
                                     style={[
-                                      styles.iconBtn,
+                                      styles.editActionBtn,
                                       { borderColor: primaryColor + '55', backgroundColor: primaryColor + '12' },
                                     ]}
                                     onPress={() => {
@@ -908,24 +1066,50 @@ export default function RevisarPerfilesCotizacionScreen({
                                       salirEdicion();
                                     }}
                                     activeOpacity={0.8}
+                                    accessibilityLabel={`Guardar cambios en ${p.nombre}`}
                                   >
                                     <Ionicons name="checkmark-outline" size={16} color={primaryColor} />
+                                    <ThemedText style={[styles.editActionBtnText, { color: primaryColor }]}>
+                                      Listo
+                                    </ThemedText>
                                   </TouchableOpacity>
                                 </>
                               ) : (
                                 <TouchableOpacity
                                   style={[
-                                    styles.iconBtn,
+                                    styles.editActionBtn,
                                     { borderColor: primaryColor + '55', backgroundColor: primaryColor + '12' },
                                   ]}
                                   onPress={() => iniciarEdicion(p)}
                                   activeOpacity={0.8}
+                                  accessibilityLabel={`Editar perfil ${p.nombre}`}
                                 >
                                   <Ionicons name="create-outline" size={15} color={primaryColor} />
+                                  <ThemedText style={[styles.editActionBtnText, { color: primaryColor }]}>
+                                    Editar
+                                  </ThemedText>
                                 </TouchableOpacity>
                               )}
                             </View>
                           </View>
+
+                          {editandoKey === p.key ? (
+                            <View
+                              style={[
+                                styles.editModeHint,
+                                {
+                                  backgroundColor: primaryColor + '0c',
+                                  borderColor: primaryColor + '33',
+                                },
+                              ]}
+                            >
+                              <Ionicons name="create-outline" size={13} color={primaryColor} />
+                              <ThemedText style={[styles.editModeHintText, { color: primaryColor }]}>
+                                Modo edición: cambiá nombre, tipo EMO, usá la × para quitar exámenes o buscá uno nuevo
+                                abajo del listado.
+                              </ThemedText>
+                            </View>
+                          ) : null}
 
                           {editandoKey === p.key ? (
                             <View style={styles.editTipoEmoRow}>
@@ -1323,71 +1507,6 @@ export default function RevisarPerfilesCotizacionScreen({
                 ));
               })()}
 
-              <TouchableOpacity
-                style={[
-                  styles.agregarPerfilBtn,
-                  { borderColor: primaryColor + '88', backgroundColor: primaryColor + '0c' },
-                ]}
-                onPress={() => setAgregandoPerfilTipo(grupo.sheetName)}
-                activeOpacity={0.85}
-              >
-                <Ionicons name="add-circle-outline" size={18} color={primaryColor} />
-                <ThemedText style={[styles.agregarPerfilBtnText, { color: primaryColor }]}>
-                  Crear perfil manual en esta tabla
-                </ThemedText>
-              </TouchableOpacity>
-
-              {agregandoPerfilTipo === grupo.sheetName ? (
-                <View
-                  style={[
-                    styles.agregarPerfilTiposBox,
-                    { borderColor: primaryColor + '55', backgroundColor: cardBackground },
-                  ]}
-                >
-                  <ThemedText style={styles.agregarPerfilTiposLabel}>
-                    Elija el tipo EMO del nuevo perfil:
-                  </ThemedText>
-                  <View style={styles.agregarPerfilTiposChips}>
-                    {TIPO_EMO_OPCIONES.map((opt) => (
-                      <TouchableOpacity
-                        key={`new-${opt.corto}`}
-                        style={[
-                          styles.editTipoEmoChip,
-                          { backgroundColor: primaryColor, borderColor: primaryColor },
-                        ]}
-                        onPress={() =>
-                          agregarPerfilManual(grupo.sheetIndex, grupo.sheetName, opt)
-                        }
-                        activeOpacity={0.85}
-                      >
-                        <ThemedText
-                          style={[styles.editTipoEmoChipText, { color: '#ffffff' }]}
-                        >
-                          {opt.corto}
-                        </ThemedText>
-                      </TouchableOpacity>
-                    ))}
-                    <TouchableOpacity
-                      style={[
-                        styles.editTipoEmoChip,
-                        {
-                          backgroundColor: cardBackground,
-                          borderColor: borderColor,
-                          paddingHorizontal: 10,
-                        },
-                      ]}
-                      onPress={() => setAgregandoPerfilTipo(null)}
-                      activeOpacity={0.85}
-                    >
-                      <ThemedText
-                        style={[styles.editTipoEmoChipText, { color: textColor + 'aa' }]}
-                      >
-                        Cancelar
-                      </ThemedText>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ) : null}
             </View>
           ))}
         </View>
@@ -1398,11 +1517,148 @@ export default function RevisarPerfilesCotizacionScreen({
           El precio se guarda por examen y se replica en todos los perfiles donde aparezca ese examen.
         </ThemedText>
       ) : null}
+
+      <Modal
+        visible={!!modalAnadirPerfil}
+        transparent
+        animationType="fade"
+        onRequestClose={cerrarModalAnadirPerfil}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={cerrarModalAnadirPerfil}>
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBackground }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderLeft}>
+                <View style={[styles.modalIconBubble, { backgroundColor: primaryColor + '18' }]}>
+                  <Ionicons name="person-add-outline" size={22} color={primaryColor} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <ThemedText style={styles.modalTitle}>Nuevo perfil</ThemedText>
+                  {modalAnadirPerfil ? (
+                    <ThemedText style={[styles.modalSubtitle, { color: textColor, opacity: 0.7 }]} numberOfLines={2}>
+                      {modalAnadirPerfil.sheetName}
+                    </ThemedText>
+                  ) : null}
+                </View>
+              </View>
+              <TouchableOpacity onPress={cerrarModalAnadirPerfil} hitSlop={8} activeOpacity={0.7}>
+                <Ionicons name="close" size={22} color={textColor} style={{ opacity: 0.55 }} />
+              </TouchableOpacity>
+            </View>
+
+            <ThemedText style={[styles.modalSectionLabel, { color: textColor, opacity: 0.65 }]}>
+              Nombre del perfil
+            </ThemedText>
+            <TextInput
+              value={modalNuevoPerfilNombre}
+              onChangeText={setModalNuevoPerfilNombre}
+              placeholder="Ej. Operativo administrativo"
+              placeholderTextColor={textColor + '55'}
+              style={[
+                styles.modalNombreInput,
+                {
+                  color: textColor,
+                  borderColor,
+                  backgroundColor: inputSurfaceColor,
+                },
+              ]}
+              autoCapitalize="words"
+              returnKeyType="done"
+            />
+
+            <ThemedText style={[styles.modalSectionLabel, { color: textColor, opacity: 0.65, marginTop: 14 }]}>
+              Tipo EMO
+            </ThemedText>
+            <View style={styles.modalTipoGrid}>
+              {TIPO_EMO_OPCIONES.map((opt) => {
+                const themeKey =
+                  opt.tipo === 'PREOC'
+                    ? 'PREOC'
+                    : opt.tipo === 'ANUAL'
+                      ? 'ANUAL'
+                      : opt.tipo === 'RETIRO'
+                        ? 'RETIRO'
+                        : opt.tipo === 'VISITA'
+                          ? 'VISITA'
+                          : 'OTRO';
+                const theme = tipoGrupoTheme(themeKey);
+                const selected = modalTipoSeleccionado?.corto === opt.corto;
+                return (
+                  <TouchableOpacity
+                    key={`modal-tipo-${opt.corto}`}
+                    style={[
+                      styles.modalTipoCard,
+                      {
+                        borderColor: selected ? theme.tone : theme.tone + '55',
+                        backgroundColor: selected ? theme.tone + '22' : theme.tone + '10',
+                        borderWidth: selected ? 2 : 1,
+                      },
+                    ]}
+                    onPress={() => setModalTipoSeleccionado(opt)}
+                    activeOpacity={0.85}
+                  >
+                    {selected ? (
+                      <View style={styles.modalTipoSelectedMark}>
+                        <Ionicons name="checkmark-circle" size={16} color={theme.tone} />
+                      </View>
+                    ) : null}
+                    <View style={[styles.modalTipoIcon, { backgroundColor: theme.tone + '22' }]}>
+                      <Ionicons name={theme.icon} size={18} color={theme.tone} />
+                    </View>
+                    <ThemedText style={[styles.modalTipoLabel, { color: theme.tone }]} numberOfLines={2}>
+                      {opt.label}
+                    </ThemedText>
+                    <ThemedText style={[styles.modalTipoCorto, { color: theme.tone, opacity: 0.85 }]}>
+                      {opt.corto}
+                    </ThemedText>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.modalActionsRow}>
+              <TouchableOpacity
+                style={[styles.modalBtnGhost, { borderColor, flex: 1 }]}
+                onPress={cerrarModalAnadirPerfil}
+                activeOpacity={0.85}
+              >
+                <ThemedText style={[styles.modalBtnGhostText, { color: textColor, opacity: 0.75 }]}>
+                  Cancelar
+                </ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.modalBtnPrimary,
+                  {
+                    flex: 1.4,
+                    backgroundColor: modalTipoSeleccionado ? primaryColor : primaryColor + '55',
+                  },
+                ]}
+                onPress={confirmarNuevoPerfilManual}
+                disabled={!modalTipoSeleccionado}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="checkmark" size={18} color="#fff" />
+                <ThemedText style={styles.modalBtnPrimaryText}>Crear perfil</ThemedText>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </TuSaludScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
+  headerSubtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    overflow: 'visible',
+    zIndex: 50,
+  },
   headerSubtitle: { fontSize: 13, opacity: 0.85, lineHeight: 19 },
   empty: { fontSize: 15, lineHeight: 22, padding: 16 },
 
@@ -1456,11 +1712,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 10,
     gap: 8,
+    overflow: 'visible',
+    zIndex: 20,
   },
-  toolbarHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  toolbarHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, zIndex: 30 },
   toolbarHeaderText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.4, textTransform: 'uppercase' },
-  toolbarHeaderCount: { fontSize: 11, fontWeight: '700', marginLeft: 'auto' as never },
-  toolbarRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  toolbarHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginLeft: 'auto' as never,
+  },
+  toolbarHeaderCount: { fontSize: 11, fontWeight: '700' },
+  toolbarRow: { flexDirection: 'row', alignItems: 'center', gap: 8, overflow: 'visible' },
   toolbarArrow: {
     width: 34,
     height: 34,
@@ -1478,10 +1742,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
-    maxWidth: 340,
+    flexShrink: 0,
     minHeight: 36,
   },
-  toolbarChipText: { fontSize: 12, fontWeight: '700' },
+  toolbarChipText: { fontSize: 12, fontWeight: '700', flexShrink: 0 },
   toolbarChipBadge: {
     minWidth: 22,
     paddingHorizontal: 6,
@@ -1500,6 +1764,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 6,
     paddingHorizontal: 4,
+    zIndex: 30,
   },
   singleSheetHeaderText: { flex: 1, fontSize: 13, fontWeight: '800', letterSpacing: 0.2 },
   singleSheetCount: {
@@ -1568,6 +1833,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  editActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 32,
+  },
+  editActionBtnText: { fontSize: 12, fontWeight: '700' },
+  editModeHint: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 8,
+  },
+  editModeHintText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   editNombreWrap: {
     borderWidth: 1,
     borderRadius: 8,
@@ -1624,19 +1911,16 @@ const styles = StyleSheet.create({
   agregarExamenResultSub: { fontSize: 10, opacity: 0.7, marginTop: 2 },
   agregarExamenSinRes: { fontSize: 11, opacity: 0.7, fontStyle: 'italic' },
   agregarExamenHint: { fontSize: 11, opacity: 0.55 },
-  agregarPerfilBtn: {
+  agregarPerfilBtnCompact: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
+    gap: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
     borderWidth: 1,
-    borderStyle: 'dashed',
-    marginTop: 4,
   },
-  agregarPerfilBtnText: { fontSize: 13, fontWeight: '700' },
+  agregarPerfilBtnCompactText: { fontSize: 12, fontWeight: '700' },
   agregarPerfilTiposBox: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 10,
@@ -1759,6 +2043,102 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   examenPriceInput: { flex: 1, fontSize: 14, paddingVertical: 0, fontWeight: '600' },
+
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 480,
+    borderRadius: 18,
+    padding: 22,
+    ...Platform.select({
+      web: { boxShadow: '0 12px 40px rgba(15, 23, 42, 0.22)' } as object,
+      default: {},
+    }),
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+    gap: 10,
+  },
+  modalHeaderLeft: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, flex: 1 },
+  modalIconBubble: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalTitle: { fontSize: 18, fontWeight: '800', lineHeight: 24 },
+  modalSubtitle: { fontSize: 13, marginTop: 2, lineHeight: 18 },
+  modalSectionLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+    marginBottom: 10,
+  },
+  modalTipoGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 16,
+  },
+  modalNombreInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: Platform.OS === 'web' ? 10 : 12,
+    fontSize: 15,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  modalTipoCard: {
+    flexGrow: 1,
+    flexBasis: '45%',
+    minWidth: 140,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 6,
+    position: 'relative',
+  },
+  modalTipoSelectedMark: { position: 'absolute', top: 8, right: 8 },
+  modalTipoIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalTipoLabel: { fontSize: 13, fontWeight: '700', lineHeight: 18 },
+  modalTipoCorto: { fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
+  modalActionsRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  modalBtnGhost: {
+    height: 44,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBtnGhostText: { fontSize: 14, fontWeight: '700' },
+  modalBtnPrimary: {
+    height: 44,
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  modalBtnPrimaryText: { color: '#fff', fontSize: 14, fontWeight: '800' },
+
   note: { fontSize: 12, opacity: 0.6, textAlign: 'center', marginBottom: 24 },
   footer: {
     width: '100%',

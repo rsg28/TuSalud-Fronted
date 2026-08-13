@@ -51,6 +51,10 @@ export interface CotizacionItemView {
   variacion_pct: number;
   perfil_nombre?: string | null;
   examen_nombre?: string | null;
+  nombre_cliente_protocolo?: string;
+  perfil_origen_id?: number | null;
+  perfil_origen_nombre?: string | null;
+  perfil_origen_tipo_emo?: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null;
 }
 
 export interface Cotizacion {
@@ -60,6 +64,8 @@ export interface Cotizacion {
   pedido_numero: string;
   cliente_nombre: string;
   fecha: string;
+  /** Momento exacto de creación en BD (`cotizaciones.created_at`). */
+  created_at?: string | null;
   estado: 'BORRADOR' | 'ENVIADA' | 'ENVIADA_AL_CLIENTE' | 'ENVIADA_AL_MANAGER' | 'APROBADA_POR_MANAGER' | 'APROBADA' | 'RECHAZADA';
   items: CotizacionItemView[];
   total: number;
@@ -70,6 +76,8 @@ export interface Cotizacion {
   /** Si es complementaria (exámenes adicionales), apunta a la cotización base aprobada. */
   cotizacion_base_id?: number;
   es_complementaria?: boolean;
+  /** Snapshot wizard v2 (cotización complementaria). */
+  wizard_snapshot_json?: unknown;
   /** Notas del manager para el cliente (visible al aprobar/revisar). */
   notas_manager?: string;
 }
@@ -82,6 +90,8 @@ export interface Factura {
   cotizacion_numero: string;
   cliente_nombre: string;
   fecha: string;
+  /** Momento exacto de creación en BD (`facturas.created_at`). */
+  created_at?: string | null;
   estado: 'PENDIENTE' | 'PAGADA';
   total: number;
 }

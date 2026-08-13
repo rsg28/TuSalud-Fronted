@@ -1,11 +1,9 @@
-import { useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useMemo, type ReactNode } from 'react';
 import {
   StyleSheet,
   View,
   ScrollView,
   TouchableOpacity,
-  Modal,
-  Pressable,
   RefreshControl,
   ActivityIndicator,
 } from 'react-native';
@@ -16,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { usePedidos } from '@/hooks/usePedidos';
 import { useFacturas } from '@/hooks/useFacturas';
 import type { Factura } from '@/constants/ventasData';
+import { formatFechaCreacion, compararPorRegistroReciente } from '@/lib/formatFechaCreacion';
 
 const ESTADO_COLORS: Record<string, { color: string; bgColor: string }> = {
   PENDIENTE: { color: '#d97706', bgColor: '#f59e0b20' },
@@ -35,11 +34,9 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
   const router = useRouter();
   const primaryColor = useThemeColor({}, 'primary');
   const { listarMisPedidos } = usePedidos();
-  const { facturas, listarFacturas, obtenerFactura, loading, error } = useFacturas();
+  const { facturas, listarFacturas, loading, error } = useFacturas();
   const [pedidoIds, setPedidoIds] = useState<Set<number>>(new Set());
-  const [modalFactura, setModalFactura] = useState<Factura | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [loadingDetalle, setLoadingDetalle] = useState(false);
   const [filtroEstado, setFiltroEstado] = useState<FiltroEstado>('TODAS');
 
   const cargar = useCallback(async () => {
@@ -66,9 +63,13 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
   }, [cargar]);
 
   const misFacturas = facturas.filter((f) => pedidoIds.has(f.pedido_id));
-  const facturasFiltradas = filtroEstado === 'TODAS'
-    ? misFacturas
-    : misFacturas.filter((f) => f.estado === filtroEstado);
+  const facturasFiltradas = useMemo(() => {
+    const base =
+      filtroEstado === 'TODAS'
+        ? misFacturas
+        : misFacturas.filter((f) => f.estado === filtroEstado);
+    return [...base].sort(compararPorRegistroReciente);
+  }, [misFacturas, filtroEstado]);
 
   const totalPendiente = misFacturas
     .filter((f) => f.estado === 'PENDIENTE')
@@ -79,22 +80,12 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
   const countPendiente = misFacturas.filter((f) => f.estado === 'PENDIENTE').length;
   const countPagada = misFacturas.filter((f) => f.estado === 'PAGADA').length;
 
-  const handleAbrirModal = useCallback(
-    async (f: Factura) => {
-      setModalFactura(f);
-      if (f.cotizacion_numero === '—') {
-        setLoadingDetalle(true);
-        try {
-          const detalle = await obtenerFactura(f.id);
-          setModalFactura(detalle);
-        } catch {
-          // error en hook
-        } finally {
-          setLoadingDetalle(false);
-        }
-      }
+  /** Navega a la pantalla completa de factura (misma que el vendedor, sin acciones). */
+  const verDetalle = useCallback(
+    (f: Factura) => {
+      router.push({ pathname: '/ver-factura', params: { facturaId: String(f.id) } });
     },
-    [obtenerFactura]
+    [router]
   );
 
   return (
@@ -217,6 +208,7 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
             const estadoInfo = ESTADO_COLORS[f.estado] || { color: '#6b7280', bgColor: '#6b728018' };
             const estadoLabel = f.estado === 'PAGADA' ? 'Pagada' : 'Pendiente';
             const isPendiente = f.estado === 'PENDIENTE';
+            const fechaCreacionTxt = formatFechaCreacion(f.created_at, f.fecha);
             return (
               <View
                 key={f.id}
@@ -244,6 +236,12 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
                     <Ionicons name="cube-outline" size={13} color="#888" />
                     <ThemedText style={styles.cardPedido}>Pedido {f.pedido_numero}</ThemedText>
                   </View>
+                  {fechaCreacionTxt ? (
+                    <View style={styles.cardMetaRow}>
+                      <Ionicons name="time-outline" size={13} color="#888" />
+                      <ThemedText style={styles.cardPedido}>Creada {fechaCreacionTxt}</ThemedText>
+                    </View>
+                  ) : null}
                 </View>
                 <View style={styles.cardFooter}>
                   <ThemedText style={[
@@ -254,7 +252,7 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
                   </ThemedText>
                   <TouchableOpacity
                     style={[styles.cardBtnIcon, { backgroundColor: primaryColor + '15', borderColor: primaryColor + '30' }]}
-                    onPress={() => handleAbrirModal(f)}
+                    onPress={() => verDetalle(f)}
                     activeOpacity={0.7}
                   >
                     <Ionicons name="eye-outline" size={20} color={primaryColor} />
@@ -267,56 +265,6 @@ export function ClientePagos({ screenHeader, embedded }: ClientePagosProps) {
         )}
         </View>
       </ScrollView>
-
-      <Modal visible={!!modalFactura} animationType="fade" transparent statusBarTranslucent>
-        <Pressable style={styles.modalOverlay} onPress={() => setModalFactura(null)}>
-          <Pressable style={styles.modalBox} onPress={(e) => e.stopPropagation()}>
-            {modalFactura && (
-              <>
-                <View style={styles.modalHeader}>
-                  <ThemedText style={styles.modalTitle}>{modalFactura.numero_factura}</ThemedText>
-                  <TouchableOpacity onPress={() => setModalFactura(null)} hitSlop={12}>
-                    <Ionicons name="close" size={24} color="#666" />
-                  </TouchableOpacity>
-                </View>
-                <TouchableOpacity
-                  onPress={() => {
-                    setModalFactura(null);
-                    router.push({ pathname: '/detalle-pedido', params: { id: String(modalFactura.pedido_id) } });
-                  }}
-                  style={[styles.modalPedidoLink, { borderColor: primaryColor + '30' }]}
-                >
-                  <Ionicons name="document-text-outline" size={20} color={primaryColor} />
-                  <ThemedText style={[styles.modalPedido, { color: primaryColor }]}>Pedido {modalFactura.pedido_numero}</ThemedText>
-                  <Ionicons name="chevron-forward" size={18} color={primaryColor} />
-                </TouchableOpacity>
-                <View style={[styles.modalInfo, { borderColor: primaryColor + '20' }]}>
-                  <View style={styles.modalInfoRow}>
-                    <ThemedText style={styles.modalInfoLabel}>Cotización</ThemedText>
-                    <ThemedText style={styles.modalInfoValue}>
-                      {loadingDetalle ? 'Cargando...' : modalFactura.cotizacion_numero}
-                    </ThemedText>
-                  </View>
-                  <View style={[styles.modalInfoRow, styles.modalInfoRowBorder]}>
-                    <ThemedText style={styles.modalInfoLabel}>Fecha</ThemedText>
-                    <ThemedText style={styles.modalInfoValue}>{modalFactura.fecha}</ThemedText>
-                  </View>
-                  <View style={[styles.modalInfoRow, styles.modalInfoRowBorder]}>
-                    <ThemedText style={styles.modalInfoLabel}>Estado</ThemedText>
-                    <ThemedText style={[styles.modalInfoValue, { color: ESTADO_COLORS[modalFactura.estado]?.color || primaryColor }]}>
-                      {modalFactura.estado === 'PAGADA' ? 'Pagada' : 'Pendiente'}
-                    </ThemedText>
-                  </View>
-                </View>
-                <View style={[styles.modalTotal, { borderTopColor: primaryColor + '25' }]}>
-                  <ThemedText style={styles.modalTotalLabel}>Total</ThemedText>
-                  <ThemedText style={[styles.modalTotalVal, { color: primaryColor }]}>S/ {modalFactura.total.toFixed(2)}</ThemedText>
-                </View>
-              </>
-            )}
-          </Pressable>
-        </Pressable>
-      </Modal>
     </View>
   );
 }

@@ -30,13 +30,33 @@ export interface Pedido {
   estado: EstadoPedido;
   total_empleados?: number;
   fecha_creacion?: string;
+  /**
+   * Timestamp del último cambio del pedido. El backend lo calcula como
+   * MAX(historial_pedido.created_at), con fallback a `updated_at` / `created_at`
+   * del pedido. Tiene resolución de segundos, a diferencia de `fecha_creacion`
+   * que es DATE (sin hora). Las cards muestran la hora desde aquí.
+   */
+  ultima_actividad_at?: string | null;
   fecha_vencimiento?: string | null;
   observaciones?: string | null;
   condiciones_pago?: string | null;
+  centro_costo?: string | null;
   cotizacion_principal_id?: number | null;
   factura_id?: number | null;
+  /**
+   * Flag por pedido: si es 1, el cliente puede ver los precios individuales
+   * de exámenes dentro de un perfil y de los adicionales sueltos en las
+   * pantallas de cotización recibida y factura. Se activa cuando el
+   * vendedor/manager aprueba una solicitud `solicitudes_ver_precios_detalle`.
+   * Default 0: el cliente solo ve precios agregados por perfil.
+   */
+  cliente_ve_precios_individuales?: 0 | 1 | boolean;
   /** Incluido en listado para mostrar etiqueta correcta cuando estado es FALTA_APROBAR_COTIZACION */
-  cotizaciones?: { estado?: string }[];
+  cotizaciones?: {
+    estado?: string;
+    creador_tipo?: string | null;
+    es_complementaria?: boolean | number | null;
+  }[];
   [key: string]: unknown;
 }
 
@@ -71,6 +91,10 @@ export type PedidoItemInput = {
   nombre?: string;
   cantidad?: number;
   precio_base?: number;
+  perfil_origen_id?: number | null;
+  perfil_origen_nombre?: string | null;
+  perfil_origen_tipo_emo?: TipoEmo | null;
+  examenes_snapshot_json?: Record<string, unknown> | string;
 };
 
 export interface PedidoEmpleado {
@@ -239,6 +263,7 @@ export function usePedidos() {
     cliente_usuario_id?: number | null;
     observaciones?: string;
     condiciones_pago?: string;
+    centro_costo?: string | null;
     fecha_vencimiento?: string | null;
     /**
      * Items del pedido. Soporta el formato legacy (solo examen_id) y el HÍBRIDO
@@ -253,8 +278,21 @@ export function usePedidos() {
       examenes: number[];
       emo_tipo?: TipoEmo | null;
       emo_perfil_id?: number | null;
-      /** Varias filas de catálogo por paciente (el backend puede ignorar campos extra). */
       perfiles_aplicados?: Array<{ emo_perfil_id: number; perfil_nombre: string; emo_tipo: TipoEmo }>;
+    }>;
+    /** Snapshot wizard (nuevo pedido cliente): pacientes → perfiles + adicionales + precio. */
+    pacientes?: Array<{
+      dni: string;
+      nombre_completo: string;
+      cargo?: string | null;
+      area?: string | null;
+      perfiles: Array<{
+        perfil_id: number;
+        perfil_nombre: string;
+        emo_tipo: TipoEmo;
+        examenes: Array<{ examen_id: number; nombre: string; precio?: number }>;
+      }>;
+      adicionales: Array<{ examen_id: number; nombre: string; precio?: number }>;
     }>;
   }) => {
     setLoading(true);
@@ -262,8 +300,8 @@ export function usePedidos() {
     try {
       const token = await getToken();
       const examenesNorm = data.examenes
-        ? data.examenes.map((it) =>
-            toApiItem({
+        ? data.examenes.map((it) => {
+            const base = toApiItem({
               tipo_item: getTipoItem(it),
               perfil_id: it.perfil_id ?? null,
               tipo_emo: (it.tipo_emo ?? null) as TipoEmo | null,
@@ -271,8 +309,21 @@ export function usePedidos() {
               nombre: it.nombre ?? '',
               cantidad: Math.max(1, Number(it.cantidad ?? 1)),
               precio_base: Number(it.precio_base ?? 0),
-            })
-          )
+            });
+            return {
+              ...base,
+              ...(it.perfil_origen_id != null ? { perfil_origen_id: it.perfil_origen_id } : {}),
+              ...(it.perfil_origen_nombre != null
+                ? { perfil_origen_nombre: it.perfil_origen_nombre }
+                : {}),
+              ...(it.perfil_origen_tipo_emo != null
+                ? { perfil_origen_tipo_emo: it.perfil_origen_tipo_emo }
+                : {}),
+              ...(it.examenes_snapshot_json != null
+                ? { examenes_snapshot_json: it.examenes_snapshot_json }
+                : {}),
+            };
+          })
         : undefined;
       const res = await api.request<{ message: string; pedido: Pedido }>('/api/pedidos', {
         method: 'POST',
@@ -318,11 +369,11 @@ export function usePedidos() {
     setError(null);
     try {
       const token = await getToken();
-      const res = await api.request<{ message: string }>(`/api/pedidos/${pedidoId}/cancelar`, {
+      const res = await api.request<{ message: string; estado?: string }>(`/api/pedidos/${pedidoId}/cancelar`, {
         method: 'POST',
         token,
       });
-      return { message: res?.message ?? 'Pedido cancelado y eliminado' };
+      return { message: res?.message ?? 'Pedido marcado como cancelado' };
     } catch (err: any) {
       const msg = err?.message || 'Error al cancelar pedido';
       setError(msg);
@@ -332,6 +383,101 @@ export function usePedidos() {
     }
   }, [getToken]);
 
+  /** Borrado permanente en BD. Solo manager; el pedido debe estar CANCELADO. */
+  const eliminarPedido = useCallback(async (pedidoId: number) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const token = await getToken();
+      const res = await api.request<{ message: string; numero_pedido?: string }>(
+        `/api/pedidos/${pedidoId}`,
+        { method: 'DELETE', token }
+      );
+      return { message: res?.message ?? 'Pedido eliminado de la base de datos' };
+    } catch (err: any) {
+      const msg = err?.message || 'Error al eliminar pedido';
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [getToken]);
+
+  /**
+   * Aplica los ajustes de exámenes no realizados directamente sobre la
+   * cotización principal del pedido (reduce cantidades o elimina líneas).
+   * Devuelve `cotizacion_id` (la principal modificada), conteos de
+   * `modificados`, `eliminados`, `en_perfil`, `sin_match` y `nuevo_total`.
+   * Si la cotización principal ya está aprobada, lanza error con code 409.
+   */
+  const aplicarAjustesDirectos = useCallback(
+    async (pedidoId: number) => {
+      const token = await getToken();
+      return api.request<{
+        cotizacion_id: number | null;
+        cotizacion_estado?: string;
+        modificados: number;
+        eliminados: number;
+        en_perfil: number;
+        sin_match: number;
+        nuevo_total?: number;
+        mensaje?: string;
+      }>(`/api/pedidos/${pedidoId}/aplicar-ajustes-directos`, {
+        method: 'POST',
+        token,
+      });
+    },
+    [getToken]
+  );
+
+  const actualizarPedido = useCallback(
+    async (
+      pedidoId: number,
+      data: {
+        observaciones?: string | null;
+        condiciones_pago?: string | null;
+        centro_costo?: string | null;
+        fecha_vencimiento?: string | null;
+      }
+    ) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const token = await getToken();
+        const res = await api.request<{ message: string; pedido: Pedido }>(
+          `/api/pedidos/${pedidoId}`,
+          { method: 'PUT', body: data, token }
+        );
+        return res;
+      } catch (err: any) {
+        const msg = err?.message || 'Error al actualizar pedido';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [getToken]
+  );
+
+  const actualizarWizardSnapshotPedido = useCallback(
+    async (
+      pedidoId: number,
+      pacientes: NonNullable<Parameters<typeof crearPedido>[0]['pacientes']>
+    ) => {
+      const token = await getToken();
+      return api.request<{ ok: boolean; pedido_id: number }>(
+        `/api/pedidos/${pedidoId}/wizard-snapshot`,
+        {
+          method: 'PATCH',
+          token,
+          body: { pacientes },
+        }
+      );
+    },
+    [getToken]
+  );
+
   return {
     loading,
     error,
@@ -340,7 +486,11 @@ export function usePedidos() {
     listarPedidosConCotizacionAprobada,
     obtenerPedido,
     crearPedido,
+    actualizarPedido,
     marcarCompletado,
     cancelarPedido,
+    eliminarPedido,
+    aplicarAjustesDirectos,
+    actualizarWizardSnapshotPedido,
   };
 }

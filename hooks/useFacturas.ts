@@ -17,6 +17,9 @@ interface FacturaRowApi {
   igv?: number;
   fecha_emision?: string;
   fecha_pago?: string | null;
+  created_at?: string | null;
+  /** Del pedido: 1 si el vendedor habilitó el desglose de precios por examen. */
+  cliente_ve_precios_individuales?: 0 | 1 | boolean;
   [key: string]: unknown;
 }
 
@@ -43,8 +46,18 @@ export interface FacturaDetalleItem {
 
 export interface FacturaDetalleApi {
   factura: FacturaRowApi;
-  cotizaciones?: Array<{ numero_cotizacion?: string; monto?: number; es_principal?: number }>;
+  cotizaciones?: Array<{
+    cotizacion_id?: number;
+    id?: number;
+    numero_cotizacion?: string;
+    monto?: number;
+    es_principal?: number | boolean;
+    es_complementaria?: number | boolean;
+    cotizacion_total?: number;
+  }>;
   detalles?: FacturaDetalleItem[];
+  /** true si el cliente ya avisó que pagó (pendiente de verificación del vendedor). */
+  cliente_reporto_pago?: boolean;
 }
 
 function mapRowToFactura(row: FacturaRowApi, cotizacionNumero?: string): Factura {
@@ -59,6 +72,10 @@ function mapRowToFactura(row: FacturaRowApi, cotizacionNumero?: string): Factura
     cotizacion_numero: cotizacionNumero ?? '—',
     cliente_nombre: row.empresa_nombre ?? '—',
     fecha,
+    created_at:
+      row.created_at != null && String(row.created_at).trim() !== ''
+        ? String(row.created_at)
+        : null,
     estado: (row.estado === 'PAGADA' ? 'PAGADA' : 'PENDIENTE') as Factura['estado'],
     total: Number(row.total ?? 0),
   };
@@ -157,6 +174,27 @@ export function useFacturas() {
     [getToken]
   );
 
+  /** Incorpora complementarias aprobadas pendientes en una factura existente. */
+  const sincronizarFacturaCotizaciones = useCallback(
+    async (facturaId: number) => {
+      const token = await getToken();
+      const res = await api.request<{
+        agregadas?: number;
+        factura?: FacturaRowApi;
+        message?: string;
+      }>(`/api/facturas/${facturaId}/sincronizar-cotizaciones`, {
+        method: 'POST',
+        token,
+      });
+      if (res.factura) {
+        const updated = mapRowToFactura(res.factura);
+        setFacturas((prev) => prev.map((f) => (f.id === facturaId ? updated : f)));
+      }
+      return res;
+    },
+    [getToken]
+  );
+
   const actualizarFactura = useCallback(
     async (id: number, payload: { estado?: 'PENDIENTE' | 'PAGADA'; fecha_pago?: string }) => {
       setLoading(true);
@@ -219,6 +257,30 @@ export function useFacturas() {
     [getToken]
   );
 
+  /** Cliente: avisa al vendedor que pagó; no cambia el estado de la factura. */
+  const reportarPagoCliente = useCallback(
+    async (id: number, payload?: { fecha_pago?: string; comentario?: string }) => {
+      setError(null);
+      try {
+        const token = await getToken();
+        return await api.request<{
+          message: string;
+          factura: FacturaRowApi;
+          cliente_reporto_pago: boolean;
+        }>(`/api/facturas/${id}/reportar-pago-cliente`, {
+          method: 'POST',
+          token,
+          body: payload ?? {},
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Error al notificar el pago';
+        setError(msg);
+        throw new Error(msg);
+      }
+    },
+    [getToken]
+  );
+
   return {
     facturas,
     loading,
@@ -227,8 +289,10 @@ export function useFacturas() {
     obtenerFactura,
     obtenerFacturaDetalle,
     crearFactura,
+    sincronizarFacturaCotizaciones,
     actualizarFactura,
     eliminarFactura,
     enviarFacturaAlCliente,
+    reportarPagoCliente,
   };
 }

@@ -114,6 +114,21 @@ const SINONIMOS_EXAMEN_IMPORT: Array<[string, string]> = [
   ['hcg', 'embarazo'],
 ];
 
+/**
+ * Variantes morfológicas / de redacción frecuentes en protocolos EMO peruanos.
+ * Si el texto contiene alguna palabra del grupo, se añaden las demás al comparar.
+ */
+const GRUPOS_EQUIVALENCIA_EXAMEN: readonly string[][] = [
+  ['oftalmologia', 'oftalmologico', 'oftalmologica'],
+  ['audiometria', 'audiometrica', 'audiometrico'],
+  ['psicologia', 'psicologico', 'psicologica'],
+  ['ginecologia', 'ginecologico', 'ginecologica'],
+  ['cardiologia', 'cardiologico', 'cardiologica'],
+  ['neurologia', 'neurologico', 'neurologica'],
+  ['espirometria', 'espirometrica', 'espirometrico'],
+  ['radiografia', 'radiologico', 'radiologica'],
+];
+
 const STOPWORDS_EXAMEN_IMPORT = new Set([
   'de','del','la','el','los','las','en','y','o','con','sin','para','por','que',
   'un','una','al','solo','tipo','rm','mas','etc','vs','a','d','sk','si','no',
@@ -121,6 +136,19 @@ const STOPWORDS_EXAMEN_IMPORT = new Set([
   'sobre','segun','según','desde','hasta','entre','ante','tras','este','esta',
   'incluye','nota','y','o','u','e','condicional','condicionada',
 ]);
+
+function expandirGruposEquivalenciaExamenImport(base: string): string {
+  const tokens = base.split(/\s+/);
+  const tokenSet = new Set(tokens);
+  const extras: string[] = [];
+  for (const grupo of GRUPOS_EQUIVALENCIA_EXAMEN) {
+    if (!grupo.some((t) => tokenSet.has(t))) continue;
+    for (const t of grupo) {
+      if (!tokenSet.has(t)) extras.push(t);
+    }
+  }
+  return extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
+}
 
 /** Expande un texto añadiendo sinónimos al final (sin reemplazar nada). */
 function expandirSinonimosExamenImport(s: string): string {
@@ -137,7 +165,8 @@ function expandirSinonimosExamenImport(s: string): string {
     if (tieneA && !tieneB) extras.push(b);
     if (tieneB && !tieneA) extras.push(a);
   }
-  return extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
+  const conSinonimos = extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
+  return expandirGruposEquivalenciaExamenImport(conSinonimos);
 }
 
 /** Tokens "significativos" de un texto (≥3 chars, sin stopwords, sin números cortos). */
@@ -755,11 +784,26 @@ type EmoTipoParser = 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA';
 function parsearTipoEmoDesdeTexto(valor: string): EmoTipoParser | null {
   const raw = (valor ?? '').trim();
   if (!raw) return null;
-  const n = normalizarTexto(raw).replace(/\./g, ' ');
-  if (n.includes('preoc') || n.includes('preocup') || n.includes('pre ingreso') || n.includes('preingreso'))
+  // Normalizamos guiones/puntos como separadores para reconocer variantes como «PRE-OCUPACIONAL»,
+  // «PRE OCUPACIONAL» o «pre.ingreso» exactamente igual que «PREOCUPACIONAL» / «pre ingreso».
+  const n = normalizarTexto(raw)
+    .replace(/\./g, ' ')
+    .replace(/-/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sinEspacios = n.replace(/\s/g, '');
+  if (
+    n.includes('preoc') ||
+    n.includes('preocup') ||
+    n.includes('pre ocup') ||
+    n.includes('pre ingreso') ||
+    n.includes('preingreso') ||
+    sinEspacios.includes('preocupacional') ||
+    sinEspacios.includes('preocup')
+  )
     return 'PREOC';
   if (n.includes('anual') || n.includes('period')) return 'ANUAL';
-  if (n.includes('retiro') || n.includes('egreso')) return 'RETIRO';
+  if (n.includes('retiro') || n.includes('egreso') || n.includes('salida')) return 'RETIRO';
   if (n.includes('visita') || n.includes('reintegro') || n.includes('seguimiento')) return 'VISITA';
   return null;
 }
@@ -1054,6 +1098,15 @@ function clasificarEncabezadoCelda(celda: string): CampoMapeo | null {
   if (celdaCoincideConKeywords(n, KEYWORDS_EMO_VISITA)) return 'emo_visita';
   if (celdaCoincideConKeywords(n, KEYWORDS_EMO_TIPO_LITERAL)) return 'emo_tipo_literal';
   if (celdaCoincideConKeywords(n, KEYWORDS_ADICIONALES)) return 'evaluaciones_adicionales';
+  // Tolerar typos comunes en «adicional» (p. ej. «adicioonal», «adicionaal», «adicionale»).
+  // Patrón: adici + una o más vocales + n + letras opcionales; también variantes plurales/errores en la raíz.
+  if (
+    /^adici[oó]+n[a-z]*$/i.test(n.replace(/\s+/g, '')) ||
+    /^adicion[a-z]{0,4}[e]?s?$/i.test(n.replace(/\s+/g, '')) ||
+    /^evaluacion(es)?\s+adici[oó]+n[a-z]*/i.test(n)
+  ) {
+    return 'evaluaciones_adicionales';
+  }
   if (celdaCoincideConKeywords(n, KEYWORDS_CARGO)) return 'cargo';
   if (celdaCoincideConKeywords(n, KEYWORDS_AREA)) return 'area';
   if (celdaCoincideConKeywords(n, KEYWORDS_EXAMEN)) return 'examen';
@@ -1230,6 +1283,23 @@ function inferirCampoSugerido(header: string, samples: string[]): CampoMapeo {
       headerNorm === '' ||
       celdaCoincideConKeywords(headerNorm, KEYWORDS_EMO_TIPO_LITERAL));
 
+  // Cabeceras «Tipo de examen [médico]» con valores tipo PREOC/RETIRO/... en la columna
+  // deben mapearse a emo_tipo_literal aunque el header por sí solo caiga en 'examen'.
+  const headerParacePrimosdelExamen =
+    headerNorm.includes('tipo de examen') ||
+    headerNorm.includes('tipo examen') ||
+    headerNorm.includes('tipo de emo') ||
+    headerNorm.includes('tipo emo') ||
+    headerNorm.includes('tipo evaluacion') ||
+    headerNorm.includes('tipo de evaluacion');
+  const muestrasFuertementeEmoLiteral =
+    emoTipoHits > 0 &&
+    nonEmpty.length >= 1 &&
+    (nonEmpty.length === 1 ? emoRatio === 1 : emoRatio >= 0.6);
+  if (headerParacePrimosdelExamen && muestrasFuertementeEmoLiteral) {
+    return 'emo_tipo_literal';
+  }
+
   // Encabezado claro distinto de "ignorar" (N°, etc.)
   if (fromHeader && fromHeader !== 'ignorar') {
     return fromHeader;
@@ -1403,6 +1473,95 @@ function aplicarColapsoIndices(encabezados: string[], muestras: string[][], indi
   const enc = indicesMantenidos.map((i) => encabezados[i] ?? '');
   const mue = muestras.map((row) => indicesMantenidos.map((i) => row[i] ?? ''));
   return { encabezados: enc, muestras: mue };
+}
+
+/**
+ * Igual que al importar: sin DNI ni nombre reconocible en la fila no hay paciente que mostrar.
+ * Filtra filas vacías de Excel (solo N° 11, 12…), pies de página (67.3…) y avisos sueltos.
+ */
+function filaImportacionSinDatosUtiles(celdas: string[]): boolean {
+  let tieneDni = false;
+  let tieneNombre = false;
+  for (const c of celdas) {
+    const t = (c || '').trim();
+    if (!t) continue;
+    if (pareceDni(t) || extraerDni(t).length >= 7) tieneDni = true;
+    if (pareceNombreCompleto(t)) tieneNombre = true;
+  }
+  return !tieneDni && !tieneNombre;
+}
+
+/** Lee filas de datos bajo el encabezado detectado (misma lógica que `muestras` en vista previa). */
+function extraerFilasDatosTablaImportacion(
+  lineasNoVacias: LineaNoVacia[],
+  params: {
+    delimitador: string;
+    filaEncabezadoIndex: number;
+    fusionarEncabezadoConSiguiente: boolean;
+    numColsOrig: number;
+    colIndicesOrden: number[] | null;
+    maxFilas?: number;
+  }
+): string[][] {
+  const {
+    delimitador,
+    filaEncabezadoIndex,
+    fusionarEncabezadoConSiguiente,
+    numColsOrig,
+    colIndicesOrden,
+    maxFilas,
+  } = params;
+  const filaInicioDatos = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
+  const filas: string[][] = [];
+  for (let r = filaInicioDatos; r < lineasNoVacias.length; r++) {
+    if (maxFilas != null && filas.length >= maxFilas) break;
+    const lineaR = lineasNoVacias[r].linea;
+    const celdasRaw = splitImportLine(lineaR, delimitador).map((c) => c.trim());
+    if (pareceFilaDisclaimerImport(celdasRaw)) continue;
+    const celdas = celdasFilaDatosCandidatasOcr(lineaR, delimitador, numColsOrig).map((c) => c.trim());
+    if (filaImportacionSinDatosUtiles(celdas)) continue;
+    const fila: string[] = [];
+    for (let j = 0; j < numColsOrig; j++) fila.push(celdas[j] ?? '');
+    filas.push(fila);
+  }
+  let result = filas;
+  if (colIndicesOrden && colIndicesOrden.length < numColsOrig) {
+    result = filas.map((row) => colIndicesOrden.map((i) => row[i] ?? ''));
+  }
+  return result.filter((row) => !filaImportacionSinDatosUtiles(row));
+}
+
+/**
+ * Todas las filas de datos de la tabla importada (sin el límite de 5 de `muestras`).
+ * Usar en «Revisar importación» para paginar la vista previa.
+ */
+export function obtenerFilasVistaPreviaImportacion(
+  contenido: string,
+  vista: Extract<VistaPreviaImportacion, { ok: true }>,
+  opciones?: { contenidoPdfYaNormalizado?: boolean }
+): string[][] {
+  const raw = (contenido || '').replace(/^\uFEFF/, '').trim();
+  const contenidoNorm = opciones?.contenidoPdfYaNormalizado
+    ? raw
+    : normalizePdfTextoEmbebidoParaImportacion(raw);
+  const lineas = contenidoNorm
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => normalizarLineaTextoImportacion(l));
+  const lineasNoVacias = lineas
+    .map((l, i) => ({ linea: l, index: i }))
+    .filter(({ linea }) => linea.length > 0);
+  const numColsOrig = vista.colIndicesOrden?.length
+    ? Math.max(...vista.colIndicesOrden, vista.encabezados.length - 1) + 1
+    : vista.encabezados.length;
+  return extraerFilasDatosTablaImportacion(lineasNoVacias, {
+    delimitador: vista.delimitador,
+    filaEncabezadoIndex: vista.filaEncabezadoEnLineasNoVacias,
+    fusionarEncabezadoConSiguiente: vista.fusionarEncabezadoConSiguiente === true,
+    numColsOrig,
+    colIndicesOrden: vista.colIndicesOrden,
+  });
 }
 
 function remapearIndiceTrasColapso(orig: number, indicesMantenidos: number[]): number {
@@ -1699,21 +1858,7 @@ export function crearVistaPreviaImportacion(
   }
 
   const numColsOrig = encabezados.length;
-  let muestras: string[][] = [];
-  const maxMuestras = 5;
   const filaInicioDatos = filaEncabezadoIndex + (fusionarEncabezadoConSiguiente ? 2 : 1);
-  for (let r = filaInicioDatos; r < lineasNoVacias.length && muestras.length < maxMuestras; r++) {
-    const lineaR = lineasNoVacias[r].linea;
-    const celdasRaw = splitImportLine(lineaR, delimitador).map((c) => c.trim());
-    if (pareceFilaDisclaimerImport(celdasRaw)) continue;
-    const celdas = celdasFilaDatosCandidatasOcr(lineaR, delimitador, numColsOrig).map((c) => c.trim());
-    if (celdas.every((c) => !c.trim())) continue;
-    const fila: string[] = [];
-    for (let j = 0; j < numColsOrig; j++) fila.push(celdas[j] ?? '');
-    muestras.push(fila);
-  }
-
-  let numCols = numColsOrig;
   const idxColapso = indicesColumnasTrasColapsarRedundantes(
     encabezados,
     lineasNoVacias,
@@ -1721,13 +1866,21 @@ export function crearVistaPreviaImportacion(
     delimitador
   );
   let colIndicesOrden: number[] | null = null;
+  let numCols = numColsOrig;
   if (idxColapso.length < encabezados.length) {
-    const ap = aplicarColapsoIndices(encabezados, muestras, idxColapso);
-    encabezados = ap.encabezados;
-    muestras = ap.muestras;
-    numCols = encabezados.length;
     colIndicesOrden = idxColapso;
+    numCols = idxColapso.length;
+    encabezados = idxColapso.map((i) => encabezados[i] ?? '');
   }
+
+  let muestras = extraerFilasDatosTablaImportacion(lineasNoVacias, {
+    delimitador,
+    filaEncabezadoIndex,
+    fusionarEncabezadoConSiguiente,
+    numColsOrig,
+    colIndicesOrden,
+    maxFilas: 5,
+  });
 
   const sugerencias: CampoMapeo[] = [];
   for (let j = 0; j < numCols; j++) {

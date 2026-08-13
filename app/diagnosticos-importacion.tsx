@@ -249,7 +249,7 @@ export default function DiagnosticosImportacionScreen() {
               <TextInput
                 value={q}
                 onChangeText={setQ}
-                placeholder="Buscar por texto, paciente o DNI…"
+                placeholder="Buscar por texto, trabajador o DNI…"
                 placeholderTextColor={mutedTextColor}
                 style={[
                   styles.searchInput,
@@ -554,7 +554,7 @@ export default function DiagnosticosImportacionScreen() {
                 <View style={styles.cardMetaRow}>
                   <Ionicons name="people-outline" size={14} color={mutedTextColor} />
                   <ThemedText style={[styles.cardMeta, { color: mutedTextColor }]}>
-                    {item.afectados.length} pacientes
+                    {item.afectados.length} trabajadores
                   </ThemedText>
                 </View>
               ) : item.nombrePaciente || item.dni ? (

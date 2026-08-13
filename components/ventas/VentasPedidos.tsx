@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   LayoutChangeEvent,
   StyleSheet,
@@ -14,7 +14,6 @@ import {
 } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { useThemeColor } from '@/hooks/use-theme-color';
-import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
@@ -23,7 +22,8 @@ import ExcelJS from 'exceljs';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import type { Pedido } from '@/hooks/usePedidos';
-import { getLabelEstadoPedido } from '@/utils/estadoPedido';
+import { PedidoListCard } from '@/components/pedidos/PedidoListCard';
+import { ListadoReloadIcon } from '@/components/layout/ListadoReloadIcon';
 import {
   processLoadedExcelWorkbook,
   logParsedSubTableToConsole,
@@ -32,6 +32,7 @@ import {
   type ParsedSubTable,
   type ReadExcelAllSheetsOptions,
 } from '@/lib/excelSheetLogsCore';
+import { docxBufferToExcelWorkbook, esNombreDocx } from '@/lib/docxToExcelWorkbook';
 
 export { logParsedSubTableToConsole, shouldIgnoreExcelSheetByName };
 export type { ExcelSheetLog, ParsedSubTable, ReadExcelAllSheetsOptions };
@@ -87,48 +88,6 @@ const FILTROS: Array<{
   },
 ];
 
-function getEstadoColors(estado: string, primary: string, isDark: boolean): { fg: string; bg: string; dot: string } {
-  if (estado === 'CANCELADO') {
-    return { bg: isDark ? '#1f2937' : '#e5e7eb', fg: isDark ? '#cbd5e1' : '#475569', dot: '#94a3b8' };
-  }
-  if (estado === 'COTIZACION_RECHAZADA') {
-    return { bg: isDark ? '#3b0f12' : '#fee2e2', fg: '#dc2626', dot: '#dc2626' };
-  }
-  if (estado === 'COMPLETADO') {
-    return { bg: isDark ? '#0b3320' : '#dcfce7', fg: '#16a34a', dot: '#16a34a' };
-  }
-  if (estado === 'FACTURADO') {
-    return { bg: isDark ? '#0d2538' : '#dbeafe', fg: '#1d4ed8', dot: '#3b82f6' };
-  }
-  if (estado === 'FALTA_PAGO_FACTURA') {
-    return { bg: isDark ? '#3a1e07' : '#ffedd5', fg: '#9a3412', dot: '#ea580c' };
-  }
-  if (estado === 'COTIZACION_APROBADA') {
-    return { bg: isDark ? '#0d2538' : '#dbeafe', fg: '#1d4ed8', dot: '#3b82f6' };
-  }
-  if (estado === 'FALTA_APROBAR_COTIZACION') {
-    return { bg: isDark ? '#2a1d4a' : '#ede9fe', fg: '#5b21b6', dot: '#8b5cf6' };
-  }
-  if (
-    estado === 'PENDIENTE' ||
-    estado === 'ESPERA_COTIZACION' ||
-    estado === 'LISTO_PARA_COTIZACION'
-  ) {
-    return { bg: isDark ? '#3b2a0c' : '#fef3c7', fg: '#b45309', dot: '#f59e0b' };
-  }
-  return { bg: primary + (isDark ? '33' : '18'), fg: primary, dot: primary };
-}
-
-function formatFechaCorta(iso?: string | null): string | null {
-  if (!iso) return null;
-  try {
-    const d = new Date(iso);
-    return d.toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: '2-digit' });
-  } catch {
-    return null;
-  }
-}
-
 function base64ToUint8Array(b64: string): Uint8Array {
   const B = (globalThis as unknown as { Buffer?: typeof import('buffer').Buffer }).Buffer;
   if (B?.from) return new Uint8Array(B.from(b64, 'base64'));
@@ -150,10 +109,23 @@ export async function readExcelAllSheetsForConsole(
     bytes = base64ToUint8Array(base64);
   }
 
-  const wb = new ExcelJS.Workbook();
-  const B = (globalThis as unknown as { Buffer?: { from(data: Uint8Array): import('buffer').Buffer } }).Buffer;
-  const payload = B?.from ? B.from(bytes) : bytes.buffer;
-  await wb.xlsx.load(payload as ExcelJS.Buffer);
+  const nombre = asset.name ?? '';
+  const mime = (asset.mimeType ?? '').toLowerCase();
+  const esDocx =
+    esNombreDocx(nombre) ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+  let wb: ExcelJS.Workbook;
+  if (esDocx) {
+    // .docx: convertimos las tablas del Word a un workbook Excel virtual
+    // (una hoja por tabla) para pasar por el mismo pipeline.
+    wb = await docxBufferToExcelWorkbook(bytes);
+  } else {
+    wb = new ExcelJS.Workbook();
+    const B = (globalThis as unknown as { Buffer?: { from(data: Uint8Array): import('buffer').Buffer } }).Buffer;
+    const payload = B?.from ? B.from(bytes) : bytes.buffer;
+    await wb.xlsx.load(payload as ExcelJS.Buffer);
+  }
 
   return processLoadedExcelWorkbook(wb, options);
 }
@@ -164,8 +136,6 @@ export function VentasPedidos({
   onStatsChange,
 }: VentasPedidosProps) {
   const router = useRouter();
-  const colorScheme = useColorScheme() ?? 'light';
-  const isDark = colorScheme === 'dark';
   const primaryColor = useThemeColor({}, 'primary');
   const cardBackground = useThemeColor({}, 'cardBackground');
   const textColor = useThemeColor({}, 'text');
@@ -218,12 +188,16 @@ export function VentasPedidos({
     let cancelados = 0;
     for (const p of pedidos) {
       const e = String(p.estado);
+      if (e === 'CANCELADO') {
+        cancelados += 1;
+        continue;
+      }
       if (FILTROS[1].estados.includes(e)) enCotizacion += 1;
       else if (FILTROS[2].estados.includes(e)) porFacturar += 1;
       else if (FILTROS[3].estados.includes(e)) cerrados += 1;
-      else if (e === 'CANCELADO') cancelados += 1;
     }
-    return { total: pedidos.length, enCotizacion, porFacturar, cerrados, cancelados };
+    const activos = pedidos.length - cancelados;
+    return { total: activos, enCotizacion, porFacturar, cerrados, cancelados };
   }, [pedidos]);
 
   useEffect(() => {
@@ -234,7 +208,9 @@ export function VentasPedidos({
     const q = buscar.trim().toLowerCase();
     const estadosOk = FILTROS.find((f) => f.value === filtroEstado)?.estados ?? [];
     return pedidos.filter((p) => {
-      if (estadosOk.length > 0 && !estadosOk.includes(String(p.estado))) return false;
+      const estado = String(p.estado);
+      if (filtroEstado === 'TODAS' && estado === 'CANCELADO') return false;
+      if (estadosOk.length > 0 && !estadosOk.includes(estado)) return false;
       if (!q) return true;
       return (
         (p.numero_pedido || '').toLowerCase().includes(q) ||
@@ -286,9 +262,6 @@ export function VentasPedidos({
     setPedidoAEliminar(p);
   };
 
-  const clienteNombre = (p: Pedido) =>
-    p.empresa_nombre ?? (p as { cliente_nombre?: string }).cliente_nombre ?? '—';
-
   if (loading && pedidos.length === 0) {
     return (
       <View style={styles.loadingContainer}>
@@ -334,26 +307,29 @@ export function VentasPedidos({
   return (
     <View style={styles.container}>
       <View style={styles.toolbar}>
-        <View
-          style={[
-            styles.searchWrap,
-            { borderColor: primaryColor + '35', backgroundColor: cardBackground },
-          ]}
-        >
-          <Ionicons name="search-outline" size={18} color={primaryColor} style={{ opacity: 0.85 }} />
-          <TextInput
-            style={[styles.searchInput, { color: textColor as string }]}
-            placeholder="Buscar por número o empresa…"
-            placeholderTextColor={(textMuted as string) + 'cc'}
-            value={buscar}
-            onChangeText={setBuscar}
-            autoCapitalize="none"
-          />
-          {buscar.length > 0 && (
-            <TouchableOpacity onPress={() => setBuscar('')} hitSlop={8}>
-              <Ionicons name="close-circle" size={18} color={textMuted as string} />
-            </TouchableOpacity>
-          )}
+        <View style={styles.searchRow}>
+          <View
+            style={[
+              styles.searchWrap,
+              { borderColor: primaryColor + '35', backgroundColor: cardBackground },
+            ]}
+          >
+            <Ionicons name="search-outline" size={18} color={primaryColor} style={{ opacity: 0.85 }} />
+            <TextInput
+              style={[styles.searchInput, { color: textColor as string }]}
+              placeholder="Buscar por número o empresa…"
+              placeholderTextColor={(textMuted as string) + 'cc'}
+              value={buscar}
+              onChangeText={setBuscar}
+              autoCapitalize="none"
+            />
+            {buscar.length > 0 && (
+              <TouchableOpacity onPress={() => setBuscar('')} hitSlop={8}>
+                <Ionicons name="close-circle" size={18} color={textMuted as string} />
+              </TouchableOpacity>
+            )}
+          </View>
+          <ListadoReloadIcon onPress={onRefresh} refreshing={refreshing} />
         </View>
 
         <ScrollView
@@ -439,121 +415,17 @@ export function VentasPedidos({
             </ThemedText>
           </View>
         ) : (
-          pedidosFiltrados.map((p) => {
-            const estadoColors = getEstadoColors(String(p.estado), primaryColor, isDark);
-            const empresa = clienteNombre(p);
-            const fecha = formatFechaCorta(p.fecha_creacion);
-            const isHighlight = highlightPedidoId === p.id;
-            const empleados = p.total_empleados ?? 0;
-
-            return (
-              <View
-                key={p.id}
-                onLayout={onCardLayout(p.id)}
-                style={[
-                  styles.card,
-                  {
-                    backgroundColor: cardBackground,
-                    borderColor: isHighlight ? primaryColor + '70' : borderSoft,
-                    borderLeftColor: estadoColors.dot,
-                  },
-                ]}
-              >
-                {isHighlight && (
-                  <View
-                    pointerEvents="none"
-                    style={[styles.highlightOverlay, { backgroundColor: primaryColor + '10' }]}
-                  />
-                )}
-
-                <View style={styles.cardHeader}>
-                  <View style={styles.cardHeaderLeft}>
-                    <ThemedText style={[styles.cardNumero, { color: primaryColor }]} numberOfLines={1}>
-                      {p.numero_pedido}
-                    </ThemedText>
-                    <View style={styles.cardMetaRow}>
-                      <Ionicons name="business-outline" size={12} color={textMuted as string} />
-                      <ThemedText
-                        style={[styles.cardMetaTxt, { color: textMuted }]}
-                        numberOfLines={1}
-                      >
-                        {empresa}
-                      </ThemedText>
-                    </View>
-                    {p.sede_nombre ? (
-                      <View style={styles.cardMetaRow}>
-                        <Ionicons name="location-outline" size={12} color={textMuted as string} />
-                        <ThemedText
-                          style={[styles.cardMetaTxt, { color: textMuted }]}
-                          numberOfLines={1}
-                        >
-                          {p.sede_nombre}
-                        </ThemedText>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  <View style={[styles.estadoPill, { backgroundColor: estadoColors.bg }]}>
-                    <View style={[styles.estadoDot, { backgroundColor: estadoColors.dot }]} />
-                    <ThemedText
-                      style={[styles.estadoPillText, { color: estadoColors.fg }]}
-                      numberOfLines={1}
-                    >
-                      {getLabelEstadoPedido(p)}
-                    </ThemedText>
-                  </View>
-                </View>
-
-                <View style={[styles.cardFooter, { borderTopColor: borderSoft }]}>
-                  <View style={styles.cardFooterMetaRow}>
-                    <View style={styles.footerMetaItem}>
-                      <Ionicons name="people-outline" size={14} color={textMuted as string} />
-                      <ThemedText style={[styles.footerMetaText, { color: textMuted }]}>
-                        {empleados} {empleados === 1 ? 'empleado' : 'empleados'}
-                      </ThemedText>
-                    </View>
-                    {fecha ? (
-                      <View style={styles.footerMetaItem}>
-                        <Ionicons name="calendar-outline" size={14} color={textMuted as string} />
-                        <ThemedText style={[styles.footerMetaText, { color: textMuted }]}>
-                          {fecha}
-                        </ThemedText>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  <View style={styles.cardActions}>
-                    <TouchableOpacity
-                      style={[
-                        styles.cardBtn,
-                        { backgroundColor: primaryColor + '18' },
-                      ]}
-                      onPress={() => handlePedidoPress(p.id)}
-                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                      activeOpacity={0.7}
-                      accessibilityLabel="Abrir pedido"
-                    >
-                      <Ionicons name="open-outline" size={20} color={primaryColor} />
-                    </TouchableOpacity>
-                    {p.estado !== 'CANCELADO' && (
-                      <TouchableOpacity
-                        style={[
-                          styles.cardBtn,
-                          { backgroundColor: '#dc262618' },
-                        ]}
-                        onPress={() => handleCancelar(p)}
-                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                        activeOpacity={0.7}
-                        accessibilityLabel="Cancelar pedido"
-                      >
-                        <Ionicons name="trash-outline" size={20} color="#dc2626" />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                </View>
-              </View>
-            );
-          })
+          pedidosFiltrados.map((p) => (
+            <PedidoListCard
+              key={p.id}
+              pedido={p}
+              variant="vendedor"
+              highlight={highlightPedidoId === p.id}
+              onLayout={onCardLayout(p.id)}
+              onOpen={() => handlePedidoPress(p.id)}
+              onDelete={() => handleCancelar(p)}
+            />
+          ))
         )}
       </ScrollView>
 
@@ -578,8 +450,8 @@ export function VentasPedidos({
               <ThemedText style={[styles.modalMessageBold, { color: textColor as string }]}>
                 {pedidoAEliminar?.numero_pedido}
               </ThemedText>
-              ? Se eliminarán cotizaciones, facturas e historial asociados. Esta acción no se puede
-              deshacer.
+              ? El pedido quedará marcado como cancelado. Las cotizaciones asociadas se eliminarán;
+              las facturas se conservan. Podrás verlo en el filtro Cancelados cuando lo necesites.
             </ThemedText>
             {errorEliminar && (
               <View style={[styles.modalError, { backgroundColor: '#fee2e2' }]}>
@@ -642,7 +514,9 @@ const styles = StyleSheet.create({
 
   /* Toolbar */
   toolbar: { gap: 10, marginBottom: 14 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   searchWrap: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -677,77 +551,6 @@ const styles = StyleSheet.create({
 
   scroll: { flex: 1 },
   content: { paddingBottom: 24, gap: 12 },
-
-  /* Card */
-  card: {
-    borderRadius: 16,
-    borderWidth: 1,
-    borderLeftWidth: 5,
-    padding: 16,
-    position: 'relative',
-    overflow: 'hidden',
-    ...Platform.select({
-      ios: {
-        shadowColor: '#0f172a',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-      },
-      android: { elevation: 2 },
-      default: {},
-    }),
-  },
-  highlightOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: 16,
-  },
-  cardHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 12 },
-  cardHeaderLeft: { flex: 1, minWidth: 0, gap: 4 },
-  cardNumero: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
-  cardMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  cardMetaTxt: { fontSize: 12.5, fontWeight: '600', flexShrink: 1 },
-
-  estadoPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    maxWidth: 200,
-  },
-  estadoDot: { width: 7, height: 7, borderRadius: 4 },
-  estadoPillText: { fontSize: 11.5, fontWeight: '700', letterSpacing: 0.2 },
-
-  cardFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-  },
-  cardFooterMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    flexShrink: 1,
-    flexWrap: 'wrap',
-  },
-  footerMetaItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  footerMetaText: { fontSize: 12.5, fontWeight: '600' },
-  cardActions: { flexDirection: 'row', gap: 8, flexShrink: 0 },
-  cardBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
 
   /* Empty / Loading inline */
   emptyInline: {

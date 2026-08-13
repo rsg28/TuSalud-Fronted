@@ -36,8 +36,8 @@ export default function AyudaSoporteScreen() {
           etc.). Entra al detalle para más información.
         </ThemedText>
         <ThemedText style={styles.paragraph}>
-          • Modificar empresa: en Perfil → Opciones → Modificar empresa puedes asignar o cambiar la empresa asociada
-          a tu cuenta.
+          • Mi empresa: en Perfil → Mi empresa puedes consultar los datos de la empresa que representas.
+          Para cambios o vinculación, contacta a tu ejecutivo de ventas.
         </ThemedText>
       </View>
 

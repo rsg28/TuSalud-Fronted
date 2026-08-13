@@ -576,12 +576,41 @@ function textoPareceTsvExcelPlantillaEmoCompleta(raw: string): boolean {
 }
 
 /**
+ * Detecta un TSV bien formado con cabecera reconocible (Excel .xlsx exportado a TSV) para NO reinterpretarlo
+ * como PDF Hochschild. El transformador Hochschild se diseñó para texto embebido de PDF (sin tabs), y aplicado
+ * a un TSV limpio destruye las columnas (p. ej. `DNI\tAPELLIDOS Y NOMBRES\tFECHA\tTIPO\tPERFIL\tADICIONAL`,
+ * donde el DNI comienza la línea y el resto queda pegado al «nombre»).
+ *
+ * Regla: si alguna línea con tabs incluye una palabra clave de DNI **y** una palabra clave de nombre/apellido
+ * en la misma fila (celdas distintas), asumimos que es un TSV real con cabecera propia.
+ */
+function textoContieneEncabezadoTsvValido(raw: string): boolean {
+  const t = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!t.includes('\t')) return false;
+  const lineas = t.split('\n');
+  const DNI_RE = /\b(dni|documento|cedula|cédula|doc|d\.n\.i)\b/i;
+  const NOMBRE_RE = /\b(nombre|nombres|apellidos?|apellido y nombre|colaborador|empleado|trabajador|paciente)\b/i;
+  for (const linea of lineas) {
+    if (!linea.includes('\t')) continue;
+    const celdas = linea.split('\t').map((c) => c.trim().toLowerCase());
+    if (celdas.length < 3) continue;
+    const tieneDni = celdas.some((c) => c.length > 0 && c.length <= 60 && DNI_RE.test(c));
+    const tieneNombre = celdas.some((c) => c.length > 0 && c.length <= 60 && NOMBRE_RE.test(c));
+    if (tieneDni && tieneNombre) return true;
+  }
+  return false;
+}
+
+/**
  * Plantilla tipo EMO Hochschild: intenta dos lecturas de fila (perfil→DNI y DNI→perfil en el texto)
  * y elige la que produce más filas plausibles, sin depender del orden de columnas en el encabezado del PDF.
  */
 export function transformarPlantillaPdfHochschildEmo(text: string): string | null {
   const raw = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   if (textoPareceTsvExcelPlantillaEmoCompleta(raw)) {
+    return null;
+  }
+  if (textoContieneEncabezadoTsvValido(raw)) {
     return null;
   }
   const lines = raw
@@ -611,57 +640,6 @@ export function transformarPlantillaPdfHochschildEmo(text: string): string | nul
  * para que el detector de columnas pueda partir la fila.
  * Si el texto coincide con la plantilla Hochschild (PDF EMO típico), devuelve tabla TSV lista para importar.
  */
-const MAX_LOG_FILAS_PDF = 200;
-
-/**
- * Depuración: una traza por fila del texto ya normalizado para importación (encabezado + celdas por columna).
- * Limita filas de datos para no inundar la consola.
- */
-export function logPdfTablaParaImportacion(contenidoNormalizado: string): void {
-  if (typeof process !== 'undefined' && process.env?.VITEST) return;
-  const isDev =
-    typeof __DEV__ !== 'undefined'
-      ? __DEV__
-      : typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production';
-  if (!isDev) return;
-
-  const lines = contenidoNormalizado
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => normalizarLineaTextoImportacion(l))
-    .filter((l) => l.length > 0);
-  if (lines.length === 0) {
-    console.log('[Import][PDF] Sin líneas tras normalizar.');
-    return;
-  }
-
-  const useTab = lines[0].includes('\t');
-  const delim: '\t' | ',' = useTab ? '\t' : lines[0].split(',').length >= 4 ? ',' : '\t';
-  const splitRow = (s: string) => s.split(delim).map((c) => c.trim());
-  const header = splitRow(lines[0]);
-  console.log('[Import][PDF] Encabezado (columnas):', header);
-
-  const nDatos = Math.min(lines.length - 1, MAX_LOG_FILAS_PDF);
-  for (let r = 1; r <= nDatos; r++) {
-    const raw = lines[r];
-    const cells = splitRow(raw);
-    const row: Record<string, string> = {};
-    for (let j = 0; j < Math.max(header.length, cells.length); j++) {
-      const key = (header[j] && header[j].length > 0 ? header[j] : `col_${j + 1}`) as string;
-      row[key] = cells[j] ?? '';
-    }
-    console.log(`[Import][PDF] Fila ${r} (datos):`, JSON.stringify(row));
-  }
-  const restantes = lines.length - 1 - nDatos;
-  if (restantes > 0) {
-    console.log(`[Import][PDF] … ${restantes} fila(s) más omitidas del log (límite ${MAX_LOG_FILAS_PDF}).`);
-  }
-  if (lines.length === 1) {
-    console.log('[Import][PDF] Solo encabezado, sin filas de datos.');
-  }
-}
-
 export function normalizePdfTextoEmbebidoParaImportacion(text: string): string {
   const hoch = transformarPlantillaPdfHochschildEmo(text);
   const out =
@@ -683,7 +661,6 @@ export function normalizePdfTextoEmbebidoParaImportacion(text: string): string {
 
   const outCorregido =
     out.split('\n')[0]?.trim() === HEADER_HOCHSCHILD ? aplicarCorreccionPerfilDniEnTsvHochschild(out) : out;
-  logPdfTablaParaImportacion(outCorregido);
   return outCorregido;
 }
 

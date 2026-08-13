@@ -11,6 +11,43 @@ export type ExamenBusquedaRow = {
   precio: number;
 };
 
+/** Palabras demasiado genéricas: no usarlas solas para buscar en catálogo (evita «COMPLETO» → orina). */
+const TOKENS_BUSQUEDA_GENERICOS = new Set([
+  'completo',
+  'completa',
+  'examen',
+  'examenes',
+  'exámenes',
+  'general',
+  'generales',
+  'basico',
+  'basica',
+  'básico',
+  'básica',
+  'total',
+  'perfil',
+  'laboratorio',
+  'medico',
+  'médico',
+  'ocupacional',
+  'ocupacionales',
+]);
+
+function tokensDistintivosImport(texto: string): string[] {
+  return tokensExamenImport(texto).filter(
+    (tk) => tk.length >= 4 && !TOKENS_BUSQUEDA_GENERICOS.has(tk)
+  );
+}
+
+function candidatoBusquedaEsUtil(token: string, textoCompleto: string): boolean {
+  const tk = token.trim().toLowerCase();
+  if (tk.length < 2) return false;
+  if (!TOKENS_BUSQUEDA_GENERICOS.has(tk)) return true;
+  // Solo permitir token genérico si el archivo es una sola palabra (p. ej. «Glucosa»).
+  const distintivos = tokensDistintivosImport(textoCompleto);
+  return distintivos.length === 0;
+}
+
 /**
  * Genera términos de búsqueda amplios → específicos para el catálogo, sin nombres de negocio fijos.
  *
@@ -41,6 +78,7 @@ export function candidatosBusquedaExamenDesdeTexto(archivo: string): string[] {
   const add = (s: string) => {
     const v = s.trim();
     if (v.length < 2) return;
+    if (!candidatoBusquedaEsUtil(v, t)) return;
     const k = v.toLowerCase();
     if (seen.has(k)) return;
     seen.add(k);
@@ -99,10 +137,23 @@ export function elegirExamenCatalogoParaImport(
       )[0]!.r;
   };
 
-  const validas = resultados.filter((r) => coincidenNombreExamenImport(textoArchivo, r.nombre_examen));
+  const distintivosArchivo = tokensDistintivosImport(textoArchivo);
+
+  const comparteTokenDistintivo = (nombreCatalogo: string): boolean => {
+    if (distintivosArchivo.length === 0) return true;
+    const toksCat = new Set(tokensExamenImport(nombreCatalogo));
+    return distintivosArchivo.some((tk) => toksCat.has(tk));
+  };
+
+  const validas = resultados.filter(
+    (r) =>
+      coincidenNombreExamenImport(textoArchivo, r.nombre_examen) &&
+      comparteTokenDistintivo(r.nombre_examen)
+  );
   if (validas.length > 0) return ordenarPreferencia(validas);
 
   const sueltas = resultados.filter((r) => {
+    if (!comparteTokenDistintivo(r.nombre_examen)) return false;
     const s = scoreCoincidenciaExamenImport(textoArchivo, r.nombre_examen);
     if (s >= MIN_SCORE_SIN_COINCIDENCIA_ESTRICTA) return true;
     const nt = normalizarTextoExamenImport(textoArchivo);

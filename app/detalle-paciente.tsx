@@ -134,7 +134,7 @@ export default function DetallePacienteScreen() {
 
   return (
     <TuSaludScreenShell
-      title={nombreCompleto || 'Paciente'}
+      title={nombreCompleto || 'Trabajador'}
       headerSubtitle={<ThemedText style={styles.headerDoc}>{dniLine}</ThemedText>}
       onBack={() => router.back()}
     >

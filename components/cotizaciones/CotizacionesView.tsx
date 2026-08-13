@@ -22,7 +22,10 @@ import { useRouter } from 'expo-router';
 import { usePedidos } from '@/hooks/usePedidos';
 import { useCotizaciones } from '@/hooks/useCotizaciones';
 import ExcelJS from 'exceljs';
+import { buildCotizacionWorkbook } from '@/lib/exportarCotizacionExcel';
 import type { Cotizacion } from '@/constants/ventasData';
+import { ListadoReloadIcon } from '@/components/layout/ListadoReloadIcon';
+import { formatFechaCreacion, compararPorRegistroReciente } from '@/lib/formatFechaCreacion';
 
 type RolCotizaciones = 'cliente' | 'vendedor';
 type FiltroTipo = 'TODAS' | 'RECIBIDAS' | 'ENVIADAS' | 'BORRADOR';
@@ -147,130 +150,6 @@ function getEstadoEnviada(estado: Cotizacion['estado'], cot?: Cotizacion): { lab
   }
 }
 
-/** Genera el Excel "Formato default" para una cotización, con estilos bonitos usando exceljs. */
-async function buildExcelCotizacionDefault(
-  detalle: {
-    id: number;
-    numero_cotizacion?: string;
-    pedido_numero?: string;
-    pedido_id?: number;
-    total?: number;
-    estado?: string;
-    fecha?: string;
-  },
-  items: Array<{ nombre: string; cantidad: number; precio_final: number }>,
-  cot: Cotizacion
-): Promise<ExcelJS.Workbook> {
-  const wb = new ExcelJS.Workbook();
-
-  // Colores base
-  const primary = 'FF0EA5E9'; // sky-500
-  const primaryDark = 'FF0F172A'; // slate-900
-  const borderSoft = 'FFE2E8F0'; // slate-200
-
-  // Helpers de estilos
-  const applyHeaderCellStyle = (cell: ExcelJS.Cell) => {
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: primary } };
-    cell.border = {
-      top: { style: 'thin', color: { argb: primaryDark } },
-      left: { style: 'thin', color: { argb: primaryDark } },
-      bottom: { style: 'thin', color: { argb: primaryDark } },
-      right: { style: 'thin', color: { argb: primaryDark } },
-    };
-  };
-
-  const applyDataCellStyle = (cell: ExcelJS.Cell) => {
-    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
-    cell.border = {
-      top: { style: 'thin', color: { argb: borderSoft } },
-      left: { style: 'thin', color: { argb: borderSoft } },
-      bottom: { style: 'thin', color: { argb: borderSoft } },
-      right: { style: 'thin', color: { argb: borderSoft } },
-    };
-  };
-
-  const resumenRows = [
-    ['Cotización', detalle.numero_cotizacion || `#${detalle.id}`],
-    ['Pedido', detalle.pedido_numero || detalle.pedido_id || '—'],
-    ['Cliente', (detalle as any).cliente_nombre || '—'],
-    ['Estado', detalle.estado],
-    ['Fecha', detalle.fecha || '—'],
-    ['Total', `S/ ${Number(detalle.total || cot.total).toFixed(2)}`],
-  ];
-
-  const resumenSheet = wb.addWorksheet('Resumen');
-  resumenSheet.columns = [
-    { header: '', key: 'label', width: 18 },
-    { header: '', key: 'value', width: 40 },
-  ];
-
-  resumenSheet.mergeCells('A1:B1');
-  const titleCell = resumenSheet.getCell('A1');
-  titleCell.value = 'TuSalud - Cotización';
-  titleCell.font = { bold: true, size: 16, color: { argb: 'FFFFFFFF' } };
-  titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
-  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: primary } };
-
-  resumenSheet.mergeCells('A2:B2');
-  const subtitleCell = resumenSheet.getCell('A2');
-  subtitleCell.value = 'Detalle de la cotización para el pedido seleccionado';
-  subtitleCell.font = { size: 11, color: { argb: primaryDark } };
-  subtitleCell.alignment = { horizontal: 'center', vertical: 'middle' };
-
-  resumenSheet.getRow(3).height = 6;
-
-  let currentRow = 4;
-  for (const [label, value] of resumenRows) {
-    const row = resumenSheet.getRow(currentRow);
-    row.getCell(1).value = label;
-    row.getCell(2).value = value;
-    row.getCell(1).font = { bold: true, color: { argb: primaryDark } };
-    row.getCell(2).font = { color: { argb: primaryDark } };
-    applyDataCellStyle(row.getCell(1));
-    applyDataCellStyle(row.getCell(2));
-    currentRow += 1;
-  }
-
-  const itemsSheet = wb.addWorksheet('Ítems');
-  itemsSheet.columns = [
-    { header: 'Examen', key: 'nombre', width: 40 },
-    { header: 'Cantidad', key: 'cantidad', width: 12 },
-    { header: 'Precio unitario', key: 'precio', width: 18 },
-    { header: 'Subtotal', key: 'subtotal', width: 18 },
-  ];
-
-  itemsSheet.mergeCells('A1:D1');
-  const itemsTitle = itemsSheet.getCell('A1');
-  itemsTitle.value = 'Ítems de la cotización';
-  itemsTitle.font = { bold: true, size: 14, color: { argb: primaryDark } };
-  itemsTitle.alignment = { horizontal: 'left', vertical: 'middle' };
-
-  itemsSheet.getRow(2).height = 4;
-
-  const headerRow = itemsSheet.getRow(3);
-  headerRow.values = ['Examen', 'Cantidad', 'Precio unitario', 'Subtotal'];
-  headerRow.height = 20;
-  headerRow.eachCell((cell) => applyHeaderCellStyle(cell));
-
-  let rowIndex = 4;
-  for (const it of items) {
-    const subtotal = (it.precio_final || 0) * (it.cantidad || 0);
-    const row = itemsSheet.getRow(rowIndex);
-    row.getCell(1).value = it.nombre;
-    row.getCell(2).value = it.cantidad;
-    row.getCell(3).value = Number(it.precio_final || 0);
-    row.getCell(3).numFmt = '"S/ "0.00';
-    row.getCell(4).value = subtotal;
-    row.getCell(4).numFmt = '"S/ "0.00';
-    row.eachCell((cell) => applyDataCellStyle(cell));
-    rowIndex += 1;
-  }
-
-  return wb;
-}
-
 interface CotizacionesViewProps {
   rol: RolCotizaciones;
   /** Cabecera opcional dentro del scroll vertical (ej. título de pantalla cliente) */
@@ -315,7 +194,15 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
     eliminarCotizacion,
   } = useCotizaciones();
 
-  const [pedidos, setPedidos] = useState<Array<{ id: number; numero_pedido: string; estado: string; empresa_nombre?: string }>>([]);
+  const [pedidos, setPedidos] = useState<
+    Array<{
+      id: number;
+      numero_pedido: string;
+      estado: string;
+      empresa_nombre?: string;
+      cliente_ve_precios_individuales?: 0 | 1 | boolean;
+    }>
+  >([]);
   const [refreshing, setRefreshing] = useState(false);
   const [filtroTipo, setFiltroTipo] = useState<FiltroTipo>('TODAS');
   const [buscarTexto, setBuscarTexto] = useState('');
@@ -365,12 +252,21 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
         : listarPedidos({ limit: 100 }).then((r) => r.pedidos ?? []);
       const [pedidosRes] = await Promise.all([pedidosPromise, listarCotizaciones().then(() => ({}))]);
       setPedidos(
-        (pedidosRes ?? []).map((p: { id: number; numero_pedido: string; estado: string; empresa_nombre?: string }) => ({
-          id: p.id,
-          numero_pedido: p.numero_pedido,
-          estado: p.estado,
-          empresa_nombre: p.empresa_nombre,
-        }))
+        (pedidosRes ?? []).map(
+          (p: {
+            id: number;
+            numero_pedido: string;
+            estado: string;
+            empresa_nombre?: string;
+            cliente_ve_precios_individuales?: 0 | 1 | boolean;
+          }) => ({
+            id: p.id,
+            numero_pedido: p.numero_pedido,
+            estado: p.estado,
+            empresa_nombre: p.empresa_nombre,
+            cliente_ve_precios_individuales: p.cliente_ve_precios_individuales,
+          })
+        )
       );
     } catch {
       // error ya en hooks
@@ -426,19 +322,6 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
     return true;
   });
 
-  const pedidosDisponiblesParaCotizar = misPedidos.filter((p) => {
-    const estadosOk = isCliente
-      ? ['PENDIENTE', 'LISTO_PARA_COTIZACION', 'COTIZACION_RECHAZADA']
-      : ['PENDIENTE', 'LISTO_PARA_COTIZACION', 'FALTA_APROBAR_COTIZACION', 'COTIZACION_RECHAZADA'];
-    if (!estadosOk.includes(p.estado)) return false;
-    if (isCliente) {
-      return !cotizaciones.some((c) => c.pedido_id === p.id && c.creador_tipo === 'CLIENTE' && c.estado !== 'RECHAZADA');
-    }
-    return !cotizaciones.some(
-      (c) => c.pedido_id === p.id && c.estado !== 'RECHAZADA' && (c.creador_tipo !== 'CLIENTE' || !c.creador_tipo)
-    );
-  });
-
   const listaSinFiltro =
     filtroTipo === 'TODAS'
       ? [...cotizacionesRecibidas, ...cotizacionesEnBorrador, ...cotizacionesEnviadas].filter(
@@ -467,11 +350,7 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
     return getEstadoEnviada(cot.estado, cot);
   };
 
-  const listaOrdenada = [...listaActual].sort((a, b) => {
-    const aPend = a.estado === 'ENVIADA' ? 1 : 0;
-    const bPend = b.estado === 'ENVIADA' ? 1 : 0;
-    return bPend - aPend;
-  });
+  const listaOrdenada = [...listaActual].sort(compararPorRegistroReciente);
 
   /**
    * Agrupa cada cotización base con sus complementarias visibles para mostrarlas
@@ -518,13 +397,9 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
       }
     }
 
-    // Ordenar complementarias dentro de cada grupo por fecha (recientes al final)
+    // Complementarias más recientes primero dentro de cada grupo
     for (const g of grupos.values()) {
-      g.hijas.sort((a, b) => {
-        const da = a.fecha ? new Date(a.fecha as any).getTime() : 0;
-        const db = b.fecha ? new Date(b.fecha as any).getTime() : 0;
-        return da - db;
-      });
+      g.hijas.sort(compararPorRegistroReciente);
     }
 
     const baseGrupos = orderBase.map((id) => grupos.get(id)!).filter(Boolean);
@@ -662,14 +537,23 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
           '_'
         );
 
-        let wb: ExcelJS.Workbook;
-        switch (formatoId) {
-          case 'default':
-            wb = await buildExcelCotizacionDefault(detalle, items as any[], cot);
-            break;
-          default:
-            wb = await buildExcelCotizacionDefault(detalle, items as any[], cot);
-        }
+        // Enriquecemos el detalle con datos de la cotización que no siempre
+        // vienen del endpoint principal (empresa/RUC) para que el Excel
+        // pueda mostrarlos en el encabezado.
+        const detalleParaExcel = {
+          ...detalle,
+          total: detalle.total ?? cot.total,
+          empresa_nombre:
+            (detalle as any).empresa_nombre ||
+            (cot as any).empresa_nombre ||
+            (detalle as any).cliente_nombre,
+          empresa_ruc: (detalle as any).empresa_ruc || (cot as any).empresa_ruc,
+        };
+        // `formatoId` queda reservado por si en el futuro añadimos más
+        // formatos; por ahora todos los ids devuelven el formato "propuesta
+        // EMO" (columnas por perfil × tipo EMO).
+        void formatoId;
+        const wb = await buildCotizacionWorkbook(detalleParaExcel, items as any[]);
 
         const buffer = await wb.xlsx.writeBuffer();
         const blob = new Blob([buffer], {
@@ -717,14 +601,30 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
             </TouchableOpacity>
           )}
         </View>
-        {!isCliente && pedidosDisponiblesParaCotizar.length > 0 && (
+        <ListadoReloadIcon onPress={onRefresh} refreshing={refreshing} />
+        {rol === 'vendedor' && (
+          <TouchableOpacity
+            style={[
+              styles.btnPropuestas,
+              { borderColor: primaryColor + '55', backgroundColor: primaryColor + '10' },
+            ]}
+            onPress={() => router.push('/borradores-cotizacion')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="cloud-upload-outline" size={18} color={primaryColor} />
+            <ThemedText style={[styles.btnPropuestasText, { color: primaryColor }]}>
+              Propuestas
+            </ThemedText>
+          </TouchableOpacity>
+        )}
+        {!isCliente && !isVendedor && (
           <TouchableOpacity
             style={[styles.btnNueva, { backgroundColor: primaryColor }]}
             onPress={handleNuevaCotizacion}
             activeOpacity={0.85}
           >
-            <Ionicons name="add" size={20} color="#fff" />
-            <ThemedText style={styles.btnNuevaText}>Nueva</ThemedText>
+            <Ionicons name="create-outline" size={18} color="#fff" />
+            <ThemedText style={styles.btnNuevaText}>Manual</ThemedText>
           </TouchableOpacity>
         )}
       </View>
@@ -763,9 +663,9 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
               </ThemedText>
             </TouchableOpacity>
           );
-        })}
-      </ScrollView>
-    </View>
+          })}
+        </ScrollView>
+      </View>
   );
 
   const showContent = !error && !(loading && cotizaciones.length === 0 && pedidos.length === 0);
@@ -822,6 +722,8 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
             const estadoInfo = getEstado(cot);
             const esPendiente = esPendienteParaMi(cot);
             const esBorrador = cot.estado === 'BORRADOR';
+            const puedeEliminarBorrador =
+              esBorrador && (!isCliente || cot.creador_tipo === 'CLIENTE');
             const handleRevisar = () => {
               if (esBorrador) {
                 handleContinuarBorrador(cot);
@@ -829,6 +731,16 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
               }
               if (isCliente) {
                 router.push({ pathname: '/ver-cotizacion-cliente', params: { cotizacionId: String(cot.id) } });
+                return;
+              }
+              if (cot.estado === 'ENVIADA' && cot.creador_tipo === 'CLIENTE' && cot.pedido_id) {
+                router.push({
+                  pathname: '/nueva-cotizacion',
+                  params: {
+                    pedidoId: String(cot.pedido_id),
+                    cotizacionId: String(cot.id),
+                  },
+                });
                 return;
               }
               router.push({ pathname: '/ver-cotizacion', params: { cotizacionId: String(cot.id) } });
@@ -843,6 +755,7 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
               !esHija && cot.es_complementaria && cot.cotizacion_base_id
                 ? numeroBaseDe(cot)
                 : null;
+            const fechaCreacionTxt = formatFechaCreacion(cot.created_at, cot.fecha);
 
             const cardElement = (
               <View
@@ -875,6 +788,14 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
                         </View>
                       )}
                     </View>
+                    {fechaCreacionTxt ? (
+                      <View style={styles.cardMetaRow}>
+                        <Ionicons name="time-outline" size={12} color={textMuted as string} />
+                        <ThemedText style={[styles.cardMetaTxt, { color: textMuted }]} numberOfLines={1}>
+                          Creada {fechaCreacionTxt}
+                        </ThemedText>
+                      </View>
+                    ) : null}
                     {baseNumeroHuerfana ? (
                       <View style={styles.cardMetaRow}>
                         <Ionicons name="git-branch-outline" size={12} color={textMuted as string} />
@@ -905,7 +826,15 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
                 <View style={[styles.cardFooter, { borderTopColor: borderSoft }]}>
                   <View style={styles.cardTotalCol}>
                     <ThemedText style={[styles.cardTotalLabel, { color: textMuted }]}>Total</ThemedText>
-                    <ThemedText style={[styles.cardTotal, { color: primaryColor }]}>
+                    <ThemedText
+                      style={[
+                        styles.cardTotal,
+                        {
+                          color:
+                            cot.es_complementaria && cot.total < 0 ? '#dc2626' : primaryColor,
+                        },
+                      ]}
+                    >
                       S/ {cot.total.toFixed(2)}
                     </ThemedText>
                   </View>
@@ -945,7 +874,7 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
                   >
                     <Ionicons name="download-outline" size={20} color={primaryColor} />
                   </TouchableOpacity>
-                    {!isCliente && (
+                    {puedeEliminarBorrador ? (
                       <TouchableOpacity
                         style={[styles.cardBtnIcon, styles.cardBtnIconDanger]}
                         onPress={handleBorrar}
@@ -953,7 +882,7 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
                       >
                         <Ionicons name="trash-outline" size={22} color="#dc2626" />
                       </TouchableOpacity>
-                    )}
+                    ) : null}
                   </View>
                 </View>
                 {cot.estado === 'RECHAZADA' && cot.mensaje_rechazo && (
@@ -982,6 +911,7 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
                   </TouchableOpacity>
                 )}
                 {!isCliente &&
+                  !cot.es_complementaria &&
                   cot.estado === 'APROBADA' &&
                   cot.pedido_id != null &&
                   estadoPorPedidoId.get(Number(cot.pedido_id)) === 'COTIZACION_APROBADA' && (
@@ -1008,9 +938,23 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
             return cardElement;
             };
 
+            const subtotalHijas = grupo.hijas.reduce((s, h) => s + (Number(h.total) || 0), 0);
+            const hijasColapsadas = !gruposComplementariasExpandidos.has(grupo.base.id);
+
             return (
               <View key={`grupo-${grupo.base.id}`} style={styles.grupoWrap}>
                 {renderCard(grupo.base, { esHija: false })}
+                {tieneHijas && hijasColapsadas ? (
+                  <View style={[styles.grupoResumenInline, { borderColor: borderSoft, backgroundColor: surfaceSubtle }]}>
+                    <Ionicons name="layers-outline" size={14} color={primaryColor} />
+                    <ThemedText style={[styles.grupoResumenInlineText, { color: textMuted }]}>
+                      +{grupo.hijas.length} complementaria{grupo.hijas.length === 1 ? '' : 's'} ·{' '}
+                      <ThemedText style={{ color: subtotalHijas < 0 ? '#dc2626' : primaryColor, fontWeight: '800' }}>
+                        S/ {subtotalHijas.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </ThemedText>
+                    </ThemedText>
+                  </View>
+                ) : null}
                 {tieneHijas ? (
                   <>
                     <Pressable
@@ -1098,19 +1042,38 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
                       <ActivityIndicator size="small" color={primaryColor} />
                       <ThemedText style={styles.modalItemsLoadingText}>Cargando ítems...</ThemedText>
                     </View>
-                  ) : (
-                    <>
-                      {modalPendiente.items.map((i, idx) => (
-                        <View key={i.examen_id} style={[styles.modalItem, idx < modalPendiente.items.length - 1 && styles.modalItemBorder]}>
-                          <ThemedText style={styles.modalItemNombre}>{i.nombre}</ThemedText>
-                          <ThemedText style={styles.modalItemMeta}>x{i.cantidad}</ThemedText>
-                          <ThemedText style={[styles.modalItemPrecio, { color: primaryColor }]}>
-                            S/ {(i.precio_final * i.cantidad).toFixed(2)}
-                          </ThemedText>
-                        </View>
-                      ))}
-                    </>
-                  )}
+                  ) : (() => {
+                    /**
+                     * Regla nueva: cliente sin permiso de ver detalle NO ve el
+                     * precio individual de cada línea. Solo ve nombre × cantidad
+                     * y el total del modal al fondo.
+                     */
+                    const pedidoActual = pedidos.find((p) => p.id === modalPendiente.pedido_id);
+                    const clientePuedeVerDetalle = !isCliente
+                      ? true
+                      : Number(pedidoActual?.cliente_ve_precios_individuales) === 1;
+                    return (
+                      <>
+                        {modalPendiente.items.map((i, idx) => (
+                          <View
+                            key={i.examen_id}
+                            style={[
+                              styles.modalItem,
+                              idx < modalPendiente.items.length - 1 && styles.modalItemBorder,
+                            ]}
+                          >
+                            <ThemedText style={styles.modalItemNombre}>{i.nombre}</ThemedText>
+                            <ThemedText style={styles.modalItemMeta}>x{i.cantidad}</ThemedText>
+                            {clientePuedeVerDetalle ? (
+                              <ThemedText style={[styles.modalItemPrecio, { color: primaryColor }]}>
+                                S/ {(i.precio_final * i.cantidad).toFixed(2)}
+                              </ThemedText>
+                            ) : null}
+                          </View>
+                        ))}
+                      </>
+                    );
+                  })()}
                 </View>
                 <View style={[styles.modalTotal, { borderTopColor: primaryColor + '25' }]}>
                   <ThemedText style={styles.modalTotalLabel}>Total</ThemedText>
@@ -1192,9 +1155,9 @@ export function CotizacionesView({ rol, listHeader, onStatsChange }: Cotizacione
       <Modal visible={!!cotizacionAEliminar} animationType="fade" transparent>
         <Pressable style={styles.modalOverlay} onPress={() => { if (!eliminando) { setCotizacionAEliminar(null); setEliminarError(null); } }}>
           <Pressable style={styles.modalBox} onPress={(e) => e.stopPropagation()}>
-            <ThemedText style={styles.modalTitle}>Eliminar cotización</ThemedText>
+            <ThemedText style={styles.modalTitle}>¿Eliminar borrador?</ThemedText>
             <ThemedText style={styles.modalSubtitle}>
-              ¿Eliminar la cotización {cotizacionAEliminar?.numero_cotizacion}? Esta acción no se puede deshacer.
+              ¿Está seguro de que desea eliminar la cotización {cotizacionAEliminar?.numero_cotizacion}? Esta acción no se puede deshacer.
               {cotizacionAEliminar && !cotizacionAEliminar.es_complementaria && (
                 <>
                   {'\n\n'}
@@ -1247,10 +1210,12 @@ const styles = StyleSheet.create({
   searchRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 10,
   },
   searchWrap: {
     flex: 1,
+    minWidth: 160,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1279,6 +1244,19 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   segmentChipText: { fontSize: 13, fontWeight: '700' },
+  grupoResumenInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: -6,
+    marginBottom: 4,
+    marginHorizontal: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  grupoResumenInlineText: { fontSize: 12.5, fontWeight: '600', flex: 1 },
   btnNueva: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1289,6 +1267,17 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   btnNuevaText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  btnPropuestas: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  btnPropuestasText: { fontWeight: '700', fontSize: 13 },
   scroll: { flex: 1 },
   scrollContent: { paddingTop: 8, paddingBottom: 32 },
   notaEnviadas: {

@@ -56,6 +56,11 @@ export function useIsDesktop(): boolean {
   return isDesktop;
 }
 
+/** Vista estrecha o app nativa (no layout desktop en web). */
+export function useCompactScreen(): boolean {
+  return !useIsDesktop();
+}
+
 /**
  * Devuelve ancho y alto del viewport (reacciona al redimensionar).
  */

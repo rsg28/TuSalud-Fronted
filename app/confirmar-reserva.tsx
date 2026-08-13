@@ -1,6 +1,6 @@
-import { StyleSheet, View, ScrollView, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, TouchableOpacity } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { TuSaludScreenShell } from '@/components/layout/TuSaludScreenShell';
 import { useState } from 'react';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -96,7 +96,7 @@ export default function ConfirmarReservaScreen() {
 
   if (examenesSeleccionados.length === 0) {
     return (
-      <ThemedView style={styles.container}>
+      <TuSaludScreenShell title="Confirmar Reserva" onBack={() => router.back()} scroll={false}>
         <View style={styles.emptyContainer}>
           <Ionicons name="alert-circle-outline" size={48} color="#CCC" />
           <ThemedText style={styles.emptyText}>No hay exámenes seleccionados</ThemedText>
@@ -107,23 +107,16 @@ export default function ConfirmarReservaScreen() {
             <ThemedText style={[styles.backButtonText, { color: primaryColor }]}>Volver</ThemedText>
           </TouchableOpacity>
         </View>
-      </ThemedView>
+      </TuSaludScreenShell>
     );
   }
 
   return (
-    <ThemedView style={styles.container}>
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
-        {/* Header */}
-        <View style={styles.header}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.headerBackButton}>
-            <Ionicons name="arrow-back" size={24} color={primaryColor} />
-          </TouchableOpacity>
-          <ThemedText type="title" style={styles.title}>
-            Confirmar Reserva
-          </ThemedText>
-        </View>
-
+    <TuSaludScreenShell
+      title="Confirmar Reserva"
+      onBack={() => router.back()}
+      contentContainerStyle={styles.content}
+    >
         {/* Lista de exámenes seleccionados */}
         <View style={styles.section}>
           <ThemedText style={styles.sectionTitle}>
@@ -316,8 +309,7 @@ export default function ConfirmarReservaScreen() {
           <Ionicons name="checkmark-circle" size={20} color="#fff" />
           <ThemedText style={styles.confirmButtonText}>Confirmar Reserva</ThemedText>
         </TouchableOpacity>
-      </ScrollView>
-    </ThemedView>
+    </TuSaludScreenShell>
   );
 }
 
@@ -330,8 +322,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
   content: {
-    padding: 20,
-    paddingTop: 50,
     paddingBottom: 40,
   },
   header: {
@@ -359,17 +349,21 @@ const styles = StyleSheet.create({
   },
   examenCard: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     backgroundColor: '#fff',
     borderRadius: 12,
     padding: 16,
     marginBottom: 8,
+    gap: 12,
     borderWidth: 1,
     borderColor: '#E8E8E8',
   },
   examenContent: {
     flex: 1,
+    minWidth: 140,
+    gap: 4,
   },
   examenId: {
     fontSize: 11,
@@ -388,7 +382,7 @@ const styles = StyleSheet.create({
   examenPrecio: {
     fontSize: 16,
     fontWeight: '700',
-    marginLeft: 12,
+    flexShrink: 0,
   },
   totalContainer: {
     flexDirection: 'row',

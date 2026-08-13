@@ -20,35 +20,36 @@ const HOW_TO_STEPS: StepItem[] = [
     icon: 'people-outline',
     title: 'Realiza tu pedido',
     desc:
-      'Desde Realizar pedido registra a los trabajadores y la sede donde se harán los exámenes. Puedes cargar datos manualmente o importar desde archivo (CSV o Excel). Asigna exámenes del catálogo o según perfiles EMO.',
+      'Desde Realizar pedido registra trabajadores, sede y perfiles EMO. Puedes cargar datos manualmente o importar desde Excel. Asigna exámenes del catálogo o adicionales por persona.',
   },
   {
     step: 2,
     icon: 'document-text-outline',
     title: 'Cotizaciones',
     desc:
-      'En la pestaña Cotizaciones revisa las propuestas del equipo comercial o envía tu propia cotización con los montos que consideres. Aprueba o rechaza cada propuesta; el pedido avanza según el acuerdo.',
+      'En Cotizaciones revisa las propuestas de tu ejecutivo (las más recientes aparecen primero). Aprueba o rechaza cada una; también puedes enviar tu propia propuesta de precios si aplica.',
   },
   {
     step: 3,
     icon: 'receipt-outline',
     title: 'Facturación y pagos',
     desc:
-      'Cuando la cotización esté acordada, se generará la factura correspondiente. En Pagos encontrarás el estado de cada documento y podrás dar seguimiento al pago según lo acordado con tu asesor.',
+      'Cuando la cotización esté acordada, se generará la factura. En Pagos verás el estado de cada documento y podrás dar seguimiento según lo acordado con tu asesor.',
   },
   {
     step: 4,
     icon: 'clipboard-outline',
     title: 'Seguimiento y resultados',
     desc:
-      'En Revisión consulta el avance de los exámenes por pedido: completados, pendientes y próximos pasos. Así mantienes visibilidad del proceso ocupacional de tu personal.',
+      'En Revisión consulta el avance de los exámenes por pedido: completados, pendientes y próximos pasos. Usa la vista por personas para ver exámenes base y adicionales de cada trabajador.',
   },
 ];
 
 const CONSEJOS_MANUAL: string[] = [
-  'Si aún no vinculaste tu empresa, hazlo desde Perfil → Modificar empresa para alinear pedidos y datos de facturación.',
-  'Los exámenes pueden depender del puesto y del tipo de evaluación médica (EMO). Consulta la pantalla de sugerencias para orientarte.',
-  'Si importas un archivo con formato EMO, el sistema intentará resolver perfiles y exámenes base según la sede elegida.',
+  'Consulta la empresa vinculada a tu cuenta en Perfil → Mi empresa. Los cambios los gestiona tu ejecutivo de ventas.',
+  'Antes de armar el pedido, revisa Sugerencias de exámenes: muestra los perfiles EMO habilitados para tu empresa según el tipo de evaluación.',
+  'Si importas un archivo EMO, el sistema intentará resolver perfiles y exámenes según la sede y el catálogo disponible.',
+  'En cotizaciones puedes filtrar por personas para ver qué exámenes —incluidos los adicionales— aplican a cada trabajador.',
 ];
 
 export default function ComoUsarScreen() {

@@ -16,8 +16,12 @@ export default function ClienteCotizacionesScreen() {
         <Ionicons name="document-text-outline" size={13} color="#fff" />
         <ThemedText style={styles.eyebrowText}>COTIZACIONES</ThemedText>
       </View>
-      <ThemedText style={styles.title}>Mis cotizaciones</ThemedText>
-      <ThemedText style={styles.subtitle}>Revisa y aprueba las ofertas de tu equipo</ThemedText>
+      <ThemedText style={styles.title} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7}>
+        Mis cotizaciones
+      </ThemedText>
+      <ThemedText style={styles.subtitle} numberOfLines={2}>
+        Revisa y aprueba las ofertas de tu equipo
+      </ThemedText>
     </View>
   );
 

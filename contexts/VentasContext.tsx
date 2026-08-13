@@ -2,13 +2,27 @@ import React, { createContext, useContext, useState, useCallback, useMemo, React
 import { useVentas } from '@/hooks/useVentas';
 import type { ResultadoParseoEmpleados } from '@/utils/parseEmpleadosFile';
 import type { DiagnosticoImportacion } from '@/utils/diagnosticosImportacion';
+import type { ExamenNoEncontradoImport } from '@/utils/examenesNoEncontradosImport';
 import type { ExcelSheetLog } from '@/components/ventas/VentasPedidos';
 import type { PdfPerfilTabla } from '@/services/api';
 import type { PerfilProtocoloPropuesto } from '@/lib/extraerPerfilesProtocoloCotizacion';
+import type { PacienteFacturaVista } from '@/lib/facturaOrganizacion';
 
 /** Vista previa del archivo subido en Cotizaciones (Excel o PDF) antes de siguientes pasos. */
 export type CotizacionArchivoPreviewState =
-  | { kind: 'excel'; fileName: string; sheets: ExcelSheetLog[] }
+  | {
+      kind: 'excel';
+      fileName: string;
+      sheets: ExcelSheetLog[];
+      /**
+       * Cuando el Excel no tenía datos tabulares legibles pero sí contenía la
+       * tabla como imagen (típicas capturas de PDF pegadas), el importer hace
+       * OCR en el servidor y guarda aquí los perfiles resultantes. La pantalla
+       * de previsualización y de "Revisar perfiles" los usan directamente como
+       * override del extractor normal.
+       */
+      perfilesOcr?: PerfilProtocoloPropuesto[];
+    }
   | { kind: 'pdf'; fileName: string; numpages: number; tables: PdfPerfilTabla[] };
 
 /** Misma estructura que cotizaciones: vista previa tras subir archivo en Perfiles EMO. */
@@ -22,6 +36,8 @@ export type EmoPerfilArchivoPreviewState = CotizacionArchivoPreviewState;
 export interface PreviewCotizacionItem {
   examen_id: number;
   nombre: string;
+  /** Texto del examen tal como viene en el protocolo/import del cliente. */
+  nombre_cliente_protocolo?: string;
   cantidad: number;
   precio_base: number;
   precio_final: number;
@@ -31,6 +47,14 @@ export interface PreviewCotizacionItem {
   tipo_emo?: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null;
   examen_nombre?: string | null;
   perfil_nombre?: string | null;
+  /** Perfil EMO de origen cuando la línea EXAMEN proviene de un perfil expandido. */
+  perfil_origen_id?: number | null;
+  perfil_origen_nombre?: string | null;
+  perfil_origen_tipo_emo?: 'PREOC' | 'ANUAL' | 'RETIRO' | 'VISITA' | null;
+  /** Condicionales de la variante de perfil de origen. */
+  perfil_origen_condiciones?: { codigos: string[]; nota?: string | null } | null;
+  /** true si el examen fue retirado por cotización complementaria negativa (ajuste ausencia). */
+  retirado_de_cotizacion?: boolean;
 }
 
 type VentasContextType = ReturnType<typeof useVentas> & {
@@ -66,15 +90,25 @@ type VentasContextType = ReturnType<typeof useVentas> & {
    */
   previewCotizacionItems: Array<PreviewCotizacionItem> | null;
   setPreviewCotizacionItems: (v: Array<PreviewCotizacionItem> | null) => void;
+  /** Pacientes del wizard para «Personas» en revisar cotización antes de crear el pedido. */
+  previewPacientesWizard: PacienteFacturaVista[] | null;
+  setPreviewPacientesWizard: (v: PacienteFacturaVista[] | null) => void;
   /** Exámenes del archivo que no se encontraron (para pantalla "Ver más") */
-  examenesNoEncontrados: string[] | null;
-  setExamenesNoEncontrados: (v: string[] | null) => void;
+  examenesNoEncontrados: ExamenNoEncontradoImport[] | null;
+  setExamenesNoEncontrados: (v: ExamenNoEncontradoImport[] | null) => void;
   /**
    * Tras crear un pedido como cliente, el tab «Realizar pedido» puede no recibir focus de nuevo;
    * incrementar este contador fuerza un GET en ClientePacientes.
    */
   pedidosClienteListaVersion: number;
   solicitarRefetchListaPedidosCliente: () => void;
+  /**
+   * Contador que incrementa al pulsar «Nuevo pedido» con estado limpio.
+   * `editar-pedido` escucha cambios para resetear banners/modales locales.
+   */
+  wizardPedidoResetId: number;
+  /** Limpia importación/cotización pendiente y dispara reset del wizard en `editar-pedido`. */
+  resetWizardPedidoState: () => void;
   /** Incidencias de importación / validación (resumen en banner + pantalla de detalle). */
   diagnosticosImportacion: DiagnosticoImportacion[];
   setDiagnosticosImportacion: (v: DiagnosticoImportacion[] | ((prev: DiagnosticoImportacion[]) => DiagnosticoImportacion[])) => void;
@@ -152,11 +186,15 @@ export function VentasProvider({ children }: { children: ReactNode }) {
   const [previewCotizacionItems, setPreviewCotizacionItems] = useState<
     Array<PreviewCotizacionItem> | null
   >(null);
-  const [examenesNoEncontrados, setExamenesNoEncontrados] = useState<string[] | null>(null);
+  const [previewPacientesWizard, setPreviewPacientesWizard] = useState<PacienteFacturaVista[] | null>(
+    null
+  );
+  const [examenesNoEncontrados, setExamenesNoEncontrados] = useState<ExamenNoEncontradoImport[] | null>(null);
   const [pedidosClienteListaVersion, setPedidosClienteListaVersion] = useState(0);
+  const [wizardPedidoResetId, setWizardPedidoResetId] = useState(0);
   const [diagnosticosImportacion, setDiagnosticosImportacion] = useState<DiagnosticoImportacion[]>([]);
   const [ignorarErroresImportacion, setIgnorarErroresImportacion] = useState(false);
-  const [validarReniecAlAplicarImportacion, setValidarReniecAlAplicarImportacion] = useState(true);
+  const [validarReniecAlAplicarImportacion, setValidarReniecAlAplicarImportacion] = useState(false);
   const [validarReniecImportacionBloqueado, setValidarReniecImportacionBloqueado] = useState(false);
 
   const activarBloqueoValidarReniecImportacion = useCallback(() => {
@@ -190,6 +228,19 @@ export function VentasProvider({ children }: { children: ReactNode }) {
   const solicitarRefetchListaPedidosCliente = useCallback(() => {
     setPedidosClienteListaVersion((n) => n + 1);
   }, []);
+
+  const resetWizardPedidoState = useCallback(() => {
+    setDatosImportadosPendientes(null);
+    setResultadoImportacionPendiente(null);
+    setIncluirCotizacionDelArchivo(false);
+    setPreviewCotizacionItems(null);
+    setPreviewPacientesWizard(null);
+    setExamenesNoEncontrados(null);
+    setDiagnosticosImportacion([]);
+    setIgnorarErroresImportacion(false);
+    reiniciarReniecImportacionParaNuevoArchivo();
+    setWizardPedidoResetId((n) => n + 1);
+  }, [reiniciarReniecImportacionParaNuevoArchivo]);
 
   const mostrarNotificacionAprobacion = useCallback((pedidoNumero: string) => {
     setNotificacionCotizacionAprobada({ pedidoNumero });
@@ -244,10 +295,14 @@ export function VentasProvider({ children }: { children: ReactNode }) {
       setIncluirCotizacionDelArchivo,
       previewCotizacionItems,
       setPreviewCotizacionItems,
+      previewPacientesWizard,
+      setPreviewPacientesWizard,
       examenesNoEncontrados,
       setExamenesNoEncontrados,
       pedidosClienteListaVersion,
       solicitarRefetchListaPedidosCliente,
+      wizardPedidoResetId,
+      resetWizardPedidoState,
       diagnosticosImportacion,
       setDiagnosticosImportacion,
       agregarDiagnosticosImportacion,
@@ -285,8 +340,11 @@ export function VentasProvider({ children }: { children: ReactNode }) {
       resultadoImportacionPendiente,
       incluirCotizacionDelArchivo,
       previewCotizacionItems,
+      previewPacientesWizard,
       examenesNoEncontrados,
       pedidosClienteListaVersion,
+      wizardPedidoResetId,
+      resetWizardPedidoState,
       diagnosticosImportacion,
       ignorarErroresImportacion,
       validarReniecAlAplicarImportacion,

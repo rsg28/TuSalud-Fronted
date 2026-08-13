@@ -18,19 +18,18 @@ const TIPO_EMO_PATRONES: Array<{ tipo: TipoEmo; label: string; rx: RegExp }> = [
   {
     tipo: 'PREOC',
     label: 'Pre-Ocupacional',
-    rx: /\b(pre[\s-]?ocupacional|pre[\s-]?ingreso|preingreso|ingreso|empo)\b/i,
+    rx: /\b(pre[\s-]?ocupacional(?:es)?|pre[\s-]?ingreso|preingreso|ingreso|empos?)\b/i,
   },
   {
     tipo: 'ANUAL',
     label: 'Periódico / Anual',
-    // Incluimos "cada N años" (formato compacto frecuente) y combinaciones con
-    // "ocupacional" cuando aparece junto con periodicidad implícita.
-    rx: /\b(peri[oó]dic[oa]|anual|emoa|emo[\s-]?anual|cada\s+\d+\s+a[ñn]os?)\b/i,
+    rx: /\b(peri[oó]dic[oa]s?|anual(?:es)?|emoa|emo[\s-]?anual|cada\s+\d+\s+a[ñn]os?)\b/i,
   },
   {
     tipo: 'RETIRO',
     label: 'Retiro',
-    rx: /\b(retiro|egreso|salida|emr|emrp|emo[\s-]?retiro)\b/i,
+    // EMOR es un acrónimo común en Hudbay/Anglo (EMO de Retiro).
+    rx: /\b(retiro|egreso|salida|emr|emrp|emor|emo[\s-]?retiro)\b/i,
   },
   { tipo: 'VISITA', label: 'Visita', rx: /\b(visita|evento)\b/i },
   // Reincorporación se trata como ANUAL (revaluación periódica).
@@ -75,6 +74,26 @@ export function detectarTipoEmoDesdeContextoEncimaApilado(raw: string): TipoEmoD
 export function esMarcaActiva(raw: string): boolean {
   const v = (raw || '').trim().toLowerCase();
   return v === 'x' || v === '✓' || v === '✔' || v === 'si' || v === 'sí' || v === '1';
+}
+
+/** Celda que indica inclusión del examen (no vacía y no es negación explícita). */
+export function esValorMarcaTextual(raw: string): boolean {
+  const v = String(raw ?? '').trim();
+  if (!v) return false;
+  if (esMarcaActiva(v)) return true;
+  const n = v
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (['no', 'na', 'n/a', 'n.a', '-', '—', 'ninguno', 'ninguna'].includes(n)) return false;
+  // "no aplica" / "no procede" / "no requiere" / "no corresponde" y abreviaciones.
+  if (/^no\s*(aplic|proced|requier|corresp|va|indic)/.test(n)) return false;
+  if (/^total\b/.test(n)) return false;
+  // Montos / precios (p. ej. "S/ 255.00", "S/ 130.00 AQP S / 120.00 ILO") no son marcas.
+  if (/^s\//i.test(v) && /\d/.test(v)) return false;
+  if (/^(usd|\$)\s*[\d.,]/i.test(v)) return false;
+  if (/^(s\/\.?\s*|usd\s*\$?\s*|\$\s*)?\d[\d.,]*(\s*(soles|usd))?$/i.test(v)) return false;
+  return true;
 }
 
 /**

@@ -1,0 +1,207 @@
+{
+  "generado": "2026-07-01T17:06:23.879Z",
+  "empresa_demo": {
+    "razon_social": "EMPRESA TRANSPORTES",
+    "ruc": "20123456789"
+  },
+  "categorias_tarifario": [
+    "Examen clínico ocupacional",
+    "Evaluación oftalmológica",
+    "Exámenes complementarios",
+    "Exámenes cardiológicos",
+    "Exámenes de laboratorio",
+    "Vacunas",
+    "Evaluación psicológica"
+  ],
+  "total_examenes_tarifario": 177,
+  "examenes_adicionales_demo": [
+    "Hemograma completo (incluye Hb y Ho)",
+    "Audiometría + Otoscopía",
+    "Electrocardiograma",
+    "Espirometría + cuestionario",
+    "Radiografía de tórax PA",
+    "Glucosa (basal o postprandial)",
+    "Colesterol"
+  ],
+  "perfiles_globales_demo": [
+    "ADMINISTRATIVO",
+    "CONDUCTOR",
+    "OPERATIVO",
+    "MANIPULADOR DE ALIMENTOS",
+    "PERFIL ADMINISTRATIVO",
+    "PERFIL CONDUCTOR",
+    "6.- LIMPIEZA"
+  ],
+  "perfiles_empresa_demo": [
+    "PERFIL BASICO"
+  ],
+  "perfiles_detalle": [
+    {
+      "nombre": "ADMINISTRATIVO",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Test de colores (Test de ishihara)",
+        "Test de profundidad (estereopsis/ Test de mosca/mariposa o random dot)",
+        "Odontograma",
+        "Hemoglobina",
+        "Grupo sanguíneo y factor RH",
+        "Glucosa (basal o postprandial)",
+        "Examen de orina completa",
+        "Test de Personalidad de Eysenk",
+        "Electrocardiograma"
+      ]
+    },
+    {
+      "nombre": "CONDUCTOR",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Agudeza visual (cerca y lejos) - Ev externa",
+        "Test de colores (Test de ishihara)",
+        "Test de estrés EAE",
+        "Grupo sanguíneo y factor RH",
+        "Hemograma completo (incluye Hb y Ho)",
+        "Glucosa (basal o postprandial)",
+        "Perfil lipídico completo (C-T-HLD-VLDL-LDL)",
+        "Examen de orina completa",
+        "Cocaína",
+        "Electrocardiograma",
+        "Prueba de esfuerzo"
+      ]
+    },
+    {
+      "nombre": "OPERATIVO",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Agudeza visual (cerca y lejos) - Ev externa",
+        "Audiometría + Otoscopía",
+        "Radiografía de tórax + OIT",
+        "Electrocardiograma",
+        "Grupo sanguíneo y factor RH",
+        "Hemograma completo (incluye Hb y Ho)",
+        "Glucosa (basal o postprandial)",
+        "Examen de orina completa",
+        "Perfil lipídico completo (C-T-HLD-VLDL-LDL)",
+        "Espirometría + cuestionario"
+      ]
+    },
+    {
+      "nombre": "MANIPULADOR DE ALIMENTOS",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Aglutinaciones febriles (Tífico y paratífico /salmonelosis)",
+        "Bk en esputo",
+        "Ex. De heces (parasitológico X1 muestra)",
+        "Hepatitis A"
+      ]
+    },
+    {
+      "nombre": "PERFIL ADMINISTRATIVO",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Test de colores (Test de ishihara)",
+        "Test de profundidad (estereopsis/ Test de mosca/mariposa o random dot)",
+        "Agudeza visual (cerca y lejos) - Ev externa",
+        "Hemograma completo (incluye Hb y Ho)",
+        "Grupo sanguíneo y factor RH",
+        "Colesterol",
+        "Glucosa (basal o postprandial)",
+        "Examen de orina completa",
+        "Test de Personalidad de Eysenk",
+        "Electrocardiograma"
+      ]
+    },
+    {
+      "nombre": "PERFIL CONDUCTOR",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Ev. Musculo esquelética / osteomuscular",
+        "Ev. Médica para trabajos en altura > 1.8m",
+        "Hemograma completo (incluye Hb y Ho)",
+        "Glucosa (basal o postprandial)",
+        "Colesterol",
+        "Colesterol HDL",
+        "Colesterol VLDL",
+        "Triglicéridos",
+        "Grupo sanguíneo y factor RH",
+        "Examen de orina completa",
+        "Radiografía de tórax + OIT"
+      ]
+    },
+    {
+      "nombre": "6.- LIMPIEZA",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Ev. Musculo esquelética / osteomuscular",
+        "Agudeza visual (cerca y lejos) - Ev externa",
+        "Ev. Psicológica (RM. 312-2011-MINSA) - (Personalidad, inteligencia, emociones)",
+        "Grupo sanguíneo y factor RH",
+        "Hemograma completo (incluye Hb y Ho)",
+        "Glucosa (basal o postprandial)",
+        "Examen de orina completa",
+        "Electrocardiograma",
+        "Radiografía de tórax PA",
+        "Audiometría + Otoscopía"
+      ]
+    },
+    {
+      "nombre": "PERFIL BASICO",
+      "tipos_emo": [
+        "PREOC",
+        "ANUAL",
+        "RETIRO"
+      ],
+      "examenes_tarifario_muestra": [
+        "Fiche médico ocupacional: Anexo 02 RM 312-2011-MINSA + Historia de antecedentes ocupacional / antecedentes patológicos + Triaje + Antropometría + Ev clínica",
+        "Ev. Musculo esquelética / osteomuscular",
+        "Agudeza visual (cerca y lejos) - Ev externa",
+        "Test de colores (Test de ishihara)",
+        "Audiometría + Otoscopía",
+        "Grupo sanguíneo y factor RH",
+        "Glucosa (basal o postprandial)",
+        "Hemograma completo (incluye Hb y Ho)",
+        "Perfil lipídico completo (C-T-HLD-VLDL-LDL)",
+        "Examen de orina completa"
+      ]
+    }
+  ],
+  "tipos_emo": [
+    "PREOC",
+    "ANUAL",
+    "RETIRO",
+    "VISITA"
+  ]
+}

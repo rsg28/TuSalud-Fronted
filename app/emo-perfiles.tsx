@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import {
   Alert,
   ActivityIndicator,
@@ -22,11 +22,140 @@ import { useIsDesktop } from '@/hooks/use-is-web';
 import { useEmoPerfiles, type EmoPerfilConExamenes, type EmoTipo } from '@/hooks/useEmoPerfiles';
 import { useProtocoloImporter } from '@/hooks/useProtocoloImporter';
 import { EmoVisibilidadModal } from '@/components/emo/EmoVisibilidadModal';
+import { getMem, hydrateFromDisk, setEntry, isFresh, invalidate, invalidateByPrefix } from '@/lib/dataCache';
+
+/** Clave de caché de la lista completa de perfiles EMO (sin filtro). */
+const CACHE_KEY_PERFILES = 'emo:perfiles:all';
+const FRESHNESS_MS = 60_000;
 
 const TIPOS_EMO: EmoTipo[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA'];
 
+/** Pestañas de tipo en listado (incluye perfiles sin tipo EMO estándar). */
+type TipoEmoFiltro = EmoTipo | 'OTROS';
+
+const TIPOS_EMO_FILTRO: TipoEmoFiltro[] = ['PREOC', 'ANUAL', 'RETIRO', 'VISITA', 'OTROS'];
+
+function tipoEmoParaCrearPerfil(tipo: TipoEmoFiltro): EmoTipo {
+  return tipo === 'OTROS' ? 'PREOC' : tipo;
+}
+
+type VisibilidadFiltro = 'TODOS' | 'GLOBAL' | 'PRIVADO';
+
+const VISIBILIDAD_FILTROS: { id: VisibilidadFiltro; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { id: 'TODOS', label: 'Todos', icon: 'layers-outline' },
+  { id: 'GLOBAL', label: 'Globales', icon: 'earth-outline' },
+  { id: 'PRIVADO', label: 'Privados', icon: 'lock-closed-outline' },
+];
+
 function normalizeInput(s: string) {
   return (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isPerfilNoEncontradoError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const m = err.message.toLowerCase();
+  return m.includes('no encontrado') || m.includes('not found') || m.includes('error 404');
+}
+
+/** Sufijo numérico de colisión al persistir: «… (OTROS) (2)». */
+const SUFIJO_NUMERICO_COLISION_RE = /\s*\(\d+\)\s*$/;
+
+/** Tipo EMO estándar al final del nombre (puede ir antes de «(2)»). */
+const SUFIJO_TIPO_EMO_STD_RE = /\((PREOC|ANUAL|RETIRO|VISITA)\)\s*$/i;
+
+/** `true` si el nombre trae explícitamente el marcador `(OTROS)` (en cualquier posición). */
+function nombreEsOtrosExplicito(nombre: string): boolean {
+  return /\(OTROS\)/i.test(String(nombre || ''));
+}
+
+/** Quita sufijos de persistencia (tipo, OTROS, colisión numérica). */
+function nombreSinSufijosPersistencia(nombre: string): string {
+  let s = String(nombre || '').trim();
+  s = s.replace(SUFIJO_NUMERICO_COLISION_RE, '').trim();
+  s = s.replace(/\s*\(OTROS\)\s*/i, ' ').trim();
+  s = s.replace(SUFIJO_TIPO_EMO_STD_RE, '').trim();
+  return s;
+}
+
+/** Tipo EMO codificado en el nombre del perfil (flujo importación). */
+function tipoDesdeNombrePerfil(nombre: string): EmoTipo | null {
+  if (nombreEsOtrosExplicito(nombre)) return null;
+  const raw = String(nombre || '').trim().replace(SUFIJO_NUMERICO_COLISION_RE, '');
+  const m = raw.match(SUFIJO_TIPO_EMO_STD_RE);
+  if (!m) return null;
+  const t = m[1].toUpperCase() as EmoTipo;
+  return (TIPOS_EMO as readonly string[]).includes(t) ? t : null;
+}
+
+/** Nombre base sin sufijos de tipo/colisión, para mostrar en UI. */
+function nombreBasePerfil(nombre: string): string {
+  return nombreSinSufijosPersistencia(nombre);
+}
+
+/**
+ * Tipo “dueño” del perfil: primero el sufijo del nombre; si no hay, el tipo con
+ * más exámenes guardados (perfiles legacy).
+ */
+function tipoPrincipalPerfil(p: EmoPerfilConExamenes): EmoTipo | null {
+  // Si el nombre dice `(OTROS)` no inferimos tipo desde los exámenes guardados:
+  // la BD solo acepta PREOC/ANUAL/RETIRO/VISITA, así que los exámenes de un perfil
+  // "Otros" se guardan bajo un tipo de respaldo y eso NO los hace de ese tipo.
+  if (nombreEsOtrosExplicito(p.nombre)) return null;
+  const desdeNombre = tipoDesdeNombrePerfil(p.nombre);
+  if (desdeNombre) return desdeNombre;
+  let mejor: EmoTipo | null = null;
+  let max = 0;
+  for (const t of TIPOS_EMO) {
+    const n = p.examenes_por_tipo?.[t]?.length ?? 0;
+    if (n > max) {
+      max = n;
+      mejor = t;
+    }
+  }
+  return max > 0 ? mejor : null;
+}
+
+/** Perfil sin tipo EMO estándar reconocible (legacy, importación con `(OTROS)` o sin datos). */
+function perfilEsOtros(p: EmoPerfilConExamenes): boolean {
+  if (nombreEsOtrosExplicito(p.nombre)) return true;
+  if (tipoDesdeNombrePerfil(p.nombre)) return false;
+  if (tipoPrincipalPerfil(p)) return false;
+  return true;
+}
+
+/** Solo listar perfiles que corresponden a la pestaña de tipo EMO activa. */
+function perfilPerteneceATipo(p: EmoPerfilConExamenes, tipo: TipoEmoFiltro): boolean {
+  // Perfiles importados como «(OTROS)» viven solo en esa pestaña aunque los
+  // exámenes se guarden bajo PREOC en BD (limitación del modelo).
+  if (nombreEsOtrosExplicito(p.nombre)) return tipo === 'OTROS';
+  if (tipo === 'OTROS') return perfilEsOtros(p);
+  const tNombre = tipoDesdeNombrePerfil(p.nombre);
+  if (tNombre) return tNombre === tipo;
+  return (p.examenes_por_tipo?.[tipo]?.length ?? 0) > 0;
+}
+
+/** Exámenes a mostrar según pestaña; en Otros agrega todos los tipos si no hay uno claro. */
+function examenesParaFiltro(
+  p: EmoPerfilConExamenes,
+  tipoFiltro: TipoEmoFiltro,
+  tipoPerfil: EmoTipo | null
+): Array<{ examen_id: number; nombre_examen: string }> {
+  if (tipoFiltro !== 'OTROS') {
+    return p.examenes_por_tipo?.[tipoFiltro] ?? [];
+  }
+  if (tipoPerfil) {
+    return p.examenes_por_tipo?.[tipoPerfil] ?? [];
+  }
+  const vistos = new Set<number>();
+  const acum: Array<{ examen_id: number; nombre_examen: string }> = [];
+  for (const t of TIPOS_EMO) {
+    for (const ex of p.examenes_por_tipo?.[t] ?? []) {
+      if (vistos.has(ex.examen_id)) continue;
+      vistos.add(ex.examen_id);
+      acum.push(ex);
+    }
+  }
+  return acum;
 }
 
 export default function EmoPerfilesScreen() {
@@ -39,13 +168,40 @@ export default function EmoPerfilesScreen() {
   const { listarPerfilesFiltrados, crearPerfil, eliminarPerfil } = useEmoPerfiles();
 
   const [loading, setLoading] = useState(false);
+  /** Refresco silencioso: cuando ya hay datos visibles pero estamos revalidando. */
+  const [refreshing, setRefreshing] = useState(false);
   const [perfiles, setPerfiles] = useState<EmoPerfilConExamenes[]>([]);
 
-  const [tipoFiltro, setTipoFiltro] = useState<EmoTipo>('PREOC');
+  const [tipoFiltro, setTipoFiltro] = useState<TipoEmoFiltro>('PREOC');
+  /**
+   * `pendingTipo` permite separar el chip visualmente activo (feedback
+   * inmediato al tap) del filtro real aplicado al listado (re-render pesado).
+   * Así el usuario ve que el chip cambió al instante mientras la lista se
+   * actualiza en el siguiente frame.
+   */
+  const [pendingTipo, setPendingTipo] = useState<TipoEmoFiltro | null>(null);
+  const [cambiandoTipo, setCambiandoTipo] = useState(false);
 
-  // Search: NO consulta mientras escribes, solo al click en el icono.
+  /**
+   * Búsqueda: ahora client-side. Filtra contra:
+   *   - Nombre del perfil
+   *   - Nombre de cualquier empresa asignada al perfil
+   *   - Nombre de cualquier grupo empresarial asignado al perfil
+   * Como filtramos en memoria, podemos hacerlo en cada tecla sin pegarle al
+   * backend, así la UX se siente instantánea (algo que el usuario pidió).
+   */
   const [searchInput, setSearchInput] = useState('');
-  const [searchActive, setSearchActive] = useState('');
+  /** Filtro por visibilidad del perfil (global / privado). */
+  const [visibilidadFiltro, setVisibilidadFiltro] = useState<VisibilidadFiltro>('TODOS');
+
+  /**
+   * Paginación cliente: renderizamos solo los primeros N perfiles para que
+   * la lista no se cuelgue cuando hay 50+ tarjetas (cada una con sus chips
+   * de exámenes). El usuario va abriendo más con el botón "Cargar más".
+   */
+  const PAGE_SIZE = 10;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const [tipoDropdownOpen, setTipoDropdownOpen] = useState(false);
   const [filterBtnLayout, setFilterBtnLayout] = useState<null | { x: number; y: number; width: number; height: number }>(null);
@@ -57,7 +213,6 @@ export default function EmoPerfilesScreen() {
   const [loadingCreate, setLoadingCreate] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<null | { id: number; nombre: string }>(null);
-  const [loadingDelete, setLoadingDelete] = useState(false);
   const [visibilidadTarget, setVisibilidadTarget] = useState<null | {
     perfilId: number;
     nombre: string;
@@ -65,55 +220,119 @@ export default function EmoPerfilesScreen() {
     empresas: { empresa_id: number; nombre: string; ruc?: string | null }[];
     grupos: { grupo_id: number; nombre: string; empresas_count?: number }[];
   }>(null);
-  const { cargando: cargandoArchivo, elegirYParsear } = useProtocoloImporter();
+  const { cargando: cargandoArchivo, progresoSubida, elegirYParsear } = useProtocoloImporter();
 
   /**
    * Lista de perfiles. Marcamos el primer fetch con `mountedFirstFetchRef`
    * para evitar volver a pedir todo al re-enfocar la pantalla cuando aún
    * tenemos datos recientes (esto era una de las causas del back lento:
    * al volver desde "Revisar archivo" se relanzaba el fetch en cascada).
+   *
+   * Estrategia: stale-while-revalidate. Mostramos los datos cacheados
+   * (memoria → disco) y refrescamos en segundo plano si están viejos.
    */
   const mountedFirstFetchRef = useRef(false);
+  /**
+   * Carga la lista COMPLETA de perfiles (sin filtro `q`) una sola vez y luego
+   * la filtramos client-side por nombre / empresa / grupo. Esto evita el
+   * re-fetch en cada tecla y permite filtros multi-campo sin tocar el
+   * backend.
+   */
   const fetchPerfiles = useCallback(
-    async (opts?: { search?: string; silent?: boolean }) => {
+    async (opts?: { silent?: boolean; force?: boolean }) => {
       const silent = Boolean(opts?.silent);
-      if (!silent) setLoading(true);
+      const force = Boolean(opts?.force);
+      const cacheKey = CACHE_KEY_PERFILES;
+
+      let mem = getMem<EmoPerfilConExamenes[]>(cacheKey);
+      if (!mem) {
+        const disk = await hydrateFromDisk<EmoPerfilConExamenes[]>(cacheKey);
+        if (disk) mem = disk;
+      }
+      if (mem) setPerfiles(mem.data);
+
+      const fresh = mem && isFresh(mem, FRESHNESS_MS);
+      const skipBlockingFetch = !force && fresh;
+
+      const loadFromServer = async () => {
+        try {
+          const list = await listarPerfilesFiltrados({ q: '', silent: true });
+          setPerfiles(list);
+          setEntry(cacheKey, list);
+        } catch {
+          /* Mantener datos en pantalla si falla la red */
+        }
+      };
+
+      if (skipBlockingFetch) {
+        if (!silent) setRefreshing(true);
+        await loadFromServer();
+        if (!silent) setRefreshing(false);
+        return;
+      }
+
+      if (mem) {
+        if (!silent) setRefreshing(true);
+      } else {
+        if (!silent) setLoading(true);
+      }
       try {
-        const q = typeof opts?.search === 'string' && opts.search.trim().length > 0 ? opts.search : '';
-        // Mostrar todos los perfiles creados (aunque no tengan exámenes en el tipo seleccionado).
-        const list = await listarPerfilesFiltrados({ q, silent: true });
-        setPerfiles(list);
+        await loadFromServer();
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [listarPerfilesFiltrados]
   );
 
-  // Primer fetch al montar.
   useEffect(() => {
     if (!puedeEmoPerfiles) return;
     if (mountedFirstFetchRef.current) return;
     mountedFirstFetchRef.current = true;
-    fetchPerfiles({ search: searchActive });
+    fetchPerfiles();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [puedeEmoPerfiles]);
 
-  /**
-   * Refresca en segundo plano cuando vuelves a la pantalla (p. ej. después de
-   * crear perfiles desde el flujo "Asignar perfiles EMO"). Sin spinner para
-   * que el back se sienta instantáneo.
-   */
   useFocusEffect(
     useCallback(() => {
       if (!puedeEmoPerfiles) return;
       if (!mountedFirstFetchRef.current) return;
       const task = InteractionManager.runAfterInteractions(() => {
-        void fetchPerfiles({ search: searchActive, silent: true }).catch(() => {});
+        void fetchPerfiles({ silent: true }).catch(() => {});
       });
       return () => task.cancel?.();
-    }, [puedeEmoPerfiles, searchActive, fetchPerfiles])
+    }, [puedeEmoPerfiles, fetchPerfiles])
   );
+
+  /**
+   * Cambio de tipo EMO con doble setState para que el chip se actualice
+   * inmediatamente (feedback visual) y el re-render pesado del listado se
+   * haga en el siguiente frame. Mientras tanto un mini-spinner indica al
+   * usuario que algo está pasando.
+   */
+  const handleChangeTipoFluido = useCallback((t: TipoEmoFiltro) => {
+    setPendingTipo(t);
+    setCambiandoTipo(true);
+    setTipoDropdownOpen(false);
+    // Diferir el setTipoFiltro pesado al siguiente paint.
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        setTipoFiltro(t);
+        setPendingTipo(null);
+        // Pequeño grace para que el indicador no parpadee si el render es muy rápido.
+        setTimeout(() => setCambiandoTipo(false), 30);
+      });
+    } else {
+      setTimeout(() => {
+        setTipoFiltro(t);
+        setPendingTipo(null);
+        setCambiandoTipo(false);
+      }, 0);
+    }
+  }, []);
 
   const handleSubirArchivoPerfil = useCallback(async () => {
     const preview = await elegirYParsear({
@@ -125,41 +344,19 @@ export default function EmoPerfilesScreen() {
     }
   }, [elegirYParsear, setEmoPerfilArchivoPreview]);
 
-  /** Back optimizado: navega de inmediato y deja cualquier limpieza para después. */
+  /** Back fijo: siempre vuelve al perfil del vendedor. */
   const handleBack = useCallback(() => {
-    router.back();
+    router.replace('/(tabs)/perfil');
   }, []);
 
-  if (!puedeEmoPerfiles) {
-    return (
-      <TuSaludScreenShell title="Perfiles EMO" onBack={handleBack} maxContentWidth={900}>
-        <View style={[styles.card, { borderColor: '#e5e7eb' }]}>
-          <ThemedText style={styles.cardTitle}>Acceso restringido</ThemedText>
-          <ThemedText style={{ opacity: 0.8, marginTop: 6 }}>
-            Solo personal interno (manager o vendedor) puede administrar perfiles EMO.
-          </ThemedText>
-        </View>
-      </TuSaludScreenShell>
-    );
-  }
-
-  const handleSearch = async () => {
-    const active = normalizeInput(searchInput);
-    setSearchActive(active);
-    setTipoDropdownOpen(false);
-    await fetchPerfiles({ search: active });
-  };
-
-  const limpiarBusquedaYRecargar = async () => {
+  const limpiarBusquedaYRecargar = () => {
     setSearchInput('');
-    setSearchActive('');
+    setVisibilidadFiltro('TODOS');
     setTipoDropdownOpen(false);
-    await fetchPerfiles({ search: '' });
   };
 
-  const handleChangeTipo = (t: EmoTipo) => {
-    setTipoFiltro(t);
-    setTipoDropdownOpen(false);
+  const handleChangeTipo = (t: TipoEmoFiltro) => {
+    handleChangeTipoFluido(t);
   };
 
   const actualizarPosicionFiltroDropdown = () => {
@@ -180,19 +377,49 @@ export default function EmoPerfilesScreen() {
     setDeleteTarget({ id: perfilId, nombre });
   };
 
-  const confirmarEliminar = async () => {
+  const confirmarEliminar = useCallback(async () => {
     if (!deleteTarget) return;
-    setLoadingDelete(true);
-    try {
-      await eliminarPerfil(deleteTarget.id);
+    const targetId = Number(deleteTarget.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      Alert.alert('Error', 'No se pudo identificar el perfil a eliminar.');
       setDeleteTarget(null);
-      await fetchPerfiles({ search: searchActive });
-    } catch (err: any) {
-      Alert.alert('Error', err?.message ?? 'No se pudo eliminar el perfil.');
-    } finally {
-      setLoadingDelete(false);
+      return;
     }
-  };
+
+    let removedSnapshot: EmoPerfilConExamenes | undefined;
+
+    setPerfiles((prev) => {
+      removedSnapshot = prev.find((p) => p.id === targetId);
+      const next = prev.filter((p) => p.id !== targetId);
+      if (next.length !== prev.length) {
+        setEntry(CACHE_KEY_PERFILES, next);
+      }
+      return next;
+    });
+    setDeleteTarget(null);
+
+    try {
+      await eliminarPerfil(targetId);
+    } catch (err: unknown) {
+      if (!isPerfilNoEncontradoError(err)) {
+        if (removedSnapshot) {
+          setPerfiles((prev) => {
+            if (prev.some((p) => p.id === targetId)) return prev;
+            const next = [...prev, removedSnapshot!].sort((a, b) => a.id - b.id);
+            setEntry(CACHE_KEY_PERFILES, next);
+            return next;
+          });
+        }
+        const msg = err instanceof Error ? err.message : 'No se pudo eliminar el perfil.';
+        Alert.alert('Error', msg);
+        return;
+      }
+    }
+
+    invalidate(CACHE_KEY_PERFILES);
+    invalidateByPrefix('emo:perfiles:');
+    void fetchPerfiles({ silent: true, force: true });
+  }, [deleteTarget, eliminarPerfil, fetchPerfiles]);
 
   const handleCrear = async () => {
     const nombre = nombreNuevo.trim();
@@ -211,13 +438,19 @@ export default function EmoPerfilesScreen() {
     try {
       const perfil = await crearPerfil(nombre);
       setNombreNuevo('');
-      setTipoNuevo(tipoFiltro);
+      setTipoNuevo(tipoEmoParaCrearPerfil(tipoFiltro));
       setCreateModalOpen(false);
-      // Refrescar en background; no bloquear navegación por posibles errores/filtros.
-      void fetchPerfiles({ search: searchActive }).catch(() => {});
+      // Invalida caché y refresca en background (no bloquea la navegación).
+      invalidateByPrefix('emo:perfiles:');
+      void fetchPerfiles({ force: true, silent: true }).catch(() => {});
       router.push({
         pathname: '/emo-perfiles/[perfilId]',
-        params: { perfilId: String(perfil.id), tipo: tipoNuevo },
+        params: {
+          perfilId: String(perfil.id),
+          tipo: tipoNuevo,
+          nombre: perfil.nombre,
+          flash: 'creado',
+        },
       });
     } catch (err: any) {
       const msg = String(err?.message ?? '');
@@ -233,33 +466,47 @@ export default function EmoPerfilesScreen() {
 
   const addButton = (
     <TouchableOpacity
-      style={[styles.primaryBtn, { backgroundColor: primaryColor }]}
+      style={[
+        styles.primaryBtn,
+        { backgroundColor: primaryColor },
+        !isDesktop && styles.headerBtnCompact,
+      ]}
       onPress={() => {
-        setTipoNuevo(tipoFiltro);
+        setTipoNuevo(tipoEmoParaCrearPerfil(tipoFiltro));
         setCreateError(null);
         setNombreNuevo('');
         setCreateModalOpen(true);
       }}
       activeOpacity={0.85}
+      accessibilityLabel="Añadir perfil"
     >
       <Ionicons name="add" size={18} color="#fff" />
-      <ThemedText style={styles.primaryBtnText}>Añadir</ThemedText>
+      {isDesktop ? (
+        <ThemedText style={styles.primaryBtnText}>Añadir</ThemedText>
+      ) : null}
     </TouchableOpacity>
   );
 
   const uploadButton = (
     <TouchableOpacity
-      style={[styles.secondaryHeaderBtn, { borderColor: primaryColor + '40' }]}
+      style={[
+        styles.secondaryHeaderBtn,
+        { borderColor: primaryColor + '40' },
+        !isDesktop && styles.headerBtnCompact,
+      ]}
       onPress={handleSubirArchivoPerfil}
       disabled={cargandoArchivo}
       activeOpacity={0.85}
+      accessibilityLabel="Subir archivo de perfil"
     >
       {cargandoArchivo ? (
         <ActivityIndicator size="small" color={primaryColor} />
       ) : (
         <Ionicons name="cloud-upload-outline" size={18} color={primaryColor} />
       )}
-      <ThemedText style={[styles.secondaryHeaderBtnText, { color: primaryColor }]}>Archivo</ThemedText>
+      {isDesktop ? (
+        <ThemedText style={[styles.secondaryHeaderBtnText, { color: primaryColor }]}>Archivo</ThemedText>
+      ) : null}
     </TouchableOpacity>
   );
 
@@ -270,14 +517,122 @@ export default function EmoPerfilesScreen() {
     </View>
   );
 
-  /** Métricas agregadas para el resumen superior. */
-  const totalPerfiles = perfiles.length;
-  const globalesCount = perfiles.filter((p) => (p.visibilidad ?? 'GLOBAL') === 'GLOBAL').length;
+  const perfilesDelTipo = useMemo(
+    () => perfiles.filter((p) => perfilPerteneceATipo(p, tipoFiltro)),
+    [perfiles, tipoFiltro]
+  );
+
+  /** Métricas agregadas para el resumen superior (solo perfiles de la pestaña activa). */
+  const totalPerfiles = perfilesDelTipo.length;
+  const globalesCount = perfilesDelTipo.filter((p) => (p.visibilidad ?? 'GLOBAL') === 'GLOBAL').length;
   const privadosCount = totalPerfiles - globalesCount;
-  const examenesEnTipo = perfiles.reduce(
-    (sum, p) => sum + ((p.examenes_por_tipo?.[tipoFiltro]?.length) ?? 0),
+  const examenesEnTipo = perfilesDelTipo.reduce(
+    (sum, p) => sum + examenesParaFiltro(p, tipoFiltro, tipoPrincipalPerfil(p)).length,
     0
   );
+
+  /**
+   * Lista de perfiles ordenada para la UI:
+   *   1) Globales primero, privados después.
+   *   2) Dentro de cada grupo, alfabético en español (insensible a acentos).
+   * Esto evita que dependamos del orden con el que el backend los devuelva.
+   */
+  const collatorEs = useMemo(
+    () => new Intl.Collator('es', { sensitivity: 'base', numeric: true }),
+    []
+  );
+
+  /**
+   * `searchActive` se deriva del input en cada render (sin debounce). El filtro
+   * se aplica en memoria sobre los `perfiles` ya cargados; con cientos de
+   * perfiles esto es instantáneo y permite multi-criterio (perfil / empresa /
+   * grupo) sin pegarle al backend.
+   */
+  const searchActive = useMemo(() => normalizeInput(searchInput), [searchInput]);
+
+  const perfilesOrdenados = useMemo(() => {
+    const cmp = collatorEs.compare;
+    const q = searchActive;
+    let filtered = perfiles.filter((p) => perfilPerteneceATipo(p, tipoFiltro));
+    if (q) {
+      filtered = filtered.filter((p) => {
+        const nombreMostrar = nombreBasePerfil(p.nombre);
+        if (normalizeInput(nombreMostrar).includes(q) || normalizeInput(p.nombre).includes(q)) {
+          return true;
+        }
+        const empresas = p.empresas ?? [];
+        for (const e of empresas) {
+          if (normalizeInput(e.nombre || '').includes(q)) return true;
+        }
+        const grupos = p.grupos ?? [];
+        for (const g of grupos) {
+          if (normalizeInput(g.nombre || '').includes(q)) return true;
+        }
+        return false;
+      });
+    }
+    if (visibilidadFiltro === 'GLOBAL') {
+      filtered = filtered.filter((p) => (p.visibilidad ?? 'GLOBAL') === 'GLOBAL');
+    } else if (visibilidadFiltro === 'PRIVADO') {
+      filtered = filtered.filter((p) => (p.visibilidad ?? 'GLOBAL') === 'PRIVADO');
+    }
+    return [...filtered].sort((a, b) => {
+      const aGlobal = (a.visibilidad ?? 'GLOBAL') === 'GLOBAL' ? 0 : 1;
+      const bGlobal = (b.visibilidad ?? 'GLOBAL') === 'GLOBAL' ? 0 : 1;
+      if (aGlobal !== bGlobal) return aGlobal - bGlobal;
+      return cmp(a.nombre, b.nombre);
+    });
+  }, [perfiles, collatorEs, searchActive, visibilidadFiltro, tipoFiltro]);
+
+  const filtrosActivos =
+    searchActive.length > 0 || visibilidadFiltro !== 'TODOS';
+
+  /**
+   * Volvemos al tope al cambiar de búsqueda o de tipo EMO. Si el usuario ya
+   * había hecho "Cargar más" 3 veces y ahora cambia de PREOC a ANUAL, no
+   * tiene sentido seguir mostrando 30 perfiles del filtro nuevo de una.
+   */
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [searchActive, tipoFiltro, visibilidadFiltro]);
+
+  /** Rebanada visible para el render. */
+  const perfilesVisibles = useMemo(
+    () => perfilesOrdenados.slice(0, visibleCount),
+    [perfilesOrdenados, visibleCount]
+  );
+  const restantesPaginacion = Math.max(0, perfilesOrdenados.length - visibleCount);
+
+  const handleCargarMas = useCallback(() => {
+    setLoadingMore(true);
+    // Diferimos el incremento al siguiente frame para que el spinner se vea
+    // mientras React procesa el render de las nuevas tarjetas (cada una con
+    // sus chips). Sin esto, el render bloquea el thread y el botón se siente
+    // pegado.
+    const aplicar = () => {
+      setVisibleCount((v) => v + PAGE_SIZE);
+      // Pequeño grace para que el indicador no parpadee.
+      setTimeout(() => setLoadingMore(false), 60);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(aplicar);
+    } else {
+      setTimeout(aplicar, 0);
+    }
+  }, []);
+
+  if (!puedeEmoPerfiles) {
+    return (
+      <TuSaludScreenShell title="Perfiles EMO" onBack={handleBack} maxContentWidth={900}>
+        <View style={[styles.card, { borderColor: '#e5e7eb' }]}>
+          <ThemedText style={styles.cardTitle}>Acceso restringido</ThemedText>
+          <ThemedText style={{ opacity: 0.8, marginTop: 6 }}>
+            Solo personal interno (manager o vendedor) puede administrar perfiles EMO.
+          </ThemedText>
+        </View>
+      </TuSaludScreenShell>
+    );
+  }
 
   return (
     <>
@@ -289,6 +644,70 @@ export default function EmoPerfilesScreen() {
         contentContainerStyle={styles.shellContent}
         showsVerticalScrollIndicator={false}
       >
+          {cargandoArchivo && progresoSubida ? (
+            <View
+              style={[
+                styles.uploadProgressBanner,
+                progresoSubida.warning || progresoSubida.retrying
+                  ? { borderColor: '#d9770655', backgroundColor: '#fffbeb' }
+                  : { borderColor: primaryColor + '35', backgroundColor: primaryColor + '10' },
+              ]}
+            >
+              <ActivityIndicator
+                size="small"
+                color={progresoSubida.warning || progresoSubida.retrying ? '#d97706' : primaryColor}
+              />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <ThemedText
+                  style={[
+                    styles.uploadProgressText,
+                    {
+                      color:
+                        progresoSubida.warning || progresoSubida.retrying
+                          ? '#b45309'
+                          : primaryColor,
+                    },
+                  ]}
+                >
+                  {progresoSubida.message ?? 'Subiendo archivo…'}
+                </ThemedText>
+                {progresoSubida.warning ? (
+                  <ThemedText style={styles.uploadProgressWarn}>
+                    {progresoSubida.warning}
+                  </ThemedText>
+                ) : null}
+                {progresoSubida.phase === 'uploading' &&
+                progresoSubida.fraction != null &&
+                progresoSubida.totalChunks ? (
+                  <View
+                    style={[
+                      styles.uploadProgressTrack,
+                      {
+                        backgroundColor:
+                          progresoSubida.warning || progresoSubida.retrying
+                            ? '#d9770622'
+                            : primaryColor + '18',
+                      },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.uploadProgressFill,
+                        {
+                          backgroundColor:
+                            progresoSubida.warning || progresoSubida.retrying
+                              ? '#d97706'
+                              : primaryColor,
+                          width: `${Math.round(progresoSubida.fraction * 100)}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
           {/* Tiles de resumen */}
           {!loading && perfiles.length > 0 ? (
             <View style={styles.statsRow}>
@@ -306,47 +725,63 @@ export default function EmoPerfilesScreen() {
                 <ThemedText style={[styles.statValue, { color: primaryColor }]}>{globalesCount}</ThemedText>
                 <ThemedText style={styles.statLabel}>Globales</ThemedText>
               </View>
-              <View style={[styles.statTile, { borderColor: '#7c3aed30' }]}>
+              <TouchableOpacity
+                style={[styles.statTile, { borderColor: '#7c3aed30' }]}
+                onPress={() => setVisibilidadFiltro((v) => (v === 'PRIVADO' ? 'TODOS' : 'PRIVADO'))}
+                activeOpacity={0.85}
+              >
                 <View style={[styles.statIconWrap, { backgroundColor: '#7c3aed18' }]}>
                   <Ionicons name="lock-closed-outline" size={16} color="#7c3aed" />
                 </View>
                 <ThemedText style={[styles.statValue, { color: '#7c3aed' }]}>{privadosCount}</ThemedText>
-                <ThemedText style={styles.statLabel}>Privados</ThemedText>
-              </View>
+                <ThemedText style={styles.statLabel}>
+                  {visibilidadFiltro === 'PRIVADO' ? 'Privados ✓' : 'Privados'}
+                </ThemedText>
+              </TouchableOpacity>
               <View style={[styles.statTile, { borderColor: primaryColor + '25' }]}>
                 <View style={[styles.statIconWrap, { backgroundColor: primaryColor + '18' }]}>
                   <Ionicons name="flask-outline" size={16} color={primaryColor} />
                 </View>
                 <ThemedText style={styles.statValue}>{examenesEnTipo}</ThemedText>
-                <ThemedText style={styles.statLabel}>Exámenes {tipoFiltro}</ThemedText>
+                <ThemedText style={styles.statLabel}>
+                  Exámenes {tipoFiltro === 'OTROS' ? 'otros' : tipoFiltro}
+                </ThemedText>
               </View>
             </View>
           ) : null}
 
-          {/* Tipo EMO en chips horizontales (en lugar del dropdown que estaba) */}
+          {/*
+            Tipo EMO en chips horizontales. El chip refleja `pendingTipo`
+            (estado optimista) para responder inmediatamente al tap mientras
+            se aplica el re-render real con `tipoFiltro`. El feedback de
+            carga va en cada tarjeta de perfil, no acá.
+          */}
           <View style={styles.tipoChipsRow}>
-            {TIPOS_EMO.map((t) => {
-              const active = tipoFiltro === t;
+            {TIPOS_EMO_FILTRO.map((t) => {
+              const tipoVisual = pendingTipo ?? tipoFiltro;
+              const active = tipoVisual === t;
+              const chipColor = t === 'OTROS' ? '#64748b' : primaryColor;
+              const chipLabel = t === 'OTROS' ? 'Otros' : t;
               return (
                 <TouchableOpacity
                   key={t}
                   style={[
                     styles.tipoEmoChip,
                     {
-                      borderColor: active ? primaryColor : primaryColor + '30',
-                      backgroundColor: active ? primaryColor : 'transparent',
+                      borderColor: active ? chipColor : chipColor + '30',
+                      backgroundColor: active ? chipColor : 'transparent',
                     },
                   ]}
-                  onPress={() => setTipoFiltro(t)}
+                  onPress={() => handleChangeTipoFluido(t)}
                   activeOpacity={0.85}
                 >
                   <ThemedText
                     style={[
                       styles.tipoEmoChipText,
-                      { color: active ? '#fff' : primaryColor },
+                      { color: active ? '#fff' : chipColor },
                     ]}
                   >
-                    {t}
+                    {chipLabel}
                   </ThemedText>
                 </TouchableOpacity>
               );
@@ -360,7 +795,7 @@ export default function EmoPerfilesScreen() {
               <View style={[styles.searchInputWrap, { borderColor: primaryColor + '30' }]}>
                 <Ionicons name="search" size={18} color={primaryColor} style={{ marginRight: 10 }} />
                 <TextInput
-                  placeholder="Buscar por nombre de perfil"
+                  placeholder="Nombre de perfil, empresa o grupo"
                   value={searchInput}
                   onChangeText={setSearchInput}
                   style={styles.searchInput}
@@ -376,22 +811,66 @@ export default function EmoPerfilesScreen() {
               </View>
             </View>
 
-            <View style={styles.searchActionRow}>
-              <TouchableOpacity
-                style={[styles.searchGoBtn, { backgroundColor: primaryColor }]}
-                onPress={handleSearch}
-                disabled={loading}
-                activeOpacity={0.85}
-              >
-                <Ionicons name="search" size={18} color="#fff" />
-                <ThemedText style={styles.searchGoBtnText}>Buscar</ThemedText>
-              </TouchableOpacity>
+            <View style={styles.visibilidadChipsRow}>
+              {VISIBILIDAD_FILTROS.map((opt) => {
+                const active = visibilidadFiltro === opt.id;
+                const chipColor = opt.id === 'PRIVADO' ? '#7c3aed' : primaryColor;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    style={[
+                      styles.visibilidadChip,
+                      {
+                        borderColor: active ? chipColor : chipColor + '35',
+                        backgroundColor: active ? chipColor : 'transparent',
+                      },
+                    ]}
+                    onPress={() => setVisibilidadFiltro(opt.id)}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons
+                      name={opt.icon}
+                      size={14}
+                      color={active ? '#fff' : chipColor}
+                    />
+                    <ThemedText
+                      style={[
+                        styles.visibilidadChipText,
+                        { color: active ? '#fff' : chipColor },
+                      ]}
+                    >
+                      {opt.label}
+                    </ThemedText>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
+
+            {filtrosActivos ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 8,
+                }}
+              >
+                <Ionicons name="filter" size={12} color={primaryColor} />
+                <ThemedText style={{ fontSize: 12, color: primaryColor, fontWeight: '600' }}>
+                  {visibilidadFiltro === 'PRIVADO'
+                    ? 'Solo perfiles privados'
+                    : visibilidadFiltro === 'GLOBAL'
+                      ? 'Solo perfiles globales'
+                      : 'Filtrando por perfil, empresa o grupo'}
+                </ThemedText>
+              </View>
+            ) : null}
           </View>
 
-          {loading ? (
-            <View style={{ paddingVertical: 20 }}>
+          {loading && perfiles.length === 0 ? (
+            <View style={{ paddingVertical: 20, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator size="large" color={primaryColor} />
+              <ThemedText style={{ opacity: 0.7, fontSize: 13 }}>Cargando perfiles…</ThemedText>
             </View>
           ) : perfiles.length === 0 ? (
             <View
@@ -401,17 +880,30 @@ export default function EmoPerfilesScreen() {
               ]}
             >
               <Ionicons
-                name={searchActive.length > 0 ? 'search-outline' : 'folder-open-outline'}
+                name={
+                  filtrosActivos
+                    ? visibilidadFiltro === 'PRIVADO'
+                      ? 'lock-closed-outline'
+                      : 'search-outline'
+                    : 'folder-open-outline'
+                }
                 size={40}
-                color={primaryColor}
+                color={visibilidadFiltro === 'PRIVADO' ? '#7c3aed' : primaryColor}
                 style={{ marginBottom: 12, opacity: 0.85 }}
               />
-              {searchActive.length > 0 ? (
+              {filtrosActivos ? (
                 <>
                   <ThemedText style={styles.emptyStateTitle}>No se encontraron perfiles</ThemedText>
                   <ThemedText style={styles.emptyStateBody}>
-                    No hay ningún perfil que coincida con «{searchInput.trim() || searchActive}». Pruebe con otro
-                    nombre o limpie la búsqueda para ver todos los perfiles.
+                    {visibilidadFiltro === 'PRIVADO' && searchActive.length === 0
+                      ? 'No hay perfiles privados. Los perfiles privados solo son visibles para las empresas o grupos asignados.'
+                      : visibilidadFiltro === 'GLOBAL' && searchActive.length === 0
+                        ? 'No hay perfiles globales con los filtros actuales.'
+                        : `No hay ningún perfil que coincida con los filtros aplicados${
+                            searchActive.length > 0
+                              ? ` (búsqueda: «${searchInput.trim() || searchActive}»)`
+                              : ''
+                          }.`}
                   </ThemedText>
                   <TouchableOpacity
                     style={[styles.emptyStateBtn, { borderColor: primaryColor + '40' }]}
@@ -420,7 +912,7 @@ export default function EmoPerfilesScreen() {
                   >
                     <Ionicons name="close-circle-outline" size={20} color={primaryColor} />
                     <ThemedText style={[styles.emptyStateBtnText, { color: primaryColor }]}>
-                      Limpiar búsqueda
+                      Limpiar filtros
                     </ThemedText>
                   </TouchableOpacity>
                 </>
@@ -434,11 +926,79 @@ export default function EmoPerfilesScreen() {
                 </>
               )}
             </View>
+          ) : perfilesOrdenados.length === 0 ? (
+            <View
+              style={[
+                styles.emptyStateCard,
+                {
+                  borderColor:
+                    visibilidadFiltro === 'PRIVADO' ? '#7c3aed33' : primaryColor + '22',
+                  backgroundColor:
+                    visibilidadFiltro === 'PRIVADO' ? '#7c3aed08' : primaryColor + '06',
+                },
+              ]}
+            >
+              <Ionicons
+                name={visibilidadFiltro === 'PRIVADO' ? 'lock-closed-outline' : 'search-outline'}
+                size={40}
+                color={visibilidadFiltro === 'PRIVADO' ? '#7c3aed' : primaryColor}
+                style={{ marginBottom: 12, opacity: 0.85 }}
+              />
+              <ThemedText style={styles.emptyStateTitle}>No se encontraron perfiles</ThemedText>
+              <ThemedText style={styles.emptyStateBody}>
+                {visibilidadFiltro === 'PRIVADO'
+                  ? 'No hay perfiles privados que coincidan con la búsqueda.'
+                  : visibilidadFiltro === 'GLOBAL'
+                    ? 'No hay perfiles globales que coincidan con la búsqueda.'
+                    : 'Ningún perfil coincide con la búsqueda actual.'}
+              </ThemedText>
+              <TouchableOpacity
+                style={[styles.emptyStateBtn, { borderColor: primaryColor + '40' }]}
+                onPress={limpiarBusquedaYRecargar}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="close-circle-outline" size={20} color={primaryColor} />
+                <ThemedText style={[styles.emptyStateBtnText, { color: primaryColor }]}>
+                  Limpiar filtros
+                </ThemedText>
+              </TouchableOpacity>
+            </View>
           ) : (
             <View style={styles.list}>
-              {perfiles.map((p) => {
-                const examenesTipo = p.examenes_por_tipo?.[tipoFiltro] ?? [];
+              {refreshing ? (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingVertical: 6,
+                    paddingHorizontal: 12,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: primaryColor + '35',
+                    backgroundColor: primaryColor + '0d',
+                    alignSelf: 'flex-start',
+                  }}
+                >
+                  <ActivityIndicator size="small" color={primaryColor} />
+                  <ThemedText style={{ color: primaryColor, fontSize: 12, fontWeight: '700' }}>
+                    Actualizando perfiles…
+                  </ThemedText>
+                </View>
+              ) : null}
+              {perfilesVisibles.map((p) => {
+                const esOtrosNombre = nombreEsOtrosExplicito(p.nombre);
+                const tipoDetectado = tipoPrincipalPerfil(p);
+                const esTabOtros = tipoFiltro === 'OTROS';
+                const etiquetaTipo =
+                  esTabOtros || esOtrosNombre
+                    ? 'Otros'
+                    : (tipoDetectado ?? tipoFiltro);
+                const tipoParaEditar: EmoTipo =
+                  tipoDetectado ?? (esTabOtros ? 'PREOC' : (tipoFiltro as EmoTipo));
+                const examenesTipo = examenesParaFiltro(p, tipoFiltro, tipoDetectado);
                 const count = examenesTipo.length;
+                const nombreMostrar = nombreBasePerfil(p.nombre) || p.nombre;
                 const maxVisibles = 10;
                 const visibles = examenesTipo.slice(0, maxVisibles);
                 const restantes = Math.max(0, count - visibles.length);
@@ -453,7 +1013,7 @@ export default function EmoPerfilesScreen() {
                         {/* Nombre + visibilidad badge */}
                         <View style={styles.profileTitleRow}>
                           <ThemedText style={styles.profileName} numberOfLines={2}>
-                            {p.nombre}
+                            {nombreMostrar}
                           </ThemedText>
                           <View
                             style={[
@@ -472,7 +1032,7 @@ export default function EmoPerfilesScreen() {
                           </View>
                         </View>
                         <ThemedText style={styles.profileMeta}>
-                          Tipo {tipoFiltro} · {count} examen{count !== 1 ? 'es' : ''}
+                          Tipo {etiquetaTipo} · {count} examen{count !== 1 ? 'es' : ''}
                         </ThemedText>
                         {/* Asignaciones */}
                         {!esGlobal && (gruposAsig.length > 0 || empresasAsig.length > 0) ? (
@@ -545,7 +1105,11 @@ export default function EmoPerfilesScreen() {
                           onPress={() =>
                             router.push({
                               pathname: '/emo-perfiles/[perfilId]',
-                              params: { perfilId: String(p.id), tipo: tipoFiltro },
+                              params: {
+                                perfilId: String(p.id),
+                                tipo: tipoParaEditar,
+                                nombre: p.nombre,
+                              },
                             })
                           }
                           activeOpacity={0.85}
@@ -557,11 +1121,35 @@ export default function EmoPerfilesScreen() {
                     </View>
 
                     <ThemedText style={[styles.examenesListLabel, { color: primaryColor }]}>
-                      Exámenes en este perfil ({tipoFiltro})
+                      Exámenes en este perfil ({pendingTipo ?? etiquetaTipo})
                     </ThemedText>
-                    {count === 0 ? (
+                    {cambiandoTipo ? (
+                      /*
+                        Mientras cambia el tipo EMO, mostramos un placeholder
+                        skeleton (chips fantasma) en lugar del contenido real.
+                        Esto da feedback visual de que algo está pasando con
+                        los exámenes, sin tener que recargar nada del backend.
+                      */
+                      <View style={styles.examenesChipsWrap}>
+                        {[1, 2, 3, 4, 5].map((i) => (
+                          <View
+                            key={`skel-${p.id}-${i}`}
+                            style={[
+                              styles.examenChip,
+                              styles.examenChipSkeleton,
+                              { borderColor: primaryColor + '15', backgroundColor: primaryColor + '08' },
+                            ]}
+                          >
+                            <ActivityIndicator size="small" color={primaryColor} />
+                          </View>
+                        ))}
+                      </View>
+                    ) : count === 0 ? (
                       <ThemedText style={styles.examenesListEmpty}>
-                        Ningún examen asignado para {tipoFiltro}. Pulse el lápiz para añadirlos.
+                        Ningún examen asignado
+                        {esTabOtros && !tipoDetectado
+                          ? '. Asigne un tipo EMO (PREOC, ANUAL, etc.) desde el lápiz.'
+                          : ` para ${etiquetaTipo}. Pulse el lápiz para añadirlos.`}
                       </ThemedText>
                     ) : (
                       <View style={styles.examenesChipsWrap}>
@@ -587,6 +1175,46 @@ export default function EmoPerfilesScreen() {
                   </View>
                 );
               })}
+
+              {/*
+                Botón "Cargar más" — solo aparece cuando hay perfiles
+                fuera de la rebanada visible. Carga en bloques de PAGE_SIZE
+                con un pequeño grace para que el spinner se vea mientras
+                React procesa el render pesado.
+              */}
+              {restantesPaginacion > 0 ? (
+                <TouchableOpacity
+                  style={[
+                    styles.cargarMasBtn,
+                    {
+                      borderColor: primaryColor + '40',
+                      backgroundColor: primaryColor + '0d',
+                    },
+                    loadingMore && { opacity: 0.7 },
+                  ]}
+                  onPress={handleCargarMas}
+                  disabled={loadingMore}
+                  activeOpacity={0.85}
+                >
+                  {loadingMore ? (
+                    <ActivityIndicator size="small" color={primaryColor} />
+                  ) : (
+                    <Ionicons name="chevron-down" size={18} color={primaryColor} />
+                  )}
+                  <ThemedText style={[styles.cargarMasText, { color: primaryColor }]}>
+                    {loadingMore
+                      ? 'Cargando…'
+                      : `Cargar ${Math.min(PAGE_SIZE, restantesPaginacion)} más (${restantesPaginacion} restante${restantesPaginacion === 1 ? '' : 's'})`}
+                  </ThemedText>
+                </TouchableOpacity>
+              ) : perfilesOrdenados.length > PAGE_SIZE ? (
+                <View style={styles.cargarMasFinRow}>
+                  <Ionicons name="checkmark-circle" size={14} color="#16a34a" />
+                  <ThemedText style={styles.cargarMasFinText}>
+                    Has visto los {perfilesOrdenados.length} perfiles
+                  </ThemedText>
+                </View>
+              ) : null}
             </View>
           )}
       </TuSaludScreenShell>
@@ -717,7 +1345,7 @@ export default function EmoPerfilesScreen() {
                   style={[styles.secondaryBtn, { borderColor: '#e5e7eb' }]}
                   onPress={() => {
                     setCreateModalOpen(false);
-                    setTipoNuevo(tipoFiltro);
+                    setTipoNuevo(tipoEmoParaCrearPerfil(tipoFiltro));
                     setCreateError(null);
                   }}
                 >
@@ -746,13 +1374,14 @@ export default function EmoPerfilesScreen() {
         onClose={() => setVisibilidadTarget(null)}
         onSaved={() => {
           setVisibilidadTarget(null);
-          void fetchPerfiles({ search: searchActive });
+          invalidateByPrefix('emo:perfiles:');
+          void fetchPerfiles({ search: searchActive, force: true });
         }}
       />
 
       {/* Modal: confirmar eliminación */}
-      <Modal visible={!!deleteTarget} transparent animationType="fade" onRequestClose={() => !loadingDelete && setDeleteTarget(null)}>
-        <Pressable style={styles.modalOverlay} onPress={() => !loadingDelete && setDeleteTarget(null)}>
+      <Modal visible={!!deleteTarget} transparent animationType="fade" onRequestClose={() => setDeleteTarget(null)}>
+        <Pressable style={styles.modalOverlay} onPress={() => setDeleteTarget(null)}>
           <Pressable
             style={[styles.modalCard, { borderColor: '#fecaca' }]}
             onPress={(e) => e.stopPropagation()}
@@ -770,19 +1399,15 @@ export default function EmoPerfilesScreen() {
               <TouchableOpacity
                 style={[styles.secondaryBtn, { borderColor: '#e5e7eb' }]}
                 onPress={() => setDeleteTarget(null)}
-                disabled={loadingDelete}
               >
                 <ThemedText style={styles.secondaryBtnText}>Cancelar</ThemedText>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.primaryBtnWide, { backgroundColor: '#dc2626' }]}
-                onPress={confirmarEliminar}
-                disabled={loadingDelete}
+                onPress={() => void confirmarEliminar()}
               >
-                {loadingDelete ? <ActivityIndicator color="#fff" /> : <Ionicons name="trash-outline" size={18} color="#fff" />}
-                <ThemedText style={styles.primaryBtnText}>
-                  {loadingDelete ? 'Eliminando...' : 'Eliminar'}
-                </ThemedText>
+                <Ionicons name="trash-outline" size={18} color="#fff" />
+                <ThemedText style={styles.primaryBtnText}>Eliminar</ThemedText>
               </TouchableOpacity>
             </View>
           </Pressable>
@@ -794,6 +1419,37 @@ export default function EmoPerfilesScreen() {
 
 const styles = StyleSheet.create({
   shellContent: { gap: 14, paddingBottom: 36 },
+  uploadProgressBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 4,
+  },
+  uploadProgressText: {
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  uploadProgressWarn: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 17,
+    color: '#92400e',
+    marginTop: 4,
+  },
+  uploadProgressTrack: {
+    height: 4,
+    borderRadius: 2,
+    marginTop: 8,
+    overflow: 'hidden',
+  },
+  uploadProgressFill: {
+    height: '100%',
+    borderRadius: 2,
+  },
 
   /* Stats row */
   statsRow: { flexDirection: 'row', gap: 8 },
@@ -827,15 +1483,27 @@ const styles = StyleSheet.create({
   /* Tipo EMO chips */
   tipoChipsRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   tipoEmoChip: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 999,
     borderWidth: 1.5,
     flex: 1,
     alignItems: 'center',
-    minWidth: 80,
+    minWidth: 64,
   },
   tipoEmoChipText: { fontSize: 13, fontWeight: '800', letterSpacing: 0.4 },
+
+  visibilidadChipsRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 12 },
+  visibilidadChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1.5,
+  },
+  visibilidadChipText: { fontSize: 12, fontWeight: '700' },
 
   card: {
     backgroundColor: '#fff',
@@ -942,6 +1610,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
     marginBottom: 4,
+    flexWrap: 'wrap',
   },
   profileMain: { flex: 1, minWidth: 0 },
   profileTitleRow: {
@@ -998,6 +1667,34 @@ const styles = StyleSheet.create({
   },
   examenChipMore: { backgroundColor: '#fff' },
   examenChipText: { fontSize: 12, fontWeight: '600', color: '#334155', lineHeight: 16 },
+  examenChipSkeleton: {
+    minWidth: 90,
+    minHeight: 32,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cargarMasBtn: {
+    marginTop: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  cargarMasText: { fontSize: 14, fontWeight: '700' },
+  cargarMasFinRow: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+  },
+  cargarMasFinText: { fontSize: 12, color: '#64748b', fontWeight: '600' },
   actions: { flexDirection: 'row', gap: 10, flexShrink: 0 },
   iconBtn: {
     borderWidth: 1,
@@ -1020,6 +1717,13 @@ const styles = StyleSheet.create({
   },
 
   headerRightRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  /** Compacto para móvil: solo icono, padding cuadrado, sin texto. */
+  headerBtnCompact: {
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    minWidth: 38,
+    justifyContent: 'center',
+  },
   secondaryHeaderBtn: {
     borderRadius: 12,
     paddingHorizontal: 10,

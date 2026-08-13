@@ -1,16 +1,24 @@
-import { useState, useMemo, memo } from 'react';
+import { useState, useMemo, memo, useCallback, type ReactNode } from 'react';
 import { StyleSheet, View, ScrollView, Platform, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import {
+  ImportArchivoPreviewSheetToolbar,
+  type ImportArchivoPreviewTab,
+} from '@/components/import/ImportArchivoPreviewSheetToolbar';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { CotizacionArchivoPreviewState } from '@/contexts/VentasContext';
 import type { ExcelSheetLog, ParsedSubTable } from '@/components/ventas/VentasPedidos';
 import type { PdfPerfilTabla } from '@/services/api';
-import { pdfTituloSeccionDesdeTabla } from '@/lib/extraerPerfilesProtocoloCotizacion';
+import { pdfTextoEsHeaderConocido, pdfTituloSeccionDesdeTabla } from '@/lib/extraerPerfilesProtocoloCotizacion';
+import {
+  computeDataVerticalMergeFlags,
+  normalizeProtocolPreviewDataRows,
+} from '@/lib/previewPdfProtocolDataRows';
 
 const PREVIEW_EXCEL_DATA_ROWS = 48;
 const PREVIEW_EXCEL_FLAT_ROWS = 40;
@@ -99,6 +107,18 @@ function excelSheetKindDescripcion(kind: ExcelSheetLog['sheetKind']): string {
  * los bloques de "metadatos del documento" (Código, Revisión, Vigencia, Alcance,
  * Leyenda, ...) que se detectan como sub-tablas pero no aportan al usuario.
  */
+function subTablasVisiblesEnSheet(sheet: ExcelSheetLog): ParsedSubTable[] {
+  const subTablasFiltradas =
+    sheet.parsedSubTables && sheet.parsedSubTables.length > 0
+      ? sheet.sheetKind === 'protocolo' || sheet.sheetKind === 'ppp'
+        ? sheet.parsedSubTables.filter((s) => subTableLooksRelevanteParaProtocolo(s))
+        : sheet.parsedSubTables
+      : [];
+  return subTablasFiltradas.length > 0
+    ? subTablasFiltradas
+    : sheet.parsedSubTables ?? [];
+}
+
 function subTableLooksRelevanteParaProtocolo(sub: ParsedSubTable): boolean {
   // Si el detector estructural ya identificó esta sub-tabla como sección
   // de protocolo (formato vertical compacto), la consideramos relevante
@@ -158,6 +178,164 @@ function computeFixedColumnWidths(rows: string[][]): number[] {
 function padRow(row: string[], len: number): string[] {
   const out = row.slice(0, len);
   while (out.length < len) out.push('');
+  return out;
+}
+
+function rowHasDescriptiveTextForPreview(row: string[]): boolean {
+  // col 0 = número de fila en hoja (UI), no cuenta como descripción.
+  for (let c = 1; c < row.length; c++) {
+    const v = String(row[c] ?? '').trim();
+    if (!v) continue;
+    if (/^[xX✓✔]$/.test(v)) continue;
+    if (/^NO\s*INDICA$/i.test(v)) continue;
+    return true;
+  }
+  return false;
+}
+
+function rowHasMeaningfulExamTextForPreview(row: string[]): boolean {
+  // Se usa ANTES de normalizar merges: evita que una fila puente vacía
+  // (sólo X/NO INDICA) reciba luego la categoría propagada y sobreviva.
+  for (let c = 1; c < row.length; c++) {
+    const v = String(row[c] ?? '').trim();
+    if (!v) continue;
+    if (/^[xX✓✔]$/.test(v)) continue;
+    if (/^NO\s*INDICA$/i.test(v)) continue;
+    if (/^\d{1,2}\s*[\)\.]/.test(v)) return true;
+    if (/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(v)) return true;
+  }
+  return false;
+}
+
+function rowHasSubExamTokenForPreview(row: string[]): boolean {
+  for (let c = 1; c < row.length; c++) {
+    const v = String(row[c] ?? '').trim();
+    if (/^\d{1,2}\s*[\)\.]/.test(v)) return true;
+  }
+  return false;
+}
+
+function rowTextCellsForBridgeCheck(row: string[]): Array<{ col: number; value: string }> {
+  const out: Array<{ col: number; value: string }> = [];
+  for (let c = 1; c < row.length; c++) {
+    const v = String(row[c] ?? '').trim();
+    if (!v) continue;
+    if (/^[xX✓✔]$/.test(v)) continue;
+    if (/^NO\s*INDICA$/i.test(v)) continue;
+    if (/^\d{1,2}\s*[\)\.]/.test(v)) continue;
+    if (!/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(v)) continue;
+    out.push({ col: c, value: v.toLowerCase() });
+  }
+  return out;
+}
+
+function rowLooksDuplicatedBridgeBetweenSubExams(rows: string[][], idx: number): boolean {
+  const row = rows[idx];
+  if (!row) return false;
+  if (rowHasSubExamTokenForPreview(row)) return false;
+  let prevSubIdx = -1;
+  for (let p = idx - 1; p >= 0; p--) {
+    if (rowHasSubExamTokenForPreview(rows[p]!)) {
+      prevSubIdx = p;
+      break;
+    }
+    if (rowHasDescriptiveTextForPreview(rows[p]!) && rowTextCellsForBridgeCheck(rows[p]!).length > 0) break;
+  }
+  let nextSubIdx = -1;
+  for (let n = idx + 1; n < rows.length; n++) {
+    if (rowHasSubExamTokenForPreview(rows[n]!)) {
+      nextSubIdx = n;
+      break;
+    }
+    if (rowHasDescriptiveTextForPreview(rows[n]!) && rowTextCellsForBridgeCheck(rows[n]!).length > 0) break;
+  }
+  if (prevSubIdx < 0 || nextSubIdx < 0) return false;
+  const prev = rows[prevSubIdx]!;
+  const next = rows[nextSubIdx]!;
+  const hasMark = row.some((c) => /^[xX✓✔]$/.test(String(c ?? '').trim()));
+  if (!hasMark) return false;
+  const texts = rowTextCellsForBridgeCheck(row);
+  if (texts.length === 0) return false;
+  return texts.every(({ col, value }) => {
+    const pv = String(prev[col] ?? '').trim().toLowerCase();
+    const nv = String(next[col] ?? '').trim().toLowerCase();
+    return pv === value || nv === value;
+  });
+}
+
+function hasNearbySubExam(rows: string[][], idx: number, direction: -1 | 1, maxSteps = 6): boolean {
+  let steps = 0;
+  let i = idx + direction;
+  while (i >= 0 && i < rows.length && steps < maxSteps) {
+    if (rowHasSubExamTokenForPreview(rows[i]!)) return true;
+    i += direction;
+    steps++;
+  }
+  return false;
+}
+
+function rowLooksBridgeRowAggressive(rows: string[][], idx: number): boolean {
+  const row = rows[idx];
+  if (!row) return false;
+  if (rowHasSubExamTokenForPreview(row)) return false;
+  const hasMark = row.some((c) => /^[xX✓✔]$/.test(String(c ?? '').trim()));
+  if (!hasMark) return false;
+  const hasPrevSub = hasNearbySubExam(rows, idx, -1);
+  const hasNextSub = hasNearbySubExam(rows, idx, 1);
+  if (!hasPrevSub || !hasNextSub) return false;
+
+  const textCells = rowTextCellsForBridgeCheck(row);
+  // Fila totalmente vacía de texto (sólo X/NO INDICA) entre sub-exámenes.
+  if (textCells.length === 0) return true;
+
+  // Texto único repetido por merge (p. ej. "Oftalmológica Completo") entre sub-exámenes.
+  const uniq = new Set(textCells.map((t) => t.value));
+  if (uniq.size === 1) {
+    const val = textCells[0]!.value;
+    const prev = idx > 0 ? rowTextCellsForBridgeCheck(rows[idx - 1] ?? []).some((x) => x.value === val) : false;
+    const next =
+      idx + 1 < rows.length ? rowTextCellsForBridgeCheck(rows[idx + 1] ?? []).some((x) => x.value === val) : false;
+    if (prev || next) return true;
+  }
+  return false;
+}
+
+function isPropagatedCategoryText(rows: string[][], rowIdx: number, colIdx: number, value: string): boolean {
+  const val = value.trim().toLowerCase();
+  if (!val) return false;
+  const row = rows[rowIdx] ?? [];
+  if (rowHasSubExamTokenForPreview(row)) return false;
+  const prev = rowIdx > 0 ? rows[rowIdx - 1] : undefined;
+  const next = rowIdx + 1 < rows.length ? rows[rowIdx + 1] : undefined;
+  const prevSame = prev ? String(prev[colIdx] ?? '').trim().toLowerCase() === val : false;
+  const nextSame = next ? String(next[colIdx] ?? '').trim().toLowerCase() === val : false;
+  if (!(prevSame || nextSame)) return false;
+  return /[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(value) && !/^\d{1,2}\s*[\)\.]/.test(value);
+}
+
+function rowHasOwnExamTextForRender(rows: string[][], idx: number): boolean {
+  const row = rows[idx] ?? [];
+  if (rowHasSubExamTokenForPreview(row)) return true;
+  for (let c = 1; c < row.length; c++) {
+    const v = String(row[c] ?? '').trim();
+    if (!v) continue;
+    if (/^[xX✓✔]$/.test(v)) continue;
+    if (/^NO\s*INDICA$/i.test(v)) continue;
+    if (isPropagatedCategoryText(rows, idx, c, v)) continue;
+    if (/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(v)) return true;
+  }
+  return false;
+}
+
+function compactPreviewBridgeRows(rows: string[][]): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (!rowHasOwnExamTextForRender(rows, i)) continue;
+    if (rowLooksBridgeRowAggressive(rows, i)) continue;
+    if (rowLooksDuplicatedBridgeBetweenSubExams(rows, i)) continue;
+    out.push(row);
+  }
   return out;
 }
 
@@ -247,6 +425,8 @@ type VerticalMergeFlags = {
   suppressBottomCols: Set<number>;
   /** Override de color de fondo por columna (se usa en celdas de continuación para igualar el color de la celda raíz). */
   cellBgOverrides: Map<number, string>;
+  /** Etiqueta de categoría en bloque alto: texto vertical en la fila ancla del grupo. */
+  verticalLabelCols?: Set<number>;
 };
 
 /**
@@ -334,6 +514,7 @@ const PreviewTableRow = memo(function PreviewTableRow({
   continuationCols,
   suppressBottomCols,
   cellBgOverrides,
+  verticalLabelCols,
 }: {
   cells: string[];
   variant: 'columnLabels' | 'sheetHeader' | 'data';
@@ -344,6 +525,7 @@ const PreviewTableRow = memo(function PreviewTableRow({
   continuationCols?: Set<number>;
   suppressBottomCols?: Set<number>;
   cellBgOverrides?: Map<number, string>;
+  verticalLabelCols?: Set<number>;
 }) {
   const isData = variant === 'data';
   const stripe = isData && dataRowIndex != null && dataRowIndex % 2 === 1;
@@ -405,6 +587,11 @@ const PreviewTableRow = memo(function PreviewTableRow({
           ? ({ justifyContent: 'center', alignItems: 'center' } as const)
           : null;
         const centerTextStyle = isLargeBlock && !isFirst ? { textAlign: 'center' as const } : null;
+        const useVerticalLabel =
+          !isContinuation &&
+          !isColumnLabelRow &&
+          !!(verticalLabelCols && verticalLabelCols.has(i)) &&
+          !!text;
 
         return (
           <View
@@ -419,6 +606,7 @@ const PreviewTableRow = memo(function PreviewTableRow({
                 backgroundColor: cellBg,
                 borderRightColor: palette.border,
                 borderBottomColor: bottomBorderColor,
+                paddingVertical: isContinuation && !isFirst ? 5 : 10,
               },
               isFirst && styles.gridCellFirst,
               centerStyle,
@@ -434,6 +622,17 @@ const PreviewTableRow = memo(function PreviewTableRow({
               >
                 {isContinuation ? '' : text}
               </ThemedText>
+            ) : useVerticalLabel ? (
+              <View style={styles.verticalLabelWrap}>
+                <ThemedText
+                  lightColor={palette.primary}
+                  darkColor={palette.primary}
+                  style={[styles.gridCellText, styles.gridCellTextStrong, styles.verticalLabelText]}
+                  numberOfLines={12}
+                >
+                  {text}
+                </ThemedText>
+              </View>
             ) : (
               <ThemedText
                 lightColor={
@@ -649,6 +848,8 @@ function ExcelParsedSubTableInner({
     normalized,
     columnWidths,
     headerMergeFlags,
+    dataMergeFlags,
+    showSyntheticColumnLabels,
   } = useMemo(() => {
     const columns = sub.columnNames;
     const displayCols = shortenColumnLabelsForPreview(columns);
@@ -662,21 +863,43 @@ function ExcelParsedSubTableInner({
       ...columns.map((c) => (dr.record[c] ?? '').trim()),
     ]);
 
-    const allRows = [nameRow, ...headerRowsUi, ...dataRowsUi];
+    // Si ya tenemos las filas jerárquicas reconstruidas del archivo
+    // (`headerRowsRaw`), la fila azul de "nombres acortados" duplica el
+    // mismo contenido que la jerarquía. Sólo la mostramos cuando no hay
+    // jerarquía, para que cada tabla tenga al menos una fila de títulos.
+    const showSyntheticColumnLabels = headerRowsUi.length === 0;
+    const headerRowsForGrid = showSyntheticColumnLabels
+      ? [nameRow, ...headerRowsUi]
+      : [...headerRowsUi];
+
+    const allRows = [...headerRowsForGrid, ...dataRowsUi];
     const colCount = Math.max(...allRows.map((r) => r.length));
     const normalized = allRows.map((r) => padRow(r, colCount));
     const columnWidths = computeFixedColumnWidths(normalized);
 
     const paddedHeaderRows = headerRowsUi.map((r) => padRow(r, colCount));
     const paddedNameRow = padRow(nameRow, colCount);
-    // En este componente la fila de nombres (columnLabels) se renderiza primero,
-    // luego las filas de sheetHeader. Mantenemos ese mismo orden para los flags.
-    const headerRowsForMerge = [paddedNameRow, ...paddedHeaderRows];
-    const headerRowsMeta: HeaderRowMeta[] = [
-      { variant: 'columnLabels' as const },
-      ...paddedHeaderRows.map((_, ri) => ({ variant: 'sheetHeader' as const, sheetHeaderLevel: ri })),
-    ];
+    // Mantenemos el mismo orden lógico que se renderiza arriba:
+    //  - sin headerRowsRaw → [columnLabels, ...sheetHeaders]
+    //  - con headerRowsRaw → [...sheetHeaders] (sin columnLabels para evitar duplicación)
+    const headerRowsForMerge = showSyntheticColumnLabels
+      ? [paddedNameRow, ...paddedHeaderRows]
+      : [...paddedHeaderRows];
+    const headerRowsMeta: HeaderRowMeta[] = showSyntheticColumnLabels
+      ? [
+          { variant: 'columnLabels' as const },
+          ...paddedHeaderRows.map((_, ri) => ({ variant: 'sheetHeader' as const, sheetHeaderLevel: ri })),
+        ]
+      : paddedHeaderRows.map((_, ri) => ({ variant: 'sheetHeader' as const, sheetHeaderLevel: ri }));
     const headerMergeFlags = computeVerticalMergeFlags(headerRowsForMerge, headerRowsMeta, palette);
+
+    const dataRowsPadded = dataRowsUi
+      .map((r) => padRow(r, colCount))
+      .filter((r) => rowHasMeaningfulExamTextForPreview(r));
+    const dataRowsNormalized = normalizeProtocolPreviewDataRows(dataRowsPadded);
+    const dataRowsFiltered = compactPreviewBridgeRows(dataRowsNormalized);
+    const categoryBg = palette.isLight ? palette.primary + '16' : palette.primary + '30';
+    const dataMergeFlags = computeDataVerticalMergeFlags(dataRowsFiltered, categoryBg);
 
     return {
       columns,
@@ -684,11 +907,13 @@ function ExcelParsedSubTableInner({
       dataSlice,
       omitted,
       headerRowsUi,
-      dataRowsUi,
+      dataRowsUi: dataRowsFiltered,
       colCount,
       normalized,
       columnWidths,
       headerMergeFlags,
+      dataMergeFlags,
+      showSyntheticColumnLabels,
     };
   }, [sub, palette]);
 
@@ -712,36 +937,45 @@ function ExcelParsedSubTableInner({
         </ThemedText>
       ) : null}
       <TableScrollArea palette={palette} compact={compact}>
-        <PreviewTableRow
-          cells={normalized[0] ?? []}
-          variant="columnLabels"
-          palette={palette}
-          columnWidths={columnWidths}
-          continuationCols={headerMergeFlags[0]?.continuationCols}
-          suppressBottomCols={headerMergeFlags[0]?.suppressBottomCols}
-          cellBgOverrides={headerMergeFlags[0]?.cellBgOverrides}
-        />
-        {headerRowsUi.map((cells, ri) => (
+        {showSyntheticColumnLabels ? (
           <PreviewTableRow
-            key={`h-${ri}`}
-            cells={padRow(cells, colCount)}
-            variant="sheetHeader"
+            cells={normalized[0] ?? padRow(['≡', ...displayCols], colCount)}
+            variant="columnLabels"
             palette={palette}
-            sheetHeaderLevel={ri}
             columnWidths={columnWidths}
-            continuationCols={headerMergeFlags[ri + 1]?.continuationCols}
-            suppressBottomCols={headerMergeFlags[ri + 1]?.suppressBottomCols}
-            cellBgOverrides={headerMergeFlags[ri + 1]?.cellBgOverrides}
+            continuationCols={headerMergeFlags[0]?.continuationCols}
+            suppressBottomCols={headerMergeFlags[0]?.suppressBottomCols}
+            cellBgOverrides={headerMergeFlags[0]?.cellBgOverrides}
           />
-        ))}
+        ) : null}
+        {headerRowsUi.map((cells, ri) => {
+          const flagsIndex = showSyntheticColumnLabels ? ri + 1 : ri;
+          return (
+            <PreviewTableRow
+              key={`h-${ri}`}
+              cells={padRow(cells, colCount)}
+              variant="sheetHeader"
+              palette={palette}
+              sheetHeaderLevel={ri}
+              columnWidths={columnWidths}
+              continuationCols={headerMergeFlags[flagsIndex]?.continuationCols}
+              suppressBottomCols={headerMergeFlags[flagsIndex]?.suppressBottomCols}
+              cellBgOverrides={headerMergeFlags[flagsIndex]?.cellBgOverrides}
+            />
+          );
+        })}
         {dataRowsUi.map((cells, ri) => (
           <PreviewTableRow
             key={`d-${ri}`}
-            cells={padRow(cells, colCount)}
+            cells={cells}
             variant="data"
             palette={palette}
             dataRowIndex={ri}
             columnWidths={columnWidths}
+            continuationCols={dataMergeFlags[ri]?.continuationCols}
+            suppressBottomCols={dataMergeFlags[ri]?.suppressBottomCols}
+            cellBgOverrides={dataMergeFlags[ri]?.cellBgOverrides}
+            verticalLabelCols={dataMergeFlags[ri]?.verticalLabelCols}
           />
         ))}
       </TableScrollArea>
@@ -767,18 +1001,58 @@ function ExcelSheetFlatInner({
     const displayKeys = shortenColumnLabelsForPreview(keys);
 
     const headerRow = ['≡', ...displayKeys];
-    const dataRowsUi = slice.map((row) => [String(row.__row ?? ''), ...keys.map((k) => String(row[k] ?? ''))]);
+    const dataRowsRaw = slice.map((row) => [
+      String(row.__row ?? ''),
+      ...keys.map((k) => String(row[k] ?? '')),
+    ]);
+    // Mismo tratamiento que la vista de sub-tablas: colapsamos las filas
+    // "puente" del merge vertical (típicas de protocolos como Transaltisa),
+    // unificamos categorías padre y calculamos las banderas de merge.
+    const colCountPreNormalize = Math.max(
+      headerRow.length,
+      ...dataRowsRaw.map((r) => r.length)
+    );
+    const dataRowsPadded = dataRowsRaw
+      .map((r) => padRow(r, colCountPreNormalize))
+      .filter((r) => rowHasMeaningfulExamTextForPreview(r));
+    const dataRowsUiRaw = normalizeProtocolPreviewDataRows(dataRowsPadded);
+    const dataRowsUi = compactPreviewBridgeRows(dataRowsUiRaw);
+    const categoryBg = palette.isLight ? palette.primary + '16' : palette.primary + '30';
+    const dataMergeFlags = computeDataVerticalMergeFlags(dataRowsUi, categoryBg);
+
     const allRows = [headerRow, ...dataRowsUi];
     const colCount = Math.max(...allRows.map((r) => r.length));
     const normalized = allRows.map((r) => padRow(r, colCount));
     const columnWidths = computeFixedColumnWidths(normalized);
 
-    return { keys, tableRows, slice, omitted, displayKeys, dataRowsUi, colCount, normalized, columnWidths };
-  }, [sheet]);
+    return {
+      keys,
+      tableRows,
+      slice,
+      omitted,
+      displayKeys,
+      dataRowsUi,
+      colCount,
+      normalized,
+      columnWidths,
+      dataMergeFlags,
+    };
+  }, [sheet, palette]);
 
   if (!prepared) return null;
 
-  const { keys, tableRows, slice, omitted, displayKeys, dataRowsUi, colCount, normalized, columnWidths } = prepared;
+  const {
+    keys,
+    tableRows,
+    slice,
+    omitted,
+    displayKeys,
+    dataRowsUi,
+    colCount,
+    normalized,
+    columnWidths,
+    dataMergeFlags,
+  } = prepared;
 
   return (
     <View style={styles.tableInnerBlock}>
@@ -809,6 +1083,10 @@ function ExcelSheetFlatInner({
             palette={palette}
             dataRowIndex={ri}
             columnWidths={columnWidths}
+            continuationCols={dataMergeFlags[ri]?.continuationCols}
+            suppressBottomCols={dataMergeFlags[ri]?.suppressBottomCols}
+            cellBgOverrides={dataMergeFlags[ri]?.cellBgOverrides}
+            verticalLabelCols={dataMergeFlags[ri]?.verticalLabelCols}
           />
         ))}
       </TableScrollArea>
@@ -854,6 +1132,7 @@ function PdfTableInner({
     omitted,
     leadHeaderRows,
     headerMergeFlags,
+    dataMergeFlags,
   } = useMemo(() => {
     const { celdas, filas, columnas } = tabla;
     const colCount = Math.max(
@@ -914,6 +1193,11 @@ function PdfTableInner({
       { variant: 'columnLabels' as const },
     ];
     const headerMergeFlags = computeVerticalMergeFlags(headerRowsForMerge, headerRowsMeta, palette);
+    const dataRowsUi = normalizeProtocolPreviewDataRows(
+      dataRowsUiRaw.map((r) => padRow(r, gridColCount))
+    );
+    const categoryBg = palette.isLight ? palette.primary + '16' : palette.primary + '30';
+    const dataMergeFlags = computeDataVerticalMergeFlags(dataRowsUi, categoryBg);
 
     return {
       filas,
@@ -921,12 +1205,13 @@ function PdfTableInner({
       columnWidths,
       columnLabelRow: columnLabelRowPadded,
       sheetHeaderRowsUi,
-      dataRowsUi: dataRowsUiRaw.map((r) => padRow(r, gridColCount)),
+      dataRowsUi,
       dataShown: dataSlice.length,
       dataTotal: dataAll.length,
       omitted,
       leadHeaderRows: firstData,
       headerMergeFlags,
+      dataMergeFlags,
     };
   }, [tabla, palette]);
 
@@ -1003,6 +1288,10 @@ function PdfTableInner({
             palette={palette}
             dataRowIndex={ri}
             columnWidths={columnWidths}
+            continuationCols={dataMergeFlags[ri]?.continuationCols}
+            suppressBottomCols={dataMergeFlags[ri]?.suppressBottomCols}
+            cellBgOverrides={dataMergeFlags[ri]?.cellBgOverrides}
+            verticalLabelCols={dataMergeFlags[ri]?.verticalLabelCols}
           />
         ))}
       </TableScrollArea>
@@ -1057,6 +1346,126 @@ function SummaryIntro({
   );
 }
 
+function renderExcelSheetContent(
+  sheet: ExcelSheetLog,
+  sheetIdx: number,
+  opts: {
+    isCotizaciones: boolean;
+    palette: PreviewPalette;
+    muted: string;
+    expandNestedByDefault: boolean;
+  }
+) {
+  const { isCotizaciones, palette, muted, expandNestedByDefault } = opts;
+  const subTablasParaMostrar = subTablasVisiblesEnSheet(sheet);
+
+  if (subTablasParaMostrar.length > 0) {
+    return (
+      <View style={[styles.nestedStack, isCotizaciones && styles.nestedStackTight]}>
+        {subTablasParaMostrar.map((sub, idx) => {
+          const nSub = subTablasParaMostrar.length;
+          const expandNested =
+            expandNestedByDefault && (nSub <= 5 || idx === 0 || (nSub <= 8 && idx < 3));
+          const subTitleBase = (sub.label || '').trim();
+          const subTitulo =
+            subTitleBase.length > 0 ? subTitleBase : `Bloque ${idx + 1} · ${sheet.sheetName}`;
+          return (
+            <CollapsibleSection
+              key={`${sheet.sheetName}-${sub.startRow}-${idx}`}
+              title={subTitulo}
+              subtitle={
+                isCotizaciones
+                  ? `${excelSheetKindDescripcion(sheet.sheetKind)} · Filas ${sub.startRow}–${sub.endRow}`
+                  : `${sheet.sheetName} · Filas ${sub.startRow}–${sub.endRow} · ${sub.dataRows.length} filas de datos`
+              }
+              badge={isCotizaciones ? undefined : `${sub.columnNames.length} col.`}
+              defaultExpanded={expandNested}
+              palette={palette}
+              depth={1}
+              compact={isCotizaciones}
+            >
+              <ExcelParsedSubTableInner
+                sheetKind={sheet.sheetKind}
+                sub={sub}
+                palette={palette}
+                compact={isCotizaciones}
+              />
+            </CollapsibleSection>
+          );
+        })}
+      </View>
+    );
+  }
+
+  if (sheet.tableRows && sheet.tableRows.length > 0 && sheet.headers.length > 0) {
+    return (
+      <CollapsibleSection
+        title={`${sheet.sheetName} · vista plana`}
+        subtitle={`${excelSheetKindDescripcion(sheet.sheetKind)} · ${sheet.headers.length} columnas`}
+        defaultExpanded
+        palette={palette}
+        depth={1}
+        compact={isCotizaciones}
+      >
+        <ExcelSheetFlatInner sheet={sheet} palette={palette} compact={isCotizaciones} />
+      </CollapsibleSection>
+    );
+  }
+
+  return (
+    <ThemedText style={[styles.sheetEmpty, { color: muted }]}>
+      No hay tablas en bloques ni filas planas para esta hoja.
+    </ThemedText>
+  );
+}
+
+function PreviewSingleTabHeader({
+  esPdf,
+  title,
+  badge,
+  subtitle,
+  palette,
+}: {
+  esPdf: boolean;
+  title: string;
+  badge?: string;
+  subtitle?: string;
+  palette: PreviewPalette;
+}) {
+  return (
+    <View style={previewTabStyles.singleSheetHeader}>
+      <Ionicons
+        name={esPdf ? 'document-text-outline' : 'grid-outline'}
+        size={14}
+        color={palette.primary}
+      />
+      <ThemedText
+        style={[previewTabStyles.singleSheetHeaderText, { color: palette.primary }]}
+        numberOfLines={2}
+      >
+        {title}
+      </ThemedText>
+      {badge ? (
+        <View
+          style={[
+            previewTabStyles.singleSheetCount,
+            { borderColor: palette.primary + '44', backgroundColor: palette.primary + '12' },
+          ]}
+        >
+          <ThemedText style={[previewTabStyles.singleSheetCountText, { color: palette.primary }]}>
+            {badge}
+          </ThemedText>
+        </View>
+      ) : null}
+      {subtitle ? (
+        <ThemedText style={[previewTabStyles.singleSheetSubtitle, { color: palette.muted }]}>
+          {subtitle}
+        </ThemedText>
+      ) : null}
+    </View>
+  );
+}
+
 export function CotizacionArchivoPreviewBody({ preview, previewContext = 'cotizaciones' }: Props) {
   const colorScheme = useColorScheme() ?? 'light';
   const isLight = colorScheme === 'light';
@@ -1108,11 +1517,41 @@ export function CotizacionArchivoPreviewBody({ preview, previewContext = 'cotiza
   );
 
   const isCotizaciones = previewContext === 'cotizaciones';
+  const [tabActivoIdx, setTabActivoIdx] = useState(0);
 
   const excelFoot =
     previewContext === 'emo-perfiles'
       ? 'Las pestañas coinciden con el libro Excel. Se listan las hojas con datos útiles para revisar perfiles (protocolos, programación PPP, etc.), según el archivo.'
       : undefined;
+
+  const renderPreviewTabs = useCallback(
+    (esPdf: boolean, tabs: ImportArchivoPreviewTab[], panel: ReactNode) => {
+      const n = tabs.length;
+      const idx = n > 0 ? Math.min(tabActivoIdx, n - 1) : 0;
+      const tabActivo = tabs[idx];
+      return (
+        <View style={[styles.previewTabsWrap, isCotizaciones && styles.previewTabsWrapTight]}>
+          <ImportArchivoPreviewSheetToolbar
+            esPdf={esPdf}
+            tabs={tabs}
+            activeIndex={idx}
+            onActiveIndexChange={setTabActivoIdx}
+          />
+          {n === 1 && tabActivo ? (
+            <PreviewSingleTabHeader
+              esPdf={esPdf}
+              title={tabActivo.title}
+              badge={tabActivo.badge != null ? String(tabActivo.badge) : undefined}
+              subtitle={tabActivo.subtitle}
+              palette={palette}
+            />
+          ) : null}
+          <View style={styles.activeTabPanel}>{panel}</View>
+        </View>
+      );
+    },
+    [isCotizaciones, palette, tabActivoIdx]
+  );
 
   if (preview.kind === 'pdf') {
     const { fileName, numpages, tables } = preview;
@@ -1120,6 +1559,15 @@ export function CotizacionArchivoPreviewBody({ preview, previewContext = 'cotiza
       previewContext === 'emo-perfiles'
         ? `${numpages} página(s) · ${tables.length} tabla(s). Compare con el PDF original antes de usarlo en perfiles.`
         : `${numpages} página(s) · ${tables.length} tabla(s). Compare con su PDF original.`;
+    const pdfTabs: ImportArchivoPreviewTab[] = tables.map((t, i) => ({
+      key: `pdf-t-${t.id}-${i}`,
+      title: pdfTituloSeccionDesdeTabla(t),
+      badge: t.filas,
+      subtitle: `${t.filas} × ${t.columnas}`,
+    }));
+    const pdfIdx = tables.length > 0 ? Math.min(tabActivoIdx, tables.length - 1) : 0;
+    const tablaActiva = tables[pdfIdx];
+
     return (
       <View style={[styles.root, isCotizaciones && styles.rootCompact]}>
         {!isCotizaciones && (
@@ -1133,22 +1581,13 @@ export function CotizacionArchivoPreviewBody({ preview, previewContext = 'cotiza
         {tables.length === 0 ? (
           <ThemedText style={[styles.empty, { color: muted }]}>No se extrajeron tablas de este PDF.</ThemedText>
         ) : (
-          <View style={[styles.blockList, isCotizaciones && styles.blockListTight]}>
-            {tables.map((t, i) => (
-              <CollapsibleSection
-                key={`pdf-t-${t.id}-${i}`}
-                title={pdfTituloSeccionDesdeTabla(t)}
-                subtitle={`${t.filas} × ${t.columnas}`}
-                badge={isCotizaciones ? undefined : `#${t.id}`}
-                defaultExpanded={tables.length <= 5 || i === 0}
-                palette={palette}
-                depth={0}
-                compact={isCotizaciones}
-              >
-                <PdfTableInner tabla={t} palette={palette} compact={isCotizaciones} />
-              </CollapsibleSection>
-            ))}
-          </View>
+          renderPreviewTabs(
+            true,
+            pdfTabs,
+            tablaActiva ? (
+              <PdfTableInner tabla={tablaActiva} palette={palette} compact={isCotizaciones} />
+            ) : null
+          )
         )}
       </View>
     );
@@ -1177,98 +1616,37 @@ export function CotizacionArchivoPreviewBody({ preview, previewContext = 'cotiza
       {sheets.length === 0 ? (
         <ThemedText style={[styles.empty, { color: muted }]}>{excelEmptyMsg}</ThemedText>
       ) : (
-        <View style={[styles.blockList, isCotizaciones && styles.blockListTight]}>
-          {sheets.map((sheet, sheetIdx) => {
-            // En pestañas de protocolo escondemos las sub-tablas que solo contienen
-            // metadatos del documento (Código, Revisión, Vigencia, Alcance, Leyenda).
-            // Si después del filtro queda vacía, mostramos todas las sub-tablas
-            // originales para no dejar al usuario sin contexto.
-            const subTablasFiltradas =
-              sheet.parsedSubTables && sheet.parsedSubTables.length > 0
-                ? sheet.sheetKind === 'protocolo' || sheet.sheetKind === 'ppp'
-                  ? sheet.parsedSubTables.filter((s) => subTableLooksRelevanteParaProtocolo(s))
-                  : sheet.parsedSubTables
-                : [];
-            const subTablasParaMostrar =
-              subTablasFiltradas.length > 0
-                ? subTablasFiltradas
-                : sheet.parsedSubTables ?? [];
-            const sheetBadge =
-              subTablasParaMostrar.length > 0
-                ? `${subTablasParaMostrar.length} tabla(s)`
+        (() => {
+          const excelTabs: ImportArchivoPreviewTab[] = sheets.map((sheet, sheetIdx) => {
+            const subTablas = subTablasVisiblesEnSheet(sheet);
+            const badge =
+              subTablas.length > 0
+                ? subTablas.length
                 : sheet.tableRows?.length
-                  ? 'Vista plana'
-                  : '—';
-
-            return (
-              <CollapsibleSection
-                key={sheet.sheetName}
-                title={sheet.sheetName}
-                subtitle={
-                  isCotizaciones
-                    ? excelSheetKindDescripcion(sheet.sheetKind)
-                    : `${excelSheetKindDescripcion(sheet.sheetKind)} · Pestaña del libro Excel`
-                }
-                badge={isCotizaciones ? undefined : sheetBadge}
-                defaultExpanded={sheetIdx === 0}
-                palette={palette}
-                depth={0}
-                compact={isCotizaciones}
-              >
-                {subTablasParaMostrar.length > 0 ? (
-                  <View style={[styles.nestedStack, isCotizaciones && styles.nestedStackTight]}>
-                    {subTablasParaMostrar.map((sub, idx) => {
-                      const nSub = subTablasParaMostrar.length;
-                      const expandNested =
-                        sheetIdx === 0 && (nSub <= 5 || idx === 0 || (nSub <= 8 && idx < 3));
-                      const subTitleBase = (sub.label || '').trim();
-                      const subTitulo =
-                        subTitleBase.length > 0 ? subTitleBase : `Bloque ${idx + 1} · ${sheet.sheetName}`;
-                      return (
-                      <CollapsibleSection
-                        key={`${sheet.sheetName}-${sub.startRow}-${idx}`}
-                        title={subTitulo}
-                        subtitle={
-                          isCotizaciones
-                            ? `${excelSheetKindDescripcion(sheet.sheetKind)} · Filas ${sub.startRow}–${sub.endRow}`
-                            : `${sheet.sheetName} · Filas ${sub.startRow}–${sub.endRow} · ${sub.dataRows.length} filas de datos`
-                        }
-                        badge={isCotizaciones ? undefined : `${sub.columnNames.length} col.`}
-                        defaultExpanded={expandNested}
-                        palette={palette}
-                        depth={1}
-                        compact={isCotizaciones}
-                      >
-                        <ExcelParsedSubTableInner
-                          sheetKind={sheet.sheetKind}
-                          sub={sub}
-                          palette={palette}
-                          compact={isCotizaciones}
-                        />
-                      </CollapsibleSection>
-                    );
-                    })}
-                  </View>
-                ) : sheet.tableRows && sheet.tableRows.length > 0 && sheet.headers.length > 0 ? (
-                  <CollapsibleSection
-                    title={`${sheet.sheetName} · vista plana`}
-                    subtitle={`${excelSheetKindDescripcion(sheet.sheetKind)} · ${sheet.headers.length} columnas`}
-                    defaultExpanded={sheetIdx === 0}
-                    palette={palette}
-                    depth={1}
-                    compact={isCotizaciones}
-                  >
-                    <ExcelSheetFlatInner sheet={sheet} palette={palette} compact={isCotizaciones} />
-                  </CollapsibleSection>
-                ) : (
-                  <ThemedText style={[styles.sheetEmpty, { color: muted }]}>
-                    No hay tablas en bloques ni filas planas para esta hoja.
-                  </ThemedText>
-                )}
-              </CollapsibleSection>
-            );
-          })}
-        </View>
+                  ? '—'
+                  : 0;
+            return {
+              key: `${sheet.sheetName}-${sheetIdx}`,
+              title: sheet.sheetName,
+              badge,
+              subtitle: isCotizaciones
+                ? excelSheetKindDescripcion(sheet.sheetKind)
+                : `${excelSheetKindDescripcion(sheet.sheetKind)} · Pestaña del libro Excel`,
+            };
+          });
+          const excelIdx = Math.min(tabActivoIdx, sheets.length - 1);
+          const sheetActiva = sheets[excelIdx]!;
+          return renderPreviewTabs(
+            false,
+            excelTabs,
+            renderExcelSheetContent(sheetActiva, excelIdx, {
+              isCotizaciones,
+              palette,
+              muted,
+              expandNestedByDefault: true,
+            })
+          );
+        })()
       )}
     </View>
   );
@@ -1286,6 +1664,15 @@ const styles = StyleSheet.create({
     gap: 18,
   },
   blockListTight: {
+    gap: 10,
+  },
+  previewTabsWrap: {
+    gap: 12,
+  },
+  previewTabsWrapTight: {
+    gap: 8,
+  },
+  activeTabPanel: {
     gap: 10,
   },
   nestedStack: {
@@ -1535,4 +1922,45 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     textAlign: 'center',
   },
+  verticalLabelWrap: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 4,
+    minWidth: 28,
+  },
+  verticalLabelText: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700',
+    textAlign: 'center',
+    ...Platform.select({
+      web: {
+        writingMode: 'vertical-rl',
+        transform: [{ rotate: '180deg' }],
+        maxHeight: 200,
+      } as object,
+      default: {},
+    }),
+  },
+});
+
+const previewTabStyles = StyleSheet.create({
+  singleSheetHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  singleSheetHeaderText: { fontSize: 14, fontWeight: '800', flexShrink: 1, flexGrow: 1 },
+  singleSheetCount: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  singleSheetCountText: { fontSize: 11, fontWeight: '700' },
+  singleSheetSubtitle: { fontSize: 12, width: '100%', lineHeight: 17 },
 });

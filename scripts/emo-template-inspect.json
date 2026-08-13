@@ -1,0 +1,540 @@
+{
+  "sheets": [
+    {
+      "name": "Hoja1",
+      "max_row": 578,
+      "max_col": 11,
+      "images": 1,
+      "merges_count": 31,
+      "merges_sample": [
+        "F5:K5",
+        "C8:F8",
+        "A11:K11",
+        "I12:K12",
+        "C12:E12",
+        "B14:B15",
+        "D14:G14",
+        "A6:K6",
+        "A7:K7",
+        "G10:H10",
+        "A14:A15",
+        "A12:B12",
+        "I14:I15",
+        "I10:K10",
+        "K14:K15",
+        "C3:J4",
+        "A5:B5",
+        "C10:F10",
+        "A8:B8",
+        "G8:H9",
+        "H14:H15",
+        "C9:F9",
+        "J14:J15",
+        "C1:J2",
+        "A10:B10",
+        "A1:B4",
+        "D5:E5",
+        "I8:K9",
+        "A13:K13",
+        "A9:B9",
+        "C14:C15"
+      ],
+      "col_widths": {
+        "A": 7.42578125,
+        "B": 43.7109375,
+        "C": 17.28515625,
+        "D": 23.42578125,
+        "E": 14.140625,
+        "F": 26.5703125,
+        "G": 12.85546875,
+        "H": 28.28515625,
+        "I": 21.28515625,
+        "J": 21.28515625,
+        "K": 43.140625
+      },
+      "rows": [
+        {
+          "row": 1,
+          "cells": [
+            {
+              "coord": "C1",
+              "value": "SISTEMA INTEGRADO DE GESTIÓN",
+              "fill": "FF00B0F0",
+              "bold": true,
+              "size": 16.0
+            },
+            {
+              "coord": "K1",
+              "value": "Código: FOR-ADM-001",
+              "fill": "Values must be of type <class 'str'>",
+              "bold": false,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "cells": [
+            {
+              "coord": "K2",
+              "value": "Versión: 02",
+              "fill": "Values must be of type <class 'str'>",
+              "bold": false,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 3,
+          "cells": [
+            {
+              "coord": "C3",
+              "value": "FORMATO DE PROGRAMACION DE EXAMENES MÉDICOS",
+              "fill": "00000000",
+              "bold": true,
+              "size": 16.0
+            },
+            {
+              "coord": "K3",
+              "value": "Fecha: 15/12/2025",
+              "fill": "Values must be of type <class 'str'>",
+              "bold": false,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 4,
+          "cells": [
+            {
+              "coord": "K4",
+              "value": "1 de 1",
+              "fill": "Values must be of type <class 'str'>",
+              "bold": false,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 5,
+          "cells": [
+            {
+              "coord": "A5",
+              "value": "Fecha de actualización:",
+              "fill": "FF00B0F0",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "C5",
+              "value": "2026-01-31 00:00:00",
+              "fill": "Values must be of type <class 'str'>",
+              "bold": false,
+              "size": 12.0
+            },
+            {
+              "coord": "D5",
+              "value": "Actualizado por:",
+              "fill": "FF00B0F0",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "F5",
+              "value": "ANGELA CONCHA L.",
+              "fill": "00000000",
+              "bold": false,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 7,
+          "cells": [
+            {
+              "coord": "A7",
+              "value": "DATOS GENERALES PARA LA PROGRAMACION DEL EXAMEN MEDICO",
+              "fill": "FF00B0F0",
+              "bold": true,
+              "size": 14.0
+            }
+          ]
+        },
+        {
+          "row": 8,
+          "cells": [
+            {
+              "coord": "A8",
+              "value": "Razon Social",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "G8",
+              "value": "Responsable de la programación",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 9,
+          "cells": [
+            {
+              "coord": "A9",
+              "value": "RUC",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 10,
+          "cells": [
+            {
+              "coord": "A10",
+              "value": "Fecha de programación",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "G10",
+              "value": "Celular del responsable de la programación",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 11,
+          "cells": [
+            {
+              "coord": "A11",
+              "value": "CONTACTOS PARA FACTURACIÓN",
+              "fill": "FF00B0F0",
+              "bold": true,
+              "size": 14.0
+            }
+          ]
+        },
+        {
+          "row": 12,
+          "cells": [
+            {
+              "coord": "A12",
+              "value": "Responsable del pago",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "F12",
+              "value": "Celular:",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "H12",
+              "value": "Correo:",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 13,
+          "cells": [
+            {
+              "coord": "A13",
+              "value": "DATOS DE LOS TRABAJADORESPRGRAMADOS PARA  EXAMEN MÉDICO OCUPACIONAL",
+              "fill": "FF00B0F0",
+              "bold": true,
+              "size": 14.0
+            }
+          ]
+        },
+        {
+          "row": 14,
+          "cells": [
+            {
+              "coord": "A14",
+              "value": "N°",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "B14",
+              "value": "Apellidos y Nombres",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "C14",
+              "value": "DNI",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "D14",
+              "value": "Tipo de examen",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 14.0
+            },
+            {
+              "coord": "H14",
+              "value": "Perfil \n(Según cotización)",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "I14",
+              "value": "Puesto de Trabajo",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "J14",
+              "value": "Lugar de Destino",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "K14",
+              "value": "Evaluaciones adicionales/condicionales",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 15,
+          "cells": [
+            {
+              "coord": "D15",
+              "value": "Preocupacional",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "E15",
+              "value": "Anual",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "F15",
+              "value": "Retiro",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            },
+            {
+              "coord": "G15",
+              "value": "Visita",
+              "fill": "FF92D050",
+              "bold": true,
+              "size": 12.0
+            }
+          ]
+        },
+        {
+          "row": 16,
+          "cells": [
+            {
+              "coord": "A16",
+              "value": "1",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 17,
+          "cells": [
+            {
+              "coord": "A17",
+              "value": "2",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 18,
+          "cells": [
+            {
+              "coord": "A18",
+              "value": "3",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 19,
+          "cells": [
+            {
+              "coord": "A19",
+              "value": "4",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 20,
+          "cells": [
+            {
+              "coord": "A20",
+              "value": "5",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 21,
+          "cells": [
+            {
+              "coord": "A21",
+              "value": "6",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 22,
+          "cells": [
+            {
+              "coord": "A22",
+              "value": "7",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 23,
+          "cells": [
+            {
+              "coord": "A23",
+              "value": "8",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 24,
+          "cells": [
+            {
+              "coord": "A24",
+              "value": "9",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 25,
+          "cells": [
+            {
+              "coord": "A25",
+              "value": "10",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 26,
+          "cells": [
+            {
+              "coord": "A26",
+              "value": "11",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 27,
+          "cells": [
+            {
+              "coord": "A27",
+              "value": "12",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 28,
+          "cells": [
+            {
+              "coord": "A28",
+              "value": "13",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 29,
+          "cells": [
+            {
+              "coord": "A29",
+              "value": "14",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        },
+        {
+          "row": 30,
+          "cells": [
+            {
+              "coord": "A30",
+              "value": "15",
+              "fill": "00000000",
+              "bold": true,
+              "size": 10.0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

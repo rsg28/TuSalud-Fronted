@@ -22,6 +22,13 @@ describe('candidatosBusquedaExamenDesdeTexto', () => {
     const c = candidatosBusquedaExamenDesdeTexto('Hemato');
     expect(c).toEqual(['Hemato']);
   });
+
+  it('no propone «COMPLETO» como candidato cuando el texto incluye otra palabra distintiva', () => {
+    const c = candidatosBusquedaExamenDesdeTexto('HEMOGRAMA COMPLETO');
+    expect(c).toContain('HEMOGRAMA COMPLETO');
+    expect(c).toContain('HEMOGRAMA');
+    expect(c).not.toContain('COMPLETO');
+  });
 });
 
 describe('elegirExamenCatalogoParaImport', () => {
@@ -36,5 +43,49 @@ describe('elegirExamenCatalogoParaImport', () => {
 
   it('con catálogo vacío devuelve null', () => {
     expect(elegirExamenCatalogoParaImport('Cualquiera (x)', [])).toBeNull();
+  });
+
+  it('HEMOGRAMA COMPLETO no debe mapearse a examen de orina por la palabra «completo»', () => {
+    const catalogo = [
+      { examen_id: 1, nombre_examen: 'HEMOGRAMA COMPLETO', precio: 25 },
+      { examen_id: 8, nombre_examen: 'Examen completo de orina', precio: 15 },
+    ];
+    const r = elegirExamenCatalogoParaImport('HEMOGRAMA COMPLETO', catalogo);
+    expect(r?.examen_id).toBe(1);
+  });
+
+  it('si solo aparece orina en resultados, HEMOGRAMA COMPLETO queda sin match', () => {
+    const r = elegirExamenCatalogoParaImport('HEMOGRAMA COMPLETO', [
+      { examen_id: 8, nombre_examen: 'Examen completo de orina', precio: 15 },
+    ]);
+    expect(r).toBeNull();
+  });
+
+  it('EXAMEN OFTALMOLOGICO coincide con EXAMEN OFTALMOLOGICA activo (variante -O/-A)', () => {
+    const activos = [
+      { examen_id: 552, nombre_examen: 'EXAMEN OFTALMOLOGICA', precio: 10 },
+      { examen_id: 819, nombre_examen: 'EXAMEN FISICO OFTALMOLOGIA', precio: 10 },
+      { examen_id: 180, nombre_examen: 'ANTECEDENTES OFTALMOLOGICOS', precio: 10 },
+    ];
+    const r = elegirExamenCatalogoParaImport('EXAMEN OFTALMOLOGICO', activos);
+    expect(r?.examen_id).toBe(552);
+  });
+
+  it('examen de oftalmologia encuentra EXAMEN OFTALMOLOGICA', () => {
+    const activos = [
+      { examen_id: 552, nombre_examen: 'EXAMEN OFTALMOLOGICA', precio: 10 },
+      { examen_id: 819, nombre_examen: 'EXAMEN FISICO OFTALMOLOGIA', precio: 10 },
+    ];
+    const r = elegirExamenCatalogoParaImport('examen de oftalmologia', activos);
+    expect(r?.examen_id).toBe(552);
+  });
+
+  it('AUDIOMETRIA encuentra una audiometría activa del catálogo', () => {
+    const activos = [
+      { examen_id: 2110, nombre_examen: 'AUDIOMETRIA CON ENMASCARAMIENTO', precio: 10 },
+      { examen_id: 822, nombre_examen: 'ANTECEDENTES AUDIOMETRICOS', precio: 10 },
+    ];
+    const r = elegirExamenCatalogoParaImport('AUDIOMETRIA', activos);
+    expect(r?.examen_id).toBe(2110);
   });
 });

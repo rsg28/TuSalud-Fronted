@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { StyleSheet, View, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, TouchableOpacity, Platform } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { TuSaludTabScaffold } from '@/components/layout/TuSaludTabScaffold';
 import { TuSaludTabScreenHeader } from '@/components/layout/TuSaludTabScreenHeader';
@@ -15,11 +15,13 @@ type TabCliente = 'pacientes' | 'cotizaciones' | 'pagos' | 'revision';
 
 export default function ClienteScreen() {
   const primaryColor = useThemeColor({}, 'primary');
+  const surfaceSubtle = useThemeColor({ light: '#f1f5f9', dark: '#101820' }, 'cardBackground');
+  const borderSoft = useThemeColor({ light: '#e2e8f0', dark: '#27313b' }, 'border');
   const [activeTab, setActiveTab] = useState<TabCliente>('pacientes');
   const [importError, setImportError] = useState<string | null>(null);
 
   const tabs: { key: TabCliente; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-    { key: 'pacientes', label: 'Pacientes', icon: 'people-outline' },
+    { key: 'pacientes', label: 'Trabajadores', icon: 'people-outline' },
     { key: 'cotizaciones', label: 'Cotizaciones', icon: 'document-text-outline' },
     { key: 'pagos', label: 'Pagos', icon: 'receipt-outline' },
     { key: 'revision', label: 'Revisión', icon: 'clipboard-outline' },
@@ -41,34 +43,41 @@ export default function ClienteScreen() {
       )}
       <TuSaludTabScreenHeader title="Mi empresa" subtitle="Empleados, cotizaciones y pagos" />
 
-      <View style={[styles.tabsRow, { borderColor: primaryColor + '30' }]}>
-        {tabs.map((tab) => (
-          <TouchableOpacity
-            key={tab.key}
-            style={[
-              styles.tab,
-              activeTab === tab.key && { backgroundColor: primaryColor, borderColor: primaryColor },
-            ]}
-            onPress={() => setActiveTab(tab.key)}
-            activeOpacity={0.8}
-          >
-            <Ionicons
-              name={tab.icon}
-              size={18}
-              color={activeTab === tab.key ? '#fff' : primaryColor}
-            />
-            <ThemedText
+      <View
+        style={[
+          styles.tabsRow,
+          { borderColor: borderSoft, backgroundColor: surfaceSubtle },
+        ]}
+      >
+        {tabs.map((tab) => {
+          const active = activeTab === tab.key;
+          return (
+            <TouchableOpacity
+              key={tab.key}
               style={[
-                styles.tabText,
-                activeTab === tab.key && styles.tabTextActive,
-                activeTab === tab.key && { color: '#fff' },
-                activeTab !== tab.key && { color: primaryColor },
+                styles.tab,
+                active && { backgroundColor: primaryColor, borderColor: primaryColor },
               ]}
+              onPress={() => setActiveTab(tab.key)}
+              activeOpacity={0.85}
             >
-              {tab.label}
-            </ThemedText>
-          </TouchableOpacity>
-        ))}
+              <Ionicons
+                name={tab.icon}
+                size={16}
+                color={active ? '#fff' : primaryColor}
+              />
+              <ThemedText
+                style={[
+                  styles.tabText,
+                  active ? styles.tabTextActive : { color: primaryColor },
+                ]}
+                numberOfLines={1}
+              >
+                {tab.label}
+              </ThemedText>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       <View style={styles.content}>
@@ -94,28 +103,33 @@ const styles = StyleSheet.create({
   },
   tabsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'stretch',
     marginHorizontal: 20,
     marginBottom: 16,
     borderRadius: 12,
     borderWidth: 1,
     padding: 4,
-    backgroundColor: '#f8f8f8',
+    gap: 4,
   },
   tab: {
     flex: 1,
-    minWidth: '45%',
-    flexDirection: 'row',
+    minWidth: 0,
+    minHeight: 44,
+    flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
+    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: 'transparent',
-    margin: 2,
+    ...Platform.select({
+      web: { cursor: 'pointer' as const },
+      default: {},
+    }),
   },
-  tabText: { fontSize: 12, fontWeight: '600' },
+  tabText: { fontSize: 11, fontWeight: '700', textAlign: 'center' },
   tabTextActive: { color: '#fff' },
   content: { flex: 1, paddingHorizontal: 20 },
 });

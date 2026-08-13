@@ -15,12 +15,12 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import { ThemedText } from '@/components/themed-text';
 import { Notification } from '@/components/notification';
-import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import { useVentasContext } from '@/contexts/VentasContext';
 import { usePedidos } from '@/hooks/usePedidos';
 import type { Pedido } from '@/hooks/usePedidos';
-import { getLabelEstadoPedido } from '@/utils/estadoPedido';
+import { useThemeColor } from '@/hooks/use-theme-color';
+import { PedidoListCard } from '@/components/pedidos/PedidoListCard';
 import { excelToCsv } from '@/utils/excelToCsv';
 import { pdfTextoEmbebidoEsProbablementeVacio } from '@/utils/pdfTextoEmbebido';
 import { api } from '@/services/api';
@@ -47,7 +47,8 @@ function showImportError(
 
 export function ClientePacientes({ onImportError, screenHeader, embedded }: ClientePacientesProps) {
   const primaryColor = useThemeColor({}, 'primary');
-  const { setDatosImportadosPendientes, pedidosClienteListaVersion } = useVentasContext();
+  const { setDatosImportadosPendientes, pedidosClienteListaVersion } =
+    useVentasContext();
   const { listarMisPedidos } = usePedidos();
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,10 +96,6 @@ export function ClientePacientes({ onImportError, screenHeader, embedded }: Clie
   const misPedidos = pedidos.filter(
     (p) => p.estado !== 'COMPLETADO'
   );
-
-  const handleNuevoPedido = () => {
-    router.push('/editar-pedido');
-  };
 
   const handleImportarYAbrir = async () => {
     try {
@@ -328,7 +325,7 @@ export function ClientePacientes({ onImportError, screenHeader, embedded }: Clie
           <View style={styles.actionsBar}>
             <TouchableOpacity
               style={[styles.heroBtnPrimary, { backgroundColor: primaryColor }]}
-              onPress={handleNuevoPedido}
+              onPress={() => router.push('/nuevo-pedido?nuevo=1')}
               activeOpacity={0.85}
             >
               <Ionicons name="add-circle-outline" size={20} color="#fff" />
@@ -367,7 +364,7 @@ export function ClientePacientes({ onImportError, screenHeader, embedded }: Clie
               </ThemedText>
               <TouchableOpacity
                 style={[styles.emptyBtn, { backgroundColor: primaryColor }]}
-                onPress={handleNuevoPedido}
+                onPress={() => router.push('/nuevo-pedido?nuevo=1')}
                 activeOpacity={0.85}
               >
                 <Ionicons name="add" size={18} color="#fff" />
@@ -375,39 +372,14 @@ export function ClientePacientes({ onImportError, screenHeader, embedded }: Clie
               </TouchableOpacity>
             </View>
           ) : (
-            misPedidos.map((p) => {
-              const estadoLabel = getLabelEstadoPedido(p);
-              return (
-                <TouchableOpacity
-                  key={p.id}
-                  style={[styles.card, { borderColor: primaryColor + '28', borderLeftColor: primaryColor }]}
-                  onPress={() => handleVerPedido(p.id)}
-                  activeOpacity={0.8}
-                >
-                  <View style={styles.cardMain}>
-                    <View style={styles.cardBody}>
-                      <ThemedText style={[styles.numero, { color: primaryColor }]}>{p.numero_pedido}</ThemedText>
-                      <View style={styles.cardMeta}>
-                        <Ionicons name="people-outline" size={14} color="#888" />
-                        <ThemedText style={styles.meta}>
-                          {(p.total_empleados ?? 0)} empleados
-                        </ThemedText>
-                      </View>
-                    </View>
-                    <View style={styles.cardRight}>
-                      <View style={[styles.estadoBadge, { backgroundColor: primaryColor + '18' }]}>
-                        <ThemedText style={[styles.estadoBadgeText, { color: primaryColor }]} numberOfLines={1}>
-                          {estadoLabel}
-                        </ThemedText>
-                      </View>
-                      <View style={[styles.cardBtn, { borderColor: primaryColor + '40', backgroundColor: primaryColor + '10' }]}>
-                        <Ionicons name="chevron-forward" size={20} color={primaryColor} />
-                      </View>
-                    </View>
-                  </View>
-                </TouchableOpacity>
-              );
-            })
+            misPedidos.map((p) => (
+              <PedidoListCard
+                key={p.id}
+                pedido={p}
+                variant="cliente"
+                onOpen={() => handleVerPedido(p.id)}
+              />
+            ))
           )}
         </View>
       </ScrollView>
@@ -430,16 +402,19 @@ const styles = StyleSheet.create({
   /* Acciones */
   actionsBar: {
     flexDirection: 'row',
+    alignItems: 'stretch',
     gap: 10,
     marginBottom: 4,
   },
   heroBtnPrimary: {
     flex: 1,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    paddingVertical: 13,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
     borderRadius: 12,
   },
   heroBtnPrimaryText: {
@@ -449,11 +424,13 @@ const styles = StyleSheet.create({
   },
   heroBtnSecondary: {
     flex: 1,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    paddingVertical: 13,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
     borderRadius: 12,
     borderWidth: 1.5,
   },
@@ -502,49 +479,4 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   emptyBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
-  card: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    padding: 16,
-    borderWidth: 1,
-    borderLeftWidth: 4,
-  },
-  cardMain: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  cardBody: { flex: 1, minWidth: 0 },
-  cardMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginTop: 4,
-  },
-  cardRight: {
-    alignItems: 'flex-end',
-    gap: 8,
-    flexShrink: 0,
-  },
-  estadoBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    maxWidth: 160,
-  },
-  estadoBadgeText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  cardBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  numero: { fontSize: 16, fontWeight: '700' },
-  meta: { fontSize: 13, opacity: 0.65 },
 });

@@ -27,6 +27,7 @@ import { useCotizaciones } from '@/hooks/useCotizaciones';
 import { useEmoPerfiles, type EmoTipo } from '@/hooks/useEmoPerfiles';
 import type { CotizacionItemInput } from '@/hooks/useCotizaciones';
 import type { PerfilProtocoloPropuesto } from '@/lib/extraerPerfilesProtocoloCotizacion';
+import { invalidateByPrefix } from '@/lib/dataCache';
 
 type PerfilEstado = PerfilProtocoloPropuesto;
 /**
@@ -105,6 +106,34 @@ function normalizarTipoEmo(raw: string | null | undefined): EmoTipo | null {
 
 type AsignarDestinoFlow = 'cotizacion' | 'emo';
 
+/** En web, `Alert.alert` a menudo no muestra diálogos; usamos APIs del navegador. */
+function alertMessage(title: string, message: string) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}
+
+function confirmEliminarGrupo(message: string): Promise<boolean> {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    return Promise.resolve(
+      window.confirm(`${message}\n\nEsto no borra empresas, solo el grupo.`)
+    );
+  }
+  return new Promise((resolve) => {
+    Alert.alert(
+      'Eliminar grupo',
+      `${message}\n\nEsto no borra empresas, solo el grupo.`,
+      [
+        { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Eliminar', style: 'destructive', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    );
+  });
+}
+
 export default function AsignarCotizacionDestinoScreen({
   flow = 'cotizacion',
 }: {
@@ -137,7 +166,13 @@ export default function AsignarCotizacionDestinoScreen({
   const { listarSedes } = useSedes();
   const { listarPedidos, crearPedido } = usePedidos();
   const { crearCotizacion } = useCotizaciones();
-  const { crearPerfil, guardarExamenesPorTipoReal } = useEmoPerfiles();
+  const {
+    crearPerfil,
+    guardarExamenesPorTipoReal,
+    listarPerfiles,
+    actualizarVisibilidad,
+    obtenerExamenesPorTipo,
+  } = useEmoPerfiles();
 
   const [modo, setModo] = useState<Modo>('empresas');
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
@@ -302,6 +337,11 @@ export default function AsignarCotizacionDestinoScreen({
   const limpiarYIrAEmoPerfiles = () => {
     setEmoPerfilPerfilesPropuestos(null);
     setEmoPerfilArchivoPreview(null);
+    try {
+      invalidateByPrefix('emo:perfiles:');
+    } catch {
+      /* best-effort */
+    }
     router.replace('/emo-perfiles');
   };
 
@@ -374,39 +414,92 @@ export default function AsignarCotizacionDestinoScreen({
     }
   }, [grupoSeleccionado, grupoActual, renombrarValor, actualizarGrupo]);
 
-  const handleEliminarGrupo = useCallback(() => {
+  const handleEliminarGrupo = useCallback(async () => {
     if (grupoSeleccionado == null || !grupoActual) return;
-    const ejecutar = async () => {
-      setEliminandoGrupo(true);
-      try {
-        await eliminarGrupo(grupoSeleccionado);
-        setGruposLista((prev) => prev.filter((g) => g.id !== grupoSeleccionado));
-        setGrupoSeleccionado(null);
-        setEmpresaIdsGrupoDraft([]);
-        setRenombrandoGrupo(false);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'No se pudo eliminar el grupo';
-        Alert.alert('Error', msg);
-      } finally {
-        setEliminandoGrupo(false);
-      }
-    };
-    if (Platform.OS === 'web') {
-      const ok = typeof window !== 'undefined'
-        ? window.confirm(`¿Eliminar el grupo "${grupoActual.nombre}"? Esto no borra empresas, solo el grupo.`)
-        : true;
-      if (ok) void ejecutar();
-      return;
+    const nombreGrupo = grupoActual.nombre;
+    const idToDelete = grupoSeleccionado;
+    const ok = await confirmEliminarGrupo(`¿Seguro que quieres eliminar el grupo "${nombreGrupo}"?`);
+    if (!ok) return;
+
+    setEliminandoGrupo(true);
+    try {
+      await eliminarGrupo(idToDelete);
+      const [gr, em] = await Promise.all([
+        listarGrupos({ with_empresas: true }).catch(() => [] as GrupoEmpresarial[]),
+        getAllEmpresas().catch(() => [] as Empresa[]),
+      ]);
+      if (Array.isArray(gr)) setGruposLista(gr);
+      if (Array.isArray(em)) setEmpresas(em);
+      setGrupoSeleccionado(null);
+      setEmpresaIdsGrupoDraft([]);
+      setRenombrandoGrupo(false);
+      alertMessage('Listo', `Se eliminó el grupo "${nombreGrupo}".`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'No se pudo eliminar el grupo';
+      alertMessage('Error', msg);
+    } finally {
+      setEliminandoGrupo(false);
     }
-    Alert.alert(
-      'Eliminar grupo',
-      `¿Seguro que quieres eliminar el grupo "${grupoActual.nombre}"? Esto no borra empresas, solo el grupo.`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        { text: 'Eliminar', style: 'destructive', onPress: ejecutar },
-      ]
-    );
-  }, [grupoSeleccionado, grupoActual, eliminarGrupo]);
+  }, [grupoSeleccionado, grupoActual, eliminarGrupo, listarGrupos, getAllEmpresas]);
+
+  /**
+   * Resumen de la persistencia de perfiles propuestos.
+   *
+   * Permite al usuario ver, además del éxito, qué perfiles no se pudieron
+   * crear y por qué (útil cuando un archivo trae muchos perfiles y sólo
+   * algunos llegan al catálogo).
+   */
+  type PersistirPerfilesResumen = {
+    creados: number;
+    /**
+     * Perfiles que ya existían y se actualizaron con la asignación del flujo
+     * actual (empresa/grupo seleccionados en Paso 3) + exámenes del tipo EMO.
+     */
+    reasignados: number;
+    /** Perfiles sin tipo EMO asignable (PREOC/ANUAL/RETIRO/VISITA). */
+    sinTipoEmo: string[];
+    /** Perfiles cuyos exámenes no se pudieron resolver al catálogo. */
+    sinExamenesEnCatalogo: string[];
+    /**
+     * Perfiles con nombre que ya existía y NO pudieron actualizarse
+     * (por ejemplo si la búsqueda por nombre falla o la API rechaza).
+     */
+    duplicados: string[];
+  };
+
+  /** Normaliza un nombre de perfil para comparación case/accents/space-insensitive. */
+  function normalizarNombrePerfil(s: string): string {
+    return String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  /**
+   * En flujo EMO guardamos una instancia por tipo EMO para evitar que un mismo
+   * perfil mezcle variantes (PREOC/ANUAL/RETIRO/VISITA) dentro del mismo ID.
+   * Cuando el archivo no aporta un tipo claro (tablas tipo ADICIONALES,
+   * CONDICIONAL, etc.), usamos el sufijo "(OTROS)" para listarlos en su pestaña.
+   * Para OTROS añadimos el `sheet_name` como contexto: dentro de un mismo
+   * archivo puede haber varias tablas que produzcan perfiles con el mismo
+   * nombre (p. ej. "OPERATIVO" en ADICIONALES y en CONDICIONAL); usar el
+   * banner de la tabla los diferencia visualmente y reduce las colisiones de
+   * nombre en la BD.
+   */
+  function nombrePerfilPersistencia(p: PerfilEstado, tipo: EmoTipo | null): string {
+    if (!flowEmo) return p.nombre;
+    if (tipo) return `${p.nombre} (${tipo})`;
+    const base = (p.nombre || '').trim();
+    const sheet = (p.sheet_name || '').trim();
+    if (sheet && sheet.toLowerCase() !== base.toLowerCase()) {
+      return `${base} · ${sheet} (OTROS)`;
+    }
+    return `${base} (OTROS)`;
+  }
+  /** Tipo EMO con el que se guardan los exámenes (BD solo acepta los 4 estándar). */
+  const TIPO_FALLBACK_OTROS: EmoTipo = 'PREOC';
 
   /**
    * Persiste cada perfil propuesto como `emo_perfiles` real.
@@ -414,70 +507,193 @@ export default function AsignarCotizacionDestinoScreen({
    * - Si `visibilidad === 'GLOBAL'` y no hay asignaciones: el perfil queda
    *   disponible para todas las empresas (no crea pedido/cotización aguas arriba).
    * - Si hay empresas o grupos asignados, se fuerza PRIVADO y se asigna.
+   * - Si el nombre ya existe (HTTP 409) y la operación incluye asignaciones
+   *   (PRIVADO + empresa/grupo), se REEMPLAZA la asignación del perfil con la
+   *   selección del flujo actual (single empresa o grupo elegido), para evitar
+   *   arrastrar empresas/grupos viejos.
+   * - En ese caso, los exámenes del tipo EMO se guardan por UNION (merge)
+   *   entre lo existente y lo nuevo del archivo, para no perder exámenes
+   *   cuando un mismo perfil aparece repartido en varias tablas/secciones.
    *
-   * Devuelve los items tipo PERFIL para la cotización (cuando aplica). Si el
-   * nombre ya existe (HTTP 409), cae a items tipo EXAMEN para no detener el flujo.
+   * Devuelve los items tipo PERFIL para la cotización + un resumen con los
+   * perfiles persistidos / reasignados / no resolubles.
    */
   async function persistirPerfilesPropuestos(opts: {
     visibilidad: 'GLOBAL' | 'PRIVADO';
     empresaIds: number[];
     grupoIds: number[];
-  }): Promise<CotizacionItemInput[]> {
+  }): Promise<{ items: CotizacionItemInput[]; resumen: PersistirPerfilesResumen }> {
     const items: CotizacionItemInput[] = [];
     const fallbackExamenes: PerfilEstado[] = [];
+    const resumen: PersistirPerfilesResumen = {
+      creados: 0,
+      reasignados: 0,
+      sinTipoEmo: [],
+      sinExamenesEnCatalogo: [],
+      duplicados: [],
+    };
+
+    // Cargamos perfiles existentes para poder fusionar asignaciones cuando
+    // exista un perfil con el mismo nombre (caso típico al re-subir un
+    // archivo). Si la lectura falla, seguimos: el catch tratará el 409
+    // como duplicado puro (comportamiento previo).
+    let existentesPorNombre = new Map<
+      string,
+      {
+        id: number;
+      }
+    >();
+    try {
+      const existentes = await listarPerfiles();
+      existentesPorNombre = new Map(
+        existentes.map((e) => [
+          normalizarNombrePerfil(e.nombre),
+          {
+            id: e.id,
+          },
+        ])
+      );
+    } catch {
+      /* Si falla la lectura, seguimos con creación pura. */
+    }
 
     for (const p of perfiles) {
-      const tipoEmo = normalizarTipoEmo(p.tipo_emo);
-      if (!tipoEmo) {
+      const tipoEmoDetectado = normalizarTipoEmo(p.tipo_emo);
+      // En flujo EMO permitimos perfiles "Otros" (tipo=null): se persisten con
+      // sufijo (OTROS) y los exámenes se guardan en un tipo de respaldo (PREOC)
+      // para no perder datos. Fuera del flujo EMO (cotización) seguimos
+      // exigiendo tipo válido para no romper la lógica de items PERFIL.
+      const tipoEmo: EmoTipo | null = tipoEmoDetectado;
+      const tipoEmoParaExamenes: EmoTipo = tipoEmoDetectado ?? TIPO_FALLBACK_OTROS;
+      if (!flowEmo && !tipoEmoDetectado) {
+        resumen.sinTipoEmo.push(p.nombre);
         fallbackExamenes.push(p);
         continue;
       }
       const examenesValidos = p.examenes.filter((e) => e.examen_id != null);
-      if (examenesValidos.length === 0) continue;
+      if (examenesValidos.length === 0) {
+        resumen.sinExamenesEnCatalogo.push(p.nombre);
+        continue;
+      }
 
-      try {
-        const perfilCreado = await crearPerfil({
-          nombre: p.nombre,
-          visibilidad: opts.visibilidad,
-          empresa_ids: opts.visibilidad === 'PRIVADO' ? opts.empresaIds : [],
-          grupo_ids: opts.visibilidad === 'PRIVADO' ? opts.grupoIds : [],
-        });
-        await guardarExamenesPorTipoReal(
-          perfilCreado.id,
-          tipoEmo,
-          examenesValidos.map((e) => e.examen_id as number)
-        );
-        const precioPerfil = examenesValidos.reduce(
-          (s, ex) => s + Math.max(0, Number(ex.precio_propuesto) || 0),
-          0
-        );
-        const precioBase = examenesValidos.reduce(
-          (s, ex) => s + (Number(ex.precio_base) || 0),
-          0
-        );
-        const examenesNombreCliente = examenesValidos
-          .map((e) => ({
-            examen_id: e.examen_id as number,
-            nombre_cliente: (e.texto_origen ?? '').replace(/\s+/g, ' ').trim(),
-          }))
-          .filter((x) => x.nombre_cliente.length > 0);
+      const precioPerfil = examenesValidos.reduce(
+        (s, ex) => s + Math.max(0, Number(ex.precio_propuesto) || 0),
+        0
+      );
+      const precioBase = examenesValidos.reduce(
+        (s, ex) => s + (Number(ex.precio_base) || 0),
+        0
+      );
+      const examenesNombreCliente = examenesValidos
+        .map((e) => ({
+          examen_id: e.examen_id as number,
+          nombre_cliente: (e.texto_origen ?? '').replace(/\s+/g, ' ').trim(),
+        }))
+        .filter((x) => x.nombre_cliente.length > 0);
+      const examenesIds = examenesValidos.map((e) => e.examen_id as number);
+      const nombrePersistidoBase = nombrePerfilPersistencia(p, tipoEmo);
+
+      const pushItemPerfil = (perfilId: number) => {
+        if (!tipoEmo) return;
         items.push({
           tipo_item: 'PERFIL',
-          perfil_id: perfilCreado.id,
+          perfil_id: perfilId,
           tipo_emo: tipoEmo,
           examen_id: null,
           nombre: p.nombre,
           cantidad: 1,
           precio_base: Math.round(precioBase * 100) / 100,
           precio_final: Math.round(precioPerfil * 100) / 100,
-          ...(examenesNombreCliente.length > 0 ? { examenes_nombre_cliente: examenesNombreCliente } : {}),
+          ...(examenesNombreCliente.length > 0
+            ? { examenes_nombre_cliente: examenesNombreCliente }
+            : {}),
         });
+      };
+
+      const intentarCrear = async (nombreFinal: string) => {
+        const perfilCreado = await crearPerfil({
+          nombre: nombreFinal,
+          visibilidad: opts.visibilidad,
+          empresa_ids: opts.visibilidad === 'PRIVADO' ? opts.empresaIds : [],
+          grupo_ids: opts.visibilidad === 'PRIVADO' ? opts.grupoIds : [],
+        });
+        await guardarExamenesPorTipoReal(perfilCreado.id, tipoEmoParaExamenes, examenesIds);
+        return perfilCreado.id;
+      };
+
+      try {
+        const nuevoId = await intentarCrear(nombrePersistidoBase);
+        existentesPorNombre.set(normalizarNombrePerfil(nombrePersistidoBase), { id: nuevoId });
+        resumen.creados += 1;
+        pushItemPerfil(nuevoId);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : '';
-        if (/Ya existe|409|duplicad/i.test(msg)) {
-          fallbackExamenes.push(p);
-        } else {
+        const yaExiste = /Ya existe|409|duplicad/i.test(msg);
+        if (!yaExiste) {
           throw err;
+        }
+
+        // Caso OTROS: el usuario quiere conservar instancias distintas aunque
+        // se repitan nombres (cada tabla del PDF genera su propio perfil con
+        // un id de BD diferente). Reintentamos con sufijo numérico hasta crear.
+        if (!tipoEmo) {
+          let creado = false;
+          for (let intento = 2; intento <= 20 && !creado; intento++) {
+            const candidato = `${nombrePersistidoBase} (${intento})`;
+            if (existentesPorNombre.has(normalizarNombrePerfil(candidato))) continue;
+            try {
+              const nuevoId = await intentarCrear(candidato);
+              existentesPorNombre.set(normalizarNombrePerfil(candidato), { id: nuevoId });
+              resumen.creados += 1;
+              pushItemPerfil(nuevoId);
+              creado = true;
+            } catch (e2: unknown) {
+              const m2 = e2 instanceof Error ? e2.message : '';
+              if (!/Ya existe|409|duplicad/i.test(m2)) throw e2;
+              // Si el sufijo también existe, seguimos incrementando.
+            }
+          }
+          if (!creado) {
+            resumen.duplicados.push(p.nombre);
+            fallbackExamenes.push(p);
+          }
+          continue;
+        }
+
+        // Caso PREOC/ANUAL/RETIRO/VISITA: fusionamos con el perfil existente
+        // (mismo nombre) para no duplicar perfiles con el mismo tipo EMO.
+        const existente = existentesPorNombre.get(normalizarNombrePerfil(nombrePersistidoBase));
+        const haySolicitudPrivada =
+          opts.visibilidad === 'PRIVADO' &&
+          (opts.empresaIds.length > 0 || opts.grupoIds.length > 0);
+
+        if (!existente) {
+          resumen.duplicados.push(p.nombre);
+          fallbackExamenes.push(p);
+          continue;
+        }
+
+        try {
+          if (haySolicitudPrivada) {
+            await actualizarVisibilidad(existente.id, {
+              visibilidad: 'PRIVADO',
+              empresa_ids: opts.empresaIds,
+              grupo_ids: opts.grupoIds,
+            });
+          }
+          // Merge (UNION) de IDs existentes + nuevos para no perder exámenes
+          // cuando un mismo perfil aparece repartido en varias tablas/secciones.
+          const existentesTipo = await obtenerExamenesPorTipo(existente.id, tipoEmoParaExamenes).catch(() => []);
+          const idsExistentesTipo = (existentesTipo ?? [])
+            .map((ex) => Number(ex.examen_id))
+            .filter((id) => Number.isInteger(id) && id > 0);
+          const idsMerge = Array.from(new Set<number>([...idsExistentesTipo, ...examenesIds]));
+          await guardarExamenesPorTipoReal(existente.id, tipoEmoParaExamenes, idsMerge);
+          resumen.reasignados += 1;
+          pushItemPerfil(existente.id);
+        } catch {
+          resumen.duplicados.push(p.nombre);
+          fallbackExamenes.push(p);
         }
       }
     }
@@ -485,7 +701,52 @@ export default function AsignarCotizacionDestinoScreen({
     if (fallbackExamenes.length > 0) {
       items.push(...perfilesAItemsExamenes(fallbackExamenes));
     }
-    return items;
+
+    // Invalidamos la caché del listado de Perfiles EMO para que al volver
+    // a esa pantalla la lista se rehidrate con los perfiles recién creados
+    // o reasignados (visibilidad/empresas/grupos actualizados).
+    if (resumen.creados > 0 || resumen.reasignados > 0) {
+      try {
+        invalidateByPrefix('emo:perfiles:');
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    return { items, resumen };
+  }
+
+  /** Construye un mensaje legible con el resumen de persistencia. */
+  function formatearResumenEmo(resumen: PersistirPerfilesResumen): string {
+    const partes: string[] = [];
+    const truncar = (lista: string[], max: number) =>
+      lista.length <= max
+        ? lista.join(', ')
+        : `${lista.slice(0, max).join(', ')}, +${lista.length - max} más`;
+    partes.push(
+      `Se creó${resumen.creados !== 1 ? 'aron' : ''} ${resumen.creados} perfil${resumen.creados !== 1 ? 'es' : ''}.`
+    );
+    if (resumen.reasignados > 0) {
+      partes.push(
+        `Se actualizó${resumen.reasignados !== 1 ? 'aron' : ''} ${resumen.reasignados} perfil${resumen.reasignados !== 1 ? 'es' : ''} existente${resumen.reasignados !== 1 ? 's' : ''} con la nueva asignación.`
+      );
+    }
+    if (resumen.duplicados.length > 0) {
+      partes.push(
+        `Ya existían y no se pudieron actualizar (${resumen.duplicados.length}): ${truncar(resumen.duplicados, 3)}.`
+      );
+    }
+    if (resumen.sinExamenesEnCatalogo.length > 0) {
+      partes.push(
+        `Sin exámenes del catálogo (${resumen.sinExamenesEnCatalogo.length}): ${truncar(resumen.sinExamenesEnCatalogo, 3)}.`
+      );
+    }
+    if (resumen.sinTipoEmo.length > 0) {
+      partes.push(
+        `Sin tipo EMO asignable (${resumen.sinTipoEmo.length}): ${truncar(resumen.sinTipoEmo, 3)}. Editá el tipo desde "Revisar perfiles".`
+      );
+    }
+    return partes.join('\n');
   }
 
   const crearTodasLasCotizaciones = async () => {
@@ -510,19 +771,20 @@ export default function AsignarCotizacionDestinoScreen({
       }
 
       if (flowEmo && modo === 'global') {
-        const created = await persistirPerfilesPropuestos({
+        const { items: created, resumen } = await persistirPerfilesPropuestos({
           visibilidad: 'GLOBAL',
           empresaIds: [],
           grupoIds: [],
         });
         if (created.length === 0) {
-          setErrorAsignar('No se pudo crear ningún perfil global. Revisa los nombres (¿duplicados?).');
+          setErrorAsignar(
+            resumen.duplicados.length + resumen.sinExamenesEnCatalogo.length + resumen.sinTipoEmo.length > 0
+              ? `No se creó ningún perfil global. Detalle:\n${formatearResumenEmo(resumen)}`
+              : 'No se pudo crear ningún perfil global. Revisa los nombres (¿duplicados?).'
+          );
           return;
         }
-        Alert.alert(
-          'Perfiles globales creados',
-          `Se publicaron ${created.length} perfil${created.length !== 1 ? 'es' : ''} en el catálogo EMO.`
-        );
+        Alert.alert('Perfiles globales', formatearResumenEmo(resumen));
         limpiarYIrAEmoPerfiles();
         return;
       }
@@ -539,19 +801,26 @@ export default function AsignarCotizacionDestinoScreen({
         }
         const empresaIdsAsignar = modo === 'empresas' ? ids : [];
         const grupoIdsAsignar = modo === 'grupos' && grupoSeleccionado != null ? [grupoSeleccionado] : [];
-        const created = await persistirPerfilesPropuestos({
+        const { items: created, resumen } = await persistirPerfilesPropuestos({
           visibilidad: 'PRIVADO',
           empresaIds: empresaIdsAsignar,
           grupoIds: grupoIdsAsignar,
         });
         if (created.length === 0) {
-          setErrorAsignar('No se pudo crear ningún perfil. Revisa nombres duplicados o exámenes sin catálogo.');
+          setErrorAsignar(
+            resumen.duplicados.length + resumen.sinExamenesEnCatalogo.length + resumen.sinTipoEmo.length > 0
+              ? `No se creó ningún perfil. Detalle:\n${formatearResumenEmo(resumen)}`
+              : 'No se pudo crear ningún perfil. Revisa nombres duplicados o exámenes sin catálogo.'
+          );
           return;
         }
-        Alert.alert(
-          'Perfiles creados',
-          `Se crearon ${created.length} perfil${created.length !== 1 ? 'es' : ''} y se asignaron al destino elegido.`
-        );
+        const titulo =
+          resumen.creados > 0
+            ? resumen.reasignados > 0
+              ? 'Perfiles creados y actualizados'
+              : 'Perfiles creados'
+            : 'Perfiles actualizados';
+        Alert.alert(titulo, formatearResumenEmo(resumen));
         limpiarYIrAEmoPerfiles();
         return;
       }
@@ -574,19 +843,20 @@ export default function AsignarCotizacionDestinoScreen({
       // empresas. NO crea pedido/cotización; ese flujo se hace luego desde
       // "Cotizaciones" o "Perfiles EMO" si se desea.
       if (modo === 'global') {
-        const created = await persistirPerfilesPropuestos({
+        const { items: created, resumen } = await persistirPerfilesPropuestos({
           visibilidad: 'GLOBAL',
           empresaIds: [],
           grupoIds: [],
         });
         if (created.length === 0) {
-          setErrorAsignar('No se pudo crear ningún perfil global. Revisa los nombres (¿duplicados?).');
+          setErrorAsignar(
+            resumen.duplicados.length + resumen.sinExamenesEnCatalogo.length + resumen.sinTipoEmo.length > 0
+              ? `No se creó ningún perfil global. Detalle:\n${formatearResumenEmo(resumen)}`
+              : 'No se pudo crear ningún perfil global. Revisa los nombres (¿duplicados?).'
+          );
           return;
         }
-        Alert.alert(
-          'Perfiles globales creados',
-          `Se publicaron ${created.length} perfil${created.length !== 1 ? 'es' : ''} disponibles para todas las empresas.`
-        );
+        Alert.alert('Perfiles globales creados', formatearResumenEmo(resumen));
         limpiarYIrACotizaciones();
         return;
       }
@@ -604,7 +874,7 @@ export default function AsignarCotizacionDestinoScreen({
       const empresaIdsAsignar = modo === 'empresas' ? ids : [];
       const grupoIdsAsignar = modo === 'grupos' && grupoSeleccionado != null ? [grupoSeleccionado] : [];
 
-      const itemsPerfil = await persistirPerfilesPropuestos({
+      const { items: itemsPerfil } = await persistirPerfilesPropuestos({
         visibilidad: 'PRIVADO',
         empresaIds: empresaIdsAsignar,
         grupoIds: grupoIdsAsignar,
@@ -751,7 +1021,10 @@ export default function AsignarCotizacionDestinoScreen({
                   <Ionicons name="create-outline" size={16} color={primaryColor} />
                 </Pressable>
                 <Pressable
-                  onPress={handleEliminarGrupo}
+                  onPress={(e) => {
+                    e?.stopPropagation?.();
+                    void handleEliminarGrupo();
+                  }}
                   disabled={eliminandoGrupo}
                   accessibilityLabel="Eliminar grupo"
                   style={({ pressed }) => [
@@ -1174,7 +1447,7 @@ export default function AsignarCotizacionDestinoScreen({
           </View>
         </View>
       ) : modo === 'grupos' ? (
-        <View style={{ gap: 14 }}>
+        <View style={{ gap: 12 }}>
           {!flowEmo ? (
             <View style={styles.sedeRow}>
               <ThemedText style={styles.sedeLabel}>Sede del catálogo:</ThemedText>
@@ -1266,7 +1539,12 @@ export default function AsignarCotizacionDestinoScreen({
             <View style={styles.sectionHeaderRow}>
               <Ionicons name="people-outline" size={16} color={primaryColor} />
               <ThemedText style={styles.sectionTitle}>Tus grupos</ThemedText>
-              <ThemedText style={styles.sectionCounter}>
+              <ThemedText
+                style={[
+                  styles.sectionCounter,
+                  { backgroundColor: primaryColor + '14', color: primaryColor },
+                ]}
+              >
                 {gruposFiltrados.length}/{gruposLista.length}
               </ThemedText>
             </View>
@@ -1374,7 +1652,7 @@ export default function AsignarCotizacionDestinoScreen({
 
         </View>
       ) : modo === 'global' ? (
-        <View style={{ gap: 14 }}>
+        <View style={{ gap: 12 }}>
           {/* Aviso explicativo del modo Global */}
           <View
             style={[
@@ -1403,8 +1681,14 @@ export default function AsignarCotizacionDestinoScreen({
           >
             <View style={styles.sectionHeaderRow}>
               <Ionicons name="medkit-outline" size={16} color={primaryColor} />
-              <ThemedText style={styles.sectionTitle}>
-                Perfiles a publicar ({perfiles.length})
+              <ThemedText style={styles.sectionTitle}>Perfiles a publicar</ThemedText>
+              <ThemedText
+                style={[
+                  styles.sectionCounter,
+                  { backgroundColor: primaryColor + '14', color: primaryColor },
+                ]}
+              >
+                {perfiles.length}
               </ThemedText>
             </View>
             {perfiles.length === 0 ? (
@@ -1476,15 +1760,18 @@ export default function AsignarCotizacionDestinoScreen({
                 >
                   <View
                     style={[
-                      styles.checkbox,
+                      styles.avatarWrap,
                       {
-                        backgroundColor: on ? primaryColor : 'transparent',
-                        borderColor: on ? primaryColor : borderColor,
-                        borderRadius: 999,
+                        backgroundColor: on ? primaryColor : primaryColor + '14',
+                        borderColor: on ? primaryColor : primaryColor + '40',
                       },
                     ]}
                   >
-                    {on && <Ionicons name="checkmark" size={14} color="#fff" />}
+                    <Ionicons
+                      name="document-text-outline"
+                      size={18}
+                      color={on ? '#fff' : primaryColor}
+                    />
                   </View>
                   <View style={{ flex: 1 }}>
                     <ThemedText style={styles.empresaNombre} numberOfLines={1}>
@@ -1494,6 +1781,18 @@ export default function AsignarCotizacionDestinoScreen({
                       {p.empresa_nombre ?? `Empresa #${p.empresa_id}`}
                       {p.sede_nombre ? `  ·  ${p.sede_nombre}` : ''}
                     </ThemedText>
+                  </View>
+                  <View
+                    style={[
+                      styles.checkbox,
+                      {
+                        backgroundColor: on ? primaryColor : 'transparent',
+                        borderColor: on ? primaryColor : borderColor,
+                        borderRadius: 999,
+                      },
+                    ]}
+                  >
+                    {on && <Ionicons name="checkmark" size={14} color="#fff" />}
                   </View>
                 </TouchableOpacity>
               );
@@ -1512,85 +1811,97 @@ const styles = StyleSheet.create({
   headerSubtitle: { fontSize: 13, opacity: 0.85, lineHeight: 19 },
 
   /* Stats hero */
-  statsHeroRow: { flexDirection: 'row', gap: 10, marginBottom: 16, flexWrap: 'wrap' },
+  statsHeroRow: { flexDirection: 'row', gap: 12, marginBottom: 20, flexWrap: 'wrap' },
   statHeroTile: {
     flex: 1,
-    minWidth: 140,
+    minWidth: 148,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderTopWidth: 4,
-    minHeight: 64,
+    gap: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 3,
+    minHeight: 72,
+    ...Platform.select({
+      web: { boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)' } as object,
+      default: { shadowColor: '#0f172a', shadowOpacity: 0.04, shadowOffset: { width: 0, height: 1 }, shadowRadius: 2, elevation: 1 },
+    }),
   },
   statHeroIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   statHeroLabel: {
     fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.6,
+    letterSpacing: 0.7,
     textTransform: 'uppercase',
-    opacity: 0.7,
+    opacity: 0.65,
   },
-  statHeroValue: { fontSize: 18, fontWeight: '800', marginTop: 2 },
+  statHeroValue: { fontSize: 20, fontWeight: '800', marginTop: 3, letterSpacing: -0.3 },
 
   modoSwitchLabel: {
     fontSize: 11,
     fontWeight: '800',
-    letterSpacing: 0.6,
+    letterSpacing: 0.7,
     textTransform: 'uppercase',
-    opacity: 0.65,
-    marginBottom: 8,
+    opacity: 0.6,
+    marginBottom: 10,
   },
   modoSwitch: {
     flexDirection: 'row',
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 5,
-    marginBottom: 16,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 6,
+    marginBottom: 20,
     gap: 4,
   },
   modoBtn: {
     flex: 1,
     flexDirection: 'row',
-    paddingVertical: 11,
-    borderRadius: 10,
+    paddingVertical: 12,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  modoBtnText: { fontSize: 13, fontWeight: '700' },
+  modoBtnText: { fontSize: 13, fontWeight: '700', letterSpacing: 0.1 },
 
   /* Empresa avatar */
   avatarWrap: {
-    width: 38,
-    height: 38,
+    width: 40,
+    height: 40,
     borderRadius: 999,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { fontSize: 13, fontWeight: '800', letterSpacing: 0.3 },
+  avatarText: { fontSize: 13, fontWeight: '800', letterSpacing: 0.4 },
   emptyState: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 24,
+    paddingVertical: 28,
     gap: 10,
   },
-  loadingWrap: { paddingVertical: 32, alignItems: 'center', justifyContent: 'center' },
-  sedeRow: { marginBottom: 12 },
-  sedeLabel: { fontSize: 13, fontWeight: '600', marginBottom: 6, opacity: 0.85 },
+  loadingWrap: { paddingVertical: 36, alignItems: 'center', justifyContent: 'center' },
+  sedeRow: { marginBottom: 14 },
+  sedeLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginBottom: 8,
+    opacity: 0.6,
+  },
   sedeChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   sedeChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -1598,41 +1909,46 @@ const styles = StyleSheet.create({
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   searchInput: { flex: 1, fontSize: 14, paddingVertical: 0 },
   linkRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 4,
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   linkRowText: { flex: 1, fontSize: 14, fontWeight: '600' },
-  previewHint: { fontSize: 12, opacity: 0.7, marginBottom: 8 },
-  empresasList: { gap: 8, marginBottom: 16 },
+  previewHint: { fontSize: 12, opacity: 0.7, marginBottom: 10, lineHeight: 17 },
+  empresasList: { gap: 10, marginBottom: 16 },
   empresaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderLeftWidth: 4,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
+    gap: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderLeftWidth: 3,
+    ...Platform.select({
+      web: { boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' } as object,
+      default: {
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.05,
+        shadowRadius: 4,
+        elevation: 1,
+      },
+    }),
   },
   checkbox: {
     width: 22,
@@ -1642,11 +1958,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  empresaNombre: { fontSize: 14, fontWeight: '600', lineHeight: 19 },
-  empresaRuc: { fontSize: 12, opacity: 0.65, marginTop: 2 },
-  gruposChipsWrap: { marginTop: 6 },
+  empresaNombre: { fontSize: 14.5, fontWeight: '700', lineHeight: 20, letterSpacing: -0.1 },
+  empresaRuc: { fontSize: 12, opacity: 0.65, marginTop: 3, fontWeight: '500' },
+  gruposChipsWrap: { marginTop: 8 },
   miniChip: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1675,33 +1991,45 @@ const styles = StyleSheet.create({
   inlineCreateBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   section: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    padding: 12,
+    borderRadius: 16,
+    padding: 16,
+    ...Platform.select({
+      web: { boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)' } as object,
+      default: {},
+    }),
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
-  sectionTitle: { fontSize: 13, fontWeight: '700', flex: 1 },
-  sectionCounter: { fontSize: 11, opacity: 0.6, fontWeight: '600' },
-  sectionHint: { fontSize: 12, fontWeight: '600', flex: 1, lineHeight: 17 },
+  sectionTitle: { fontSize: 14, fontWeight: '700', flex: 1, letterSpacing: -0.1 },
+  sectionCounter: {
+    fontSize: 11,
+    opacity: 0.7,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  sectionHint: { fontSize: 12.5, fontWeight: '600', flex: 1, lineHeight: 18 },
   groupEditorCard: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    padding: 10,
+    borderRadius: 14,
+    padding: 14,
     marginBottom: 12,
   },
   groupEditorInline: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    padding: 10,
-    marginLeft: 12,
+    borderRadius: 14,
+    padding: 14,
+    marginLeft: 16,
     marginBottom: 4,
   },
-  groupEditorSubtitle: { fontSize: 12, fontWeight: '700', opacity: 0.85 },
+  groupEditorSubtitle: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5, textTransform: 'uppercase', opacity: 0.65 },
   groupEditorTitle: { fontSize: 14, fontWeight: '700' },
-  groupEditorHint: { fontSize: 12, opacity: 0.7, marginTop: 4, marginBottom: 8 },
+  groupEditorHint: { fontSize: 12.5, opacity: 0.7, marginTop: 6, marginBottom: 10, lineHeight: 18 },
   groupEditorHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',

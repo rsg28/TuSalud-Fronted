@@ -20,10 +20,24 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useIsDesktop } from '@/hooks/use-is-web';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+/** Sombra del header en web (evita props shadow* deprecadas en react-native-web). */
+const headerShadowLightStyle =
+  Platform.OS === 'web'
+    ? ({ boxShadow: '0px 3px 14px rgba(15, 23, 42, 0.1)' } as const)
+    : ({
+        shadowColor: '#0f172a',
+        shadowOffset: { width: 0, height: 3 },
+        shadowOpacity: 0.1,
+        shadowRadius: 14,
+        elevation: 5,
+      } as const);
+
 export const TUSALUD_SHELL_MAX_WIDTH = 1000;
 
 export type TuSaludScreenShellProps = {
   title?: string;
+  /** Color opcional del título (p. ej. para pruebas de hot-reload). */
+  titleColor?: string;
   onBack?: () => void;
   children: React.ReactNode;
   scroll?: boolean;
@@ -48,6 +62,7 @@ export type TuSaludScreenShellProps = {
  */
 export function TuSaludScreenShell({
   title,
+  titleColor,
   onBack,
   children,
   scroll = true,
@@ -84,18 +99,31 @@ export function TuSaludScreenShell({
           : 48;
 
   const scrollBottomInset = Platform.OS === 'web' ? 0 : insets.bottom;
+  const contentPadH = isDesktop ? 20 : 14;
+  const footerBottomPad =
+    Platform.OS === 'web'
+      ? isDesktop
+        ? 16
+        : Math.max(insets.bottom, 12)
+      : Math.max(insets.bottom, 10);
+
+  const {
+    contentContainerStyle: scrollContentContainerStyleOverride,
+    ...restScrollViewProps
+  } = scrollViewProps ?? {};
 
   const scrollBody = scroll ? (
     <ScrollView
       style={styles.scroll}
       contentContainerStyle={[
         styles.content,
-        { paddingBottom: 32 + scrollBottomInset },
+        { paddingHorizontal: contentPadH, paddingBottom: 28 + scrollBottomInset },
+        scrollContentContainerStyleOverride,
         contentContainerStyle,
       ]}
       showsVerticalScrollIndicator={showsVerticalScrollIndicator}
       keyboardShouldPersistTaps="handled"
-      {...scrollViewProps}
+      {...restScrollViewProps}
     >
       {children}
     </ScrollView>
@@ -136,8 +164,7 @@ export function TuSaludScreenShell({
             locations={[0, 0.45, 1]}
             start={{ x: 0.5, y: 0 }}
             end={{ x: 0.5, y: 1 }}
-            style={StyleSheet.absoluteFillObject}
-            pointerEvents="none"
+            style={{ ...StyleSheet.absoluteFillObject, pointerEvents: 'none' }}
           />
         ) : null}
 
@@ -151,10 +178,16 @@ export function TuSaludScreenShell({
               borderBottomColor: primaryColor + '22',
               paddingTop: headerPaddingTop,
             },
-            colorScheme === 'light' && styles.headerShadowLight,
+            colorScheme === 'light' && headerShadowLightStyle,
           ]}
         >
-          <View style={[styles.headerInnerRow, desktopConstrain]}>
+          <View
+            style={[
+              styles.headerInnerRow,
+              { paddingHorizontal: contentPadH },
+              desktopConstrain,
+            ]}
+          >
             {onBack ? (
               <TouchableOpacity
                 onPress={onBack}
@@ -169,7 +202,15 @@ export function TuSaludScreenShell({
               <View style={styles.btnBackSpacer} />
             )}
             {title ? (
-              <ThemedText type="title" style={styles.title} numberOfLines={2}>
+              <ThemedText
+                type="title"
+                style={[
+                  styles.title,
+                  !isDesktop && styles.titleMobile,
+                  titleColor ? { color: titleColor } : null,
+                ]}
+                numberOfLines={2}
+              >
                 {title}
               </ThemedText>
             ) : (
@@ -178,13 +219,40 @@ export function TuSaludScreenShell({
             {headerRight != null ? <View style={styles.headerRightSlot}>{headerRight}</View> : null}
           </View>
           {headerSubtitle != null ? (
-            <View style={[styles.headerSubtitleWrap, desktopConstrain]}>{headerSubtitle}</View>
+            <View
+              style={[
+                styles.headerSubtitleWrap,
+                { paddingHorizontal: contentPadH },
+                desktopConstrain,
+              ]}
+            >
+              {typeof headerSubtitle === 'string' ? (
+                <ThemedText style={styles.headerSubtitleText} numberOfLines={3}>
+                  {headerSubtitle}
+                </ThemedText>
+              ) : (
+                headerSubtitle
+              )}
+            </View>
           ) : null}
         </LinearGradient>
 
         <View style={[styles.scrollAreaWrap, desktopConstrain, footer != null && styles.scrollAreaColumn]}>
           {bodyWrapped}
-          {footer}
+          {footer != null ? (
+            <View
+              style={[
+                styles.footerSlot,
+                {
+                  paddingBottom: footerBottomPad,
+                  borderTopColor: primaryColor + '22',
+                  backgroundColor: headerSurface,
+                },
+              ]}
+            >
+              {footer}
+            </View>
+          ) : null}
         </View>
       </View>
     </ThemedView>
@@ -198,25 +266,32 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'stretch',
     position: 'relative',
+    minHeight: 0,
   },
   headerBleed: {
     width: '100%',
     alignSelf: 'stretch',
     paddingBottom: 16,
     borderBottomWidth: 1,
+    flexShrink: 0,
+    zIndex: 2,
   },
   headerInnerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
     width: '100%',
     maxWidth: '100%',
   },
   headerSubtitleWrap: {
-    paddingHorizontal: 16,
     paddingBottom: 12,
     paddingTop: 0,
     maxWidth: '100%',
+  },
+  headerSubtitleText: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '500',
+    opacity: 0.88,
   },
   btnBack: {
     width: 44,
@@ -228,20 +303,19 @@ const styles = StyleSheet.create({
   },
   btnBackSpacer: { width: 44, height: 44, marginRight: 10 },
   title: { fontSize: 22, flex: 1, minWidth: 0 },
+  titleMobile: { fontSize: 18, lineHeight: 24 },
   titleFlex: { flex: 1, minWidth: 0, minHeight: 44 },
   headerRightSlot: { flexShrink: 0, marginLeft: 8 },
-  headerShadowLight: {
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.1,
-    shadowRadius: 14,
-    elevation: 5,
-  },
-  scrollAreaWrap: { flex: 1, width: '100%' },
+  scrollAreaWrap: { flex: 1, width: '100%', minHeight: 0 },
   scrollAreaColumn: { flexDirection: 'column' },
   nonScrollBody: { flex: 1, width: '100%', minHeight: 0 },
   bodyFill: { flex: 1, minHeight: 0 },
-  keyboardFlex: { flex: 1 },
-  scroll: { flex: 1 },
-  content: { paddingHorizontal: 20, paddingBottom: 32, paddingTop: 16 },
+  keyboardFlex: { flex: 1, minHeight: 0 },
+  scroll: { flex: 1, minHeight: 0 },
+  content: { paddingTop: 16 },
+  footerSlot: {
+    width: '100%',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+  },
 });
